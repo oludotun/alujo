@@ -31,7 +31,9 @@ Select the note and enable the corresponding expression lane. Drag across the se
 
 Select an instrument, audio track, bus or master and open **Devices**. The first row shows the chain. Choose a device to edit or **+ Device** to add a source or effect. Tracks accept one native instrument before the effects. **Earlier** and **Later** change the insert order. **Remove** also removes automation targeting that device.
 
-Click a value to type or drag it to adjust. Hover over the parameter name for numerical mode choices. Use the reset arrow to remove a specific override or **Reset all** to restore factory values. The drum cutoff shown at reset is the full-velocity value. Changing the preset clears parameter overrides. Existing automation retains priority. Compressor, gate and envelope-following filter can select a sidechain source.
+Click a value to type or drag it to adjust. For a discrete control, click its name to choose an option such as **Mode · Low-pass**, or enter its number. The synth groups controls under **Voice and filter**, **Envelopes**, **Oscillators** and **Modulation**. Hover over a parameter name for the project parameter ID and help.
+
+Use the reset arrow beside a modified value to remove that override or **Reset all** to restore factory values. The drum cutoff shown at reset is the full-velocity value. Changing the preset clears parameter overrides. Existing automation retains priority. Compressor, gate and envelope-following filter can select a sidechain source.
 
 Select a drum pad by MIDI key to adjust its parameters. Add an imported asset as a region on a sampler or drum kit. Regions can set key and velocity limits, routing, gain, pitch, modulation, envelopes, sample bounds and sustain loop points.
 
@@ -43,12 +45,24 @@ Run from the repository root with the desktop toolchain and native audio depende
 cargo test --release --manifest-path desktop/Cargo.toml --lib piano -- --nocapture
 cargo test --release --manifest-path desktop/Cargo.toml --bin alujo-desktop devices
 cargo test --release -p alujo-studio --lib expression_tests
+cargo test --release --manifest-path desktop/Cargo.toml --lib gpu::unchanged_geometry -- --ignored --nocapture
 cargo test --release --manifest-path desktop/Cargo.toml --test piano_gpu -- --ignored --nocapture
 ```
-
-The [GPU test](../../../desktop/tests/piano_gpu.rs) requires integrated graphics. It verifies the rendered note pixels, warms up for 12 frames and times five minutes at a target cadence of 60 Hz. It draws the actual piano roll, 10,000 notes, velocity lane and moving playhead at 1280 × 800. Timing starts before UI preparation and ends after GPU completion. It excludes pacing sleep, window presentation, the surrounding desktop panels and physical input. Set `ALUJO_PIANO_PNG` to a new filename to save the initial frame. Set `ALUJO_PIANO_SECONDS` for shorter diagnostic runs.
-
 
 The Windows release run passed 10 piano tests, 3 device tests and 2 synth expression tests. The checks cover all 40 factory synth presets, 128 pads in each kit, parameter operations and reset, named controls on the initial piano and parameter surfaces, pointer and keyboard entry of eight distinct notes, seeded timing, sliced expression and key changes within a clip.
 
 The MIDI test injects synthetic events from two member channels into the parser, writes them through the studio operations, edits a pitch curve and checks the 128-frame live output against the offline render. Separate tests exercise individual synth voices, offset attacks and changing expression. These checks leave physical MIDI timing, controller compatibility, sustained use of assistive technology and the two-minute human entry task open.
+
+### 10,000 notes on the ZBook
+
+The [GPU test](../../../desktop/tests/piano_gpu.rs) requires integrated graphics. It verifies the rendered note pixels, warms up for 12 frames and times five minutes at a target cadence of 60 Hz. It draws the actual piano roll, 10,000 notes, velocity lane and moving playhead at 1280 × 800. Timing starts before UI preparation and ends after GPU completion. It excludes pacing sleep, window presentation, the surrounding desktop panels and physical input. Set `ALUJO_PIANO_PNG` to a new filename to save the initial frame. Set `ALUJO_PIANO_SECONDS` for shorter diagnostic runs.
+
+| Windows release, Intel UHD Graphics 770, Vulkan | Frames | Median | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Initial implementation, 300 s | 17,816 | 5.877 ms | 19.559 ms | 53.998 ms |
+| Revised renderer, 15 s diagnostic | 896 | 3.764 ms | 16.273 ms | 19.778 ms |
+| Revised renderer, 300 s | 18,000 | 3.415 ms | 6.256 ms | 14.687 ms |
+
+The revised five-minute run met the 8 ms p99 budget on this laptop. Another audio and scrolling graphics test was running concurrently. Builds and other activity varied between runs, so these measurements cannot isolate the improvement from the renderer changes. The 8-core, 16 GB reference laptop check is deferred.
+
+The renderer reuses GPU buffers when the instance bytes match and combines overlapping bars in dense expression lanes. The initial frames before and after these changes produced byte-identical PNGs. The GPU cache test checked reuse, changed geometry and eviction while retaining a reference to an earlier buffer. Moving the playhead leaves most notes unchanged in this benchmark. Zooming, panning and large simultaneous edits can require fresh geometry.

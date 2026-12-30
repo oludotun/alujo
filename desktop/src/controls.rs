@@ -35,37 +35,71 @@ pub fn number(
     ui.data_mut(|d| d.remove::<f64>(cache));
     (!cancel && (r.changed() || edited) && value != initial).then_some(value)
 }
-fn knob(ui: &mut Ui, id: &str, value: f64, col: Color32, min: f64, max: f64) -> Option<f64> {
-    let (b, r) = ui.allocate_exact_size(vec2(22., 22.), Sense::click_and_drag());
-    let r = r.on_hover_text(format!("{id}   {value:.2}"));
-    r.widget_info(|| WidgetInfo::slider(r.enabled(), value, id));
-    let key = r.id.with("knob");
-    let mut v = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(value);
-    v = (v + f64::from(r.drag_delta().x - r.drag_delta().y) * (max - min) / 150.).clamp(min, max);
-    let a = (v - min) / (max - min);
-    ui.painter().circle_filled(b.center(), 9., WELL);
-    let angle = |t: f32| b.center() + Vec2::angled(2.32 + 4.78 * t) * 9.;
-    ui.painter().add(Shape::line(
-        (0..=15).map(|i| angle(i as f32 / 15. * a as f32)).collect(),
-        Stroke::new(2., col),
-    ));
-    ui.painter()
-        .line_segment([b.center(), angle(a as f32)], Stroke::new(1.5, FG));
-    if ui.input(|i| i.key_pressed(Key::Escape)) {
-        ui.data_mut(|d| d.remove::<f64>(key));
-        return None;
+impl App {
+    fn knob(
+        &mut self,
+        ui: &mut Ui,
+        track: &str,
+        field: &str,
+        value: f64,
+        col: Color32,
+        range: std::ops::RangeInclusive<f64>,
+    ) {
+        let (min, max) = (*range.start(), *range.end());
+        let id = if field == "pan" { "Pan" } else { "Volume" };
+        let (b, r) = ui.allocate_exact_size(vec2(22., 22.), Sense::click_and_drag());
+        let r = r.on_hover_text(format!("{id}   {value:.2}"));
+        r.widget_info(|| WidgetInfo::slider(r.enabled(), value, id));
+        let key = r.id.with("knob");
+        let revision = key.with("base");
+        let cancelled = key.with("cancelled");
+        if r.drag_started() {
+            ui.data_mut(|d| {
+                d.insert_temp(revision, self.client.revision);
+                d.remove::<bool>(cancelled)
+            });
+        }
+        let mut v = ui.data(|d| d.get_temp::<f64>(key)).unwrap_or(value);
+        v = (v + f64::from(r.drag_delta().x - r.drag_delta().y) * (max - min) / 150.)
+            .clamp(min, max);
+        let a = (v - min) / (max - min);
+        ui.painter().circle_filled(b.center(), 9., WELL);
+        let angle = |t: f32| b.center() + Vec2::angled(2.32 + 4.78 * t) * 9.;
+        ui.painter().add(Shape::line(
+            (0..=15).map(|i| angle(i as f32 / 15. * a as f32)).collect(),
+            Stroke::new(2., col),
+        ));
+        ui.painter()
+            .line_segment([b.center(), angle(a as f32)], Stroke::new(1.5, FG));
+        if ui.input(|i| i.key_pressed(Key::Escape)) {
+            ui.data_mut(|d| {
+                d.remove::<f64>(key);
+                d.insert_temp(cancelled, true)
+            });
+            return;
+        }
+        if ui.data(|d| d.get_temp::<bool>(cancelled)).unwrap_or(false) && !r.double_clicked() {
+            return;
+        }
+        if r.dragged() {
+            ui.data_mut(|d| d.insert_temp(key, v));
+            self.client
+                .command(json!({"op":"gesture","track":track,"param":field,"value":v}));
+        }
+        if r.drag_stopped() {
+            ui.data_mut(|d| d.remove::<f64>(key));
+            let base = ui
+                .data(|d| d.get_temp::<u64>(revision))
+                .unwrap_or(self.client.revision);
+            self.client.edit_at(
+                base,
+                vec![json!({"op":"track.update","id":track,"value":{(field):v}})],
+            );
+        }
+        if r.double_clicked() {
+            self.update_track(track, json!({(field):0.}));
+        }
     }
-    if r.dragged() {
-        ui.data_mut(|d| d.insert_temp(key, v));
-    }
-    if r.drag_stopped() {
-        ui.data_mut(|d| d.remove::<f64>(key));
-        return Some(v);
-    }
-    if r.double_clicked() {
-        return Some(0.);
-    }
-    None
 }
 fn drum_key(t: &Track) -> u8 {
     let n = t.name.to_lowercase();
@@ -103,7 +137,7 @@ impl App {
                     format!("Pattern   {} {}", period as f32 / bar as f32, if period == bar { "bar" } else { "bars" }),
                     |ui| {
                         for n in [1, 2, 4, 8, 16] {
-                            if ui.button(format!("{n} bars")).clicked() {
+                            if ui.button(if n == 1 { "1 bar".into() } else { format!("{n} bars") }).clicked() {
                                 self.client.edit(vec![
                                     json!({"op":"clip.update","id":self.clip,"value":{"loop_ticks":bar*n,"length":c.length.max(bar*n)}}),
                                 ]);
@@ -145,12 +179,8 @@ impl App {
                         {
                             self.update_track(id, json!({"mute":!t.mute}))
                         }
-                        if let Some(v) = knob(ui, "Pan", t.pan, col, -1., 1.) {
-                            self.update_track(id, json!({"pan":v}))
-                        }
-                        if let Some(v) = knob(ui, "Volume", t.gain_db, col, -48., 6.) {
-                            self.update_track(id, json!({"gain_db":v}))
-                        }
+                        self.knob(ui, id, "pan", t.pan, col, -1.0..=1.0);
+                        self.knob(ui, id, "gain_db", t.gain_db, col, -48.0..=6.0);
                         let label = t.name.chars().take(14).collect::<String>();
                         let b = ui.add_sized(
                             [112., row_h - 1.],
@@ -255,6 +285,16 @@ impl App {
             return;
         };
         let col = color(tracks(&p).iter().position(|k| k == &id).unwrap_or(0));
+        let gesture = ui.scope_id().with("inspect revision");
+        if ui.input(|i| i.pointer.any_pressed())
+            || !ui.ctx().egui_wants_keyboard_input()
+                && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released())
+        {
+            ui.data_mut(|d| d.insert_temp(gesture, self.client.revision));
+        }
+        let rev = ui
+            .data(|d| d.get_temp::<u64>(gesture))
+            .unwrap_or(self.client.revision);
         ui.horizontal(|ui| {
             ui.colored_label(col, RichText::new(&t.name).size(17.).strong());
             self.button(ui, "mute", "M", t.mute);
@@ -282,13 +322,22 @@ impl App {
         );
         r.widget_info(|| WidgetInfo::labeled(Role::TextInput, true, "Track name"));
         let cache = Id::unique(("rename", &id));
-        if r.has_focus() {
+        if r.gained_focus() {
+            ui.data_mut(|d| d.insert_temp(cache.with("base"), self.client.revision));
+        }
+        if r.has_focus() && r.changed() {
             ui.data_mut(|d| d.insert_temp(cache, name.clone()));
         }
         if r.lost_focus() {
             ui.data_mut(|d| d.remove::<String>(cache));
             if name != t.name && !name.is_empty() && !ui.input(|i| i.key_pressed(Key::Escape)) {
-                self.update_track(&id, json!({"name":name}))
+                let base = ui
+                    .data(|d| d.get_temp::<u64>(cache.with("base")))
+                    .unwrap_or(self.client.revision);
+                self.client.edit_at(
+                    base,
+                    vec![json!({"op":"track.update","id":id,"value":{"name":name}})],
+                )
             }
         }
         ui.separator();
@@ -301,7 +350,10 @@ impl App {
                 ] {
                     ui.label(label);
                     if let Some(n) = number(ui, label, v, lo..=hi, unit) {
-                        self.update_track(&id, json!({(field):n}))
+                        self.client.edit_at(
+                            rev,
+                            vec![json!({"op":"track.update","id":id,"value":{(field):n}})],
+                        )
                     }
                     ui.end_row()
                 }
@@ -310,22 +362,20 @@ impl App {
             ui.separator();
             ui.colored_label(DIM, "SELECTED CLIP");
             let links = p.clips.values().filter(|a| a.content == c.content).count();
-            ui.colored_label(
-                col,
-                format!(
-                    "{}    ·    {} linked",
-                    if c.name.is_empty() {
-                        "Pattern"
-                    } else {
-                        &c.name
-                    },
-                    links
-                ),
-            );
+            let name = if c.name.is_empty() {
+                "Pattern"
+            } else {
+                &c.name
+            };
+            if links > 1 {
+                ui.colored_label(col, format!("{name}    ·    {links} linked"));
+            } else {
+                ui.colored_label(col, name);
+            }
             let bar = p.bar_ticks(c.at) as f64;
             Grid::new("clip fields").min_col_width(72.).show(ui, |ui| {
                 for (label, field, value, offset) in [
-                    ("Start", "at", c.at, 1.),
+                    ("Start bar", "at", c.at, 1.),
                     ("Length", "length", c.length, 0.),
                     ("Pattern", "loop_ticks", c.loop_ticks.unwrap_or(c.length), 0.),
                 ] {
@@ -335,11 +385,12 @@ impl App {
                         label,
                         value as f64 / bar + offset,
                         if offset == 0. { 0.001 } else { 1. }..=10000.,
-                        " bars",
+                        if offset == 1. { "" } else if value as f64 == bar { " bar" } else { " bars" },
                     ) {
-                        self.client.edit(vec![
-                            json!({"op":"clip.update","id":self.clip,"value":{(field):((v-offset)*bar).round()as i64}}),
-                        ])
+                        self.client.edit_at(
+                            rev,
+                            vec![json!({"op":"clip.update","id":self.clip,"value":{(field):((v-offset)*bar).round()as i64}})],
+                        )
                     }
                     ui.end_row()
                 }

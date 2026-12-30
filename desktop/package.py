@@ -93,8 +93,15 @@ def package():
         executable.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(binary, executable)
         notices(resources, meta)
-        for path in (BASE / "AUDIO.md", BASE / "PACKAGING.md"):
-            shutil.copyfile(path, resources / path.name)
+        for path in (*BASE.glob("*.md"), BASE.parent / "docs/results/phase2/piano.md"):
+            guide = path.read_text(encoding="utf-8")
+            guide = guide.replace("../docs/results/phase2/piano.md", "piano.md")
+            for prefix in ("../../../desktop/", "../../spec/", "../.github/"):
+                if f"]({prefix}" not in guide:
+                    continue
+                repo_path = (path.parent / prefix).resolve().relative_to(BASE.parent)
+                guide = guide.replace(f"]({prefix}", f"](https://github.com/oludotun/alujo/blob/main/{repo_path.as_posix()}/")
+            (resources / path.name).write_text(guide, encoding="utf-8")
         if SYSTEM == "macOS":
             archive = dest / (stem + ".zip")
             subprocess.run(["ditto", "-c", "-k", "--keepParent", root, archive], check=True)

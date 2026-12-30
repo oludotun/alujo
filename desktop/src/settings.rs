@@ -216,9 +216,30 @@ pub fn label(s: &str) -> String {
         s.replace("Cmd+", "Ctrl+")
     }
 }
+// A compound command can prepare content or devices, but must include
+// its declared song operation before it can enter the engine queue.
+pub fn declared_edit(id: &str, ops: &[Value]) -> bool {
+    COMMANDS
+        .iter()
+        .find(|c| c.id == id)
+        .and_then(|c| c.operation)
+        .is_some_and(|expected| ops.iter().any(|v| v["op"] == expected))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn view_commands_cannot_submit_song_edits() {
+        let (_, _, batch) = add_track("keys", "instrument", 0);
+        assert!(declared_edit("add", &batch));
+        assert!(!declared_edit("add", &[]));
+        assert!(!declared_edit("delete", &batch));
+        assert!(!declared_edit("unknown", &batch));
+        for c in COMMANDS.iter().filter(|c| c.operation.is_none()) {
+            assert!(!declared_edit(c.id, &batch));
+        }
+    }
     #[test]
     fn inspector_round_trip() {
         let dir = std::env::temp_dir().join(format!("alujo-layout-{}", std::process::id()));

@@ -271,7 +271,9 @@ mod tests {
     #[test]
     fn beat_and_arrangement() {
         let p = blank();
-        let id = p.clips.keys().next().unwrap();
+        // Clip IDs are random. The lowest ID can be on the last row.
+        let rows = tracks(&p);
+        let id = p.clips.iter().find(|(_, c)| c.track == rows[0]).unwrap().0;
         let sel = BTreeSet::from([id.clone()]);
         for mode in [
             Action::Move,
@@ -288,7 +290,7 @@ mod tests {
                 Action::Resize | Action::Loop => assert_eq!(c.length, 17 * BAR),
                 _ => {
                     assert_eq!(c.at, BAR);
-                    assert_ne!(c.track, p.clips[id].track);
+                    assert_eq!(c.track, rows[1]);
                     assert_eq!(c.content == p.clips[id].content, mode != Action::Copy);
                 }
             }
@@ -302,6 +304,16 @@ mod tests {
                 assert_ne!(u.clips[dest].content, u.clips[id].content);
             }
         }
+    }
+    #[test]
+    fn moving_down_on_the_last_row_only_changes_time() {
+        let p = blank();
+        let last = tracks(&p).pop().unwrap();
+        let id = p.clips.iter().find(|(_, c)| c.track == last).unwrap().0;
+        let (mut ops, _) = transform(&p, &BTreeSet::from([id.clone()]), Action::Move, BAR, 1);
+        let q = alujo_studio::ops::edit(&p, &mut ops, 1).unwrap();
+        assert_eq!(q.clips[id].track, last);
+        assert_eq!(q.clips[id].at, BAR);
     }
     #[test]
     fn move_section_then_reverse() {

@@ -490,47 +490,92 @@ fn device_controls(
     d: &Device,
 ) -> Option<Value> {
     let mut action = None;
-    ui.horizontal_wrapped(|ui|{
-        ui.colored_label(MINT,d.kind.to_uppercase());
-        let mut bypass=d.bypass;
-        if ui.checkbox(&mut bypass,"Bypass").changed(){action=Some(json!({"op":"device.update","id":id,"value":{"bypass":bypass}}));}
-        if matches!(d.kind.as_str(),"compressor"|"gate"|"filter"){
-            let mut source=d.sidechain.clone();
-            ComboBox::from_label("Sidechain").selected_text(source.as_ref().and_then(|k|p.tracks.get(k)).map_or("Internal",|t|&t.name)).show_ui(ui,|ui|{
-                ui.selectable_value(&mut source,None,"Internal");
-                for (k,t) in &p.tracks{if k!=track{ui.selectable_value(&mut source,Some(k.clone()),&t.name);}}
-            });
-            if source!=d.sidechain{action=Some(json!({"op":"device.update","id":id,"value":{"sidechain":source}}));}
+    ui.horizontal_wrapped(|ui| {
+        ui.colored_label(MINT, d.kind.to_uppercase());
+        let mut bypass = d.bypass;
+        if ui.checkbox(&mut bypass, "Bypass").changed() {
+            action = Some(json!({"op":"device.update","id":id,"value":{"bypass":bypass}}));
         }
-        if matches!(d.kind.as_str(),"synth"|"drums"){
-            let names=if d.kind=="synth"{engine::presets()}else{engine::kits()};
-            let name=d.preset.as_deref().unwrap_or(if d.kind=="synth"{"keys"}else{"studio"});
-            ComboBox::from_label("Preset").selected_text(name).show_ui(ui,|ui|{
-                for n in names{
-                    if ui.selectable_label(n==name,&n).clicked(){
-                        action=Some(json!({"op":"device.update","id":id,"value":{"preset":n,"params":{}}}));
+        if matches!(d.kind.as_str(), "compressor" | "gate" | "filter") {
+            let mut source = d.sidechain.clone();
+            ComboBox::from_label("Sidechain")
+                .selected_text(source.as_ref().and_then(|k| p.tracks.get(k)).map_or("Internal", |t| &t.name))
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut source, None, "Internal");
+                    for (k, t) in &p.tracks {
+                        if k != track {
+                            ui.selectable_value(&mut source, Some(k.clone()), &t.name);
+                        }
                     }
-                }
-            }).response.on_hover_text("Changing preset clears the device's parameter overrides");
+                });
+            if source != d.sidechain {
+                action = Some(json!({"op":"device.update","id":id,"value":{"sidechain":source}}));
+            }
         }
-        let index=chain.iter().position(|k|k==id).unwrap();
-        if !SOURCES.contains(&d.kind.as_str()){
-            let can_move_left=index>0&&!SOURCES.contains(&p.devices[&chain[index-1]].kind.as_str());
-            for (ok,name,pos) in [(can_move_left,"Earlier",index.saturating_sub(1)),(index+1<chain.len(),"Later",index+1)]{
-                if ui.add_enabled(ok,Button::new(name)).clicked(){
-                    action=Some(json!({"op":"device.move","id":id,"track":track,"index":pos}));
+        if matches!(d.kind.as_str(), "synth" | "drums") {
+            let names = if d.kind == "synth" { engine::presets() } else { engine::kits() };
+            let name = d.preset.as_deref().unwrap_or(if d.kind == "synth" { "keys" } else { "studio" });
+            ComboBox::from_label("Preset")
+                .selected_text(name)
+                .show_ui(ui, |ui| {
+                    for n in names {
+                        if ui.selectable_label(n == name, &n).clicked() {
+                            action = Some(json!({"op":"device.update","id":id,"value":{"preset":n,"params":{}}}));
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("Changing preset clears the device's parameter overrides");
+        }
+        let index = chain.iter().position(|k| k == id).unwrap();
+        if !SOURCES.contains(&d.kind.as_str()) {
+            let can_move_left = index > 0 && !SOURCES.contains(&p.devices[&chain[index - 1]].kind.as_str());
+            for (ok, name, pos) in [(can_move_left, "Earlier", index.saturating_sub(1)), (index + 1 < chain.len(), "Later", index + 1)] {
+                if ui.add_enabled(ok, Button::new(name)).clicked() {
+                    action = Some(json!({"op":"device.move","id":id,"track":track,"index":pos}));
                 }
             }
         }
-        if ui.add_enabled(!d.params.is_empty(),Button::new("Reset all")).on_hover_text("Remove all parameter overrides").clicked(){
-            action=Some(json!({"op":"device.update","id":id,"value":{"params":{}}}));
+        if ui.add_enabled(!d.params.is_empty(), Button::new("Reset all")).on_hover_text("Remove all parameter overrides").clicked() {
+            action = Some(json!({"op":"device.update","id":id,"value":{"params":{}}}));
         }
-        ui.menu_button("Remove",|ui|{
+        ui.menu_button("Remove", |ui| {
             ui.label("This also removes the device's automation.");
-            if ui.button("Remove device").clicked(){action=Some(json!({"op":"device.remove","id":id}));ui.close();}
+            if ui.button("Remove device").clicked() {
+                action = Some(json!({"op":"device.remove","id":id}));
+                ui.close();
+            }
         });
     });
     action
+}
+
+fn options(key: &str) -> &'static [&'static str] {
+    match key {
+        "mode" => &["Low-pass", "High-pass", "Band-pass", "Notch"],
+        "shape" | "osc2_shape" | "sub_shape" => &["Sine", "Saw", "Pulse", "Triangle"],
+        "lfo1_shape" | "lfo2_shape" => &["Sine", "Ramp", "Square", "Triangle"],
+        "lfo1_dest" | "lfo2_dest" => &["Pitch", "Cutoff", "Amplitude"],
+        "curve" => &["Tanh", "Clip", "Rational", "Sine"],
+        "mono" | "ping_pong" | "rms" | "pink" | "polarity" | "invert_l" | "invert_r"
+        | "lfo1_retrigger" | "lfo2_retrigger" => &["Off", "On"],
+        _ if key.ends_with("_type") => &["Bell", "Low shelf", "High shelf"],
+        _ => &[],
+    }
+}
+
+fn section(kind: &str, key: &str) -> &'static str {
+    match kind {
+        "synth" => match key {
+            "cutoff" => "Voice and filter",
+            "attack_ms" => "Envelopes",
+            "shape" => "Oscillators",
+            "lfo1_hz" => "Modulation",
+            _ => "",
+        },
+        "eq" if key.ends_with("_hz") => "Band",
+        _ => "",
+    }
 }
 
 fn parameter_grid(ui: &mut Ui, d: &Device, id: &str, revision: u64) -> Option<(u64, Value)> {
@@ -556,83 +601,95 @@ fn parameter_grid(ui: &mut Ui, d: &Device, id: &str, revision: u64) -> Option<(u
     let columns = (ui.available_width() / 282.).floor().clamp(1., 4.) as usize;
     let list = parameters(d, pad);
     let col_width = ui.available_width() / columns as f32 - 6.;
-    for row in list.chunks(columns) {
-        ui.horizontal(|ui| {
-            for param in row {
-                let k = &param.key;
-                ui.allocate_ui_with_layout(
-                    vec2(col_width, 25.),
-                    eframe::egui::Layout::left_to_right(Align::Center),
-                    |ui| {
+    ui.spacing_mut().item_spacing.y = 2.;
+    ui.spacing_mut().interact_size.y = 21.;
+    let mut groups = list.as_slice();
+    while let Some(first) = groups.first() {
+        let heading = section(&d.kind, &first.key);
+        if !heading.is_empty() {
+            ui.horizontal(|ui| {
+                let title = if d.kind == "eq" {
+                    first.key.replace("_hz", "").replace("band", "Band ")
+                } else {
+                    heading.into()
+                };
+                ui.add_space(3.);
+                ui.label(RichText::new(title).strong().color(MINT));
+                let pos = ui.cursor().left_center();
+                ui.painter()
+                    .hline(pos.x..=ui.max_rect().right(), pos.y, (1., EDGE));
+            });
+        }
+        let cut = groups
+            .iter()
+            .skip(1)
+            .position(|p| !section(&d.kind, &p.key).is_empty())
+            .map_or(groups.len(), |i| i + 1);
+        let (group, remaining) = groups.split_at(cut);
+        groups = remaining;
+        for row in group.chunks(columns) {
+            ui.horizontal(|ui| {
+                for param in row {
+                    let k = &param.key;
+                    ui.allocate_ui_with_layout(vec2(col_width, 23.), eframe::egui::Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_min_width(col_width);
                         ui.push_id(k, |ui| {
                             let value = d.params.get(k).copied().unwrap_or(param.init);
                             let label = name(k);
-                            let reset_label =
-                                format!("Reset {label} to {:.3}{}", param.init, param.unit);
-                            let r = ui
-                                .add_enabled(d.params.contains_key(k), Button::new("↺").small())
-                                .on_hover_text(&reset_label);
-                            r.widget_info(|| {
-                                WidgetInfo::labeled(Role::Button, r.enabled(), &reset_label)
+                            let choices = options(k);
+                            let width = (col_width - 125.).max(50.);
+                            ui.allocate_ui_with_layout(vec2(width, 22.), eframe::egui::Layout::left_to_right(Align::Center), |ui| {
+                                ui.set_min_width(width);
+                                ui.add_space(3.);
+                                let hint = format!("{label} ({k})\n{}", param_help(k));
+                                if choices.is_empty() {
+                                    ui.add(Label::new(&label).truncate()).on_hover_text(hint);
+                                } else {
+                                    let choice = choices.get(value as usize).copied().unwrap_or("Custom");
+                                    ui.menu_button(format!("{label} · {choice}"), |ui| {
+                                        for (index, name) in choices.iter().enumerate() {
+                                            if ui.selectable_label(index as f64 == value, *name).clicked() {
+                                                action = Some((revision, json!({"op":"param.set","id":id,"param":k,"value":index as f64})));
+                                                ui.close();
+                                            }
+                                        }
+                                    })
+                                    .response
+                                    .on_hover_text(hint);
+                                }
                             });
-                            if r.clicked() {
-                                action = Some((revision, reset(id, d, k)));
-                            }
-                            ui.add_sized([col_width - 130., 22.], Label::new(&label).truncate())
-                                .on_hover_text(format!("{label} ({k})\n{}", param_help(k)));
                             let field = ui.next_auto_id();
                             let base = field.with("edit_revision");
-                            let result = controls::number(
-                                ui,
-                                &label,
-                                value,
-                                param.limits.clone(),
-                                param.unit,
-                            );
+                            let result = controls::number(ui, &label, value, param.limits.clone(), param.unit);
                             let pinned = ui.data(|m| m.get_temp::<u64>(base)).unwrap_or(revision);
                             if let Some(v) = result {
-                                let value = match k.as_str() {
-                                    "slope" => {
-                                        if v < 18. {
-                                            12.
-                                        } else {
-                                            24.
-                                        }
-                                    }
-                                    "mono" | "ping_pong" | "rms" | "pink" | "polarity"
-                                    | "invert_l" | "invert_r" | "unison" => v.round(),
-                                    _ if [
-                                        "shape",
-                                        "_type",
-                                        "_choke",
-                                        "_dest",
-                                        "mode",
-                                        "curve",
-                                        "_retrigger",
-                                    ]
-                                    .iter()
-                                    .any(|s| k.ends_with(s)) =>
-                                    {
-                                        v.round()
-                                    }
-                                    _ => v,
+                                let value = if k == "slope" {
+                                    if v < 18. { 12. } else { 24. }
+                                } else if !choices.is_empty() || k == "unison" || k.ends_with("_choke") {
+                                    v.round()
+                                } else {
+                                    v
                                 };
-                                action = Some((
-                                    pinned,
-                                    json!({"op":"param.set","id":id,"param":k,"value":value}),
-                                ));
+                                action = Some((pinned, json!({"op":"param.set","id":id,"param":k,"value":value})));
                             }
-                            if ui.memory(|m| m.has_focus(field)) || ui.ctx().is_being_dragged(field)
-                            {
+                            if ui.memory(|m| m.has_focus(field)) || ui.ctx().is_being_dragged(field) {
                                 ui.data_mut(|m| m.insert_temp(base, pinned));
                             } else {
                                 ui.data_mut(|m| m.remove::<u64>(base));
                             }
+                            if d.params.contains_key(k) {
+                                let reset_label = format!("Reset {label} to {:.3}{}", param.init, param.unit);
+                                let r = ui.small_button("↺").on_hover_text(&reset_label);
+                                r.widget_info(|| WidgetInfo::labeled(Role::Button, true, &reset_label));
+                                if r.clicked() {
+                                    action = Some((revision, reset(id, d, k)));
+                                }
+                            }
                         });
-                    },
-                );
-            }
-        });
+                    });
+                }
+            });
+        }
     }
     action
 }

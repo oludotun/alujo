@@ -244,7 +244,8 @@ impl App {
         });
         ui.separator();
         if right {
-            ScrollArea::vertical().show(ui, |ui| self.inspector(ui));
+            let selection = (self.track.clone(), self.clip.clone());
+            ScrollArea::vertical().show(ui, |ui| ui.push_id(selection, |ui| self.inspector(ui)));
         } else {
             self.browser(ui)
         }
@@ -269,7 +270,15 @@ impl App {
                     }
                 }
                 CentralPanel::default().show(ui, |ui| match name {
-                    "Inspector" => self.side(ui, true, true),
+                    "Inspector" => {
+                        if let Some(size) = ui.input(|i| i.viewport().inner_rect.map(|r| r.width()))
+                            && size.is_finite()
+                            && size >= 205.0
+                        {
+                            self.prefs.layout.width = size.round().clamp(205., 600.);
+                        }
+                        self.side(ui, true, true)
+                    }
                     "Browser" => self.side(ui, false, true),
                     _ => self.lower(ui),
                 });
@@ -358,7 +367,7 @@ impl App {
                             .with_max_x(edge + 4.)
                             .with_min_x(edge - 4.),
                         ui.scope_id().with("inspector width"),
-                        Sense::drag(),
+                        Sense::click_and_drag(),
                     )
                     .on_hover_cursor(CursorIcon::ResizeHorizontal);
                 handle.widget_info(|| {

@@ -30,7 +30,7 @@ fn key(app: &mut App, ctx: &Context, key: Key, m: Modifiers) {
         repeat: false,
         modifiers: m,
     };
-    frame(app, ctx, vec![event(true)]);
+    frame(app, ctx, vec![Event::ModifiersChanged(m), event(true)]);
     frame(app, ctx, vec![event(false)]);
 }
 fn wait(app: &mut App) {
@@ -95,6 +95,7 @@ pub fn run(dir: &Path) {
         assert_eq!(restored.layout.width, width);
         app.prefs = restored;
     }
+    exercise_playlist(&mut app, &ctx);
     let before = app.client.project.clips.len();
     key(&mut app, &ctx, Key::Insert, Modifiers::NONE);
     wait(&mut app);
@@ -194,4 +195,142 @@ pub fn run(dir: &Path) {
     .unwrap();
     assert!(seen > 100);
     assert_eq!(empty, 0);
+}
+fn mouse(app: &mut App, ctx: &Context, position: Pos2, pressed: Option<bool>, mods: Modifiers) {
+    let mut events = vec![Event::ModifiersChanged(mods), Event::PointerMoved(position)];
+    if let Some(pressed) = pressed {
+        events.push(Event::PointerButton {
+            pos: position,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: mods,
+        })
+    }
+    frame(app, ctx, events);
+}
+fn bounds(app: &mut App, ctx: &Context, name: &str) -> Rect {
+    let nodes = frame(app, ctx, vec![]);
+    let b = nodes
+        .iter()
+        .find(|(_, n)| n.label() == Some(name))
+        .unwrap_or_else(|| panic!("Missing {name}"))
+        .1
+        .bounds()
+        .unwrap();
+    Rect::from_min_max(
+        pos2(b.x0 as f32, b.y0 as f32),
+        pos2(b.x1 as f32, b.y1 as f32),
+    )
+}
+fn exercise_playlist(app: &mut App, ctx: &Context) {
+    let id = app.clip.clone();
+    let hash = app.client.project.hash();
+    let step = bounds(app, ctx, "Kick · note 36 · step 1").center();
+    mouse(app, ctx, step, None, Modifiers::NONE);
+    mouse(app, ctx, step, Some(true), Modifiers::NONE);
+    mouse(app, ctx, step, Some(false), Modifiers::NONE);
+    wait(app);
+    assert_eq!(
+        app.client.project.contents[&app.client.project.clips[&id].content]
+            .notes
+            .len(),
+        1
+    );
+    app.run("undo");
+    wait(app);
+    assert_eq!(app.client.project.hash(), hash);
+    app.run("arrange");
+    for _ in 0..4 {
+        frame(app, ctx, vec![]);
+    }
+    let r = bounds(app, ctx, "Kick Playlist lane");
+    let bar = r.width() / 16.;
+    let origin = r.left_center() + vec2(2. * bar, 0.);
+    let drag = |app: &mut App, from: Pos2, to: Pos2, m: Modifiers, cancel: bool| {
+        mouse(app, ctx, from, None, m);
+        mouse(app, ctx, from, Some(true), m);
+        mouse(app, ctx, to, None, m);
+        mouse(app, ctx, to, None, m);
+        assert!(
+            app.time.drag.is_some(),
+            "Drag did not start at {from:?} to {to:?}"
+        );
+        assert_eq!(app.client.pending, 0, "drag preview must be local");
+        if cancel {
+            key(app, ctx, Key::Escape, Modifiers::NONE)
+        }
+        mouse(app, ctx, to, Some(false), m);
+        wait(app);
+    };
+    let moved = origin + vec2(bar * 2., 0.);
+    drag(app, origin, moved, Modifiers::NONE, true);
+    assert_eq!(app.client.project.hash(), hash);
+    for (mods, copy, linked) in [
+        (Modifiers::NONE, false, false),
+        (Modifiers::COMMAND, true, false),
+        (Modifiers::COMMAND | Modifiers::ALT, true, true),
+    ] {
+        let rev = app.client.revision;
+        drag(app, origin, moved, mods, false);
+        assert_eq!(app.client.revision, rev + 1);
+        let c = &app.client.project.clips[&app.clip];
+        assert_eq!(c.at, 2 * BAR);
+        assert_eq!(app.clip != id, copy);
+        if copy {
+            assert_eq!(c.content == app.client.project.clips[&id].content, linked)
+        }
+        app.run("undo");
+        wait(app);
+        assert_eq!(app.client.project.hash(), hash);
+        app.pick(&id, false);
+    }
+    for height in [0.25, 0.75] {
+        let edge = pos2(r.right() - 4., r.top() + r.height() * height);
+        drag(app, edge, edge - vec2(2. * bar, 0.), Modifiers::NONE, false);
+        assert_eq!(app.client.project.clips[&id].length, 14 * BAR);
+        app.run("undo");
+        wait(app);
+    }
+    let off = origin + vec2(bar * 0.42, 0.);
+    drag(app, origin, off, Modifiers::ALT, false);
+    assert_ne!(app.client.project.clips[&id].at % app.time.grid, 0);
+    app.run("undo");
+    wait(app);
+    app.pick(&id, false);
+    key(app, ctx, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(app.selected.len(), 2);
+    key(app, ctx, Key::ArrowUp, Modifiers::NONE);
+    assert_eq!(app.selected.len(), 1);
+    key(app, ctx, Key::ArrowRight, Modifiers::ALT);
+    wait(app);
+    assert_eq!(app.client.project.clips[&id].at, app.time.grid);
+    app.run("undo");
+    wait(app);
+    key(app, ctx, Key::ArrowLeft, Modifiers::ALT | Modifiers::SHIFT);
+    wait(app);
+    assert_eq!(
+        app.client.project.clips[&id].length,
+        16 * BAR - app.time.grid
+    );
+    app.run("undo");
+    wait(app);
+    let span = app.time.span;
+    key(app, ctx, Key::Plus, Modifiers::NONE);
+    assert!(app.time.span < span);
+    key(app, ctx, Key::Z, Modifiers::NONE);
+    assert_eq!(app.time.span, span);
+    app.time.knife = true;
+    for _ in 0..2 {
+        mouse(app, ctx, origin, Some(true), Modifiers::NONE);
+        mouse(app, ctx, origin, Some(false), Modifiers::NONE)
+    }
+    wait(app);
+    assert_eq!(app.client.project.clips[&id].length, 2 * BAR);
+    app.run("undo");
+    wait(app);
+    app.time.knife = false;
+    assert_eq!(app.client.project.hash(), hash);
+    println!(
+        "Rack step, drag cancel, independent and linked copies, movement, resize, loop, split, grid override, zoom, selection and undo passed"
+    );
 }

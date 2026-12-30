@@ -40,13 +40,20 @@ impl App {
         self.client
             .command(json!({"op":"select","track":self.track}))
     }
-    fn after_create(&mut self, id: String, ops: Vec<Value>) {
+    fn submit_command(&mut self, id: &str, ops: Vec<Value>) {
+        if !declared_edit(id, &ops) {
+            self.message = format!("Blocked undeclared edit for {id}");
+            return;
+        }
+        self.client.edit(ops)
+    }
+    fn after_create(&mut self, command: &str, id: String, ops: Vec<Value>) {
         self.clip = id;
         self.selected.clear();
         if !self.clip.is_empty() {
             self.selected.insert(self.clip.clone());
         }
-        self.client.edit(ops)
+        self.submit_command(command, ops)
     }
     pub fn create(&mut self, at: i64) {
         if !self.client.project.tracks.contains_key(&self.track) {
@@ -54,12 +61,12 @@ impl App {
             return;
         }
         let (id, ops) = add_clip(&self.track, at, self.client.project.bar_ticks(at));
-        self.after_create(id, ops)
+        self.after_create("clip", id, ops)
     }
     pub fn new_track(&mut self, name: &str, kind: &str) {
         let (track, clip, ops) = add_track(name, kind, self.client.project.tracks.len());
         self.track = track;
-        self.after_create(clip, ops)
+        self.after_create("add", clip, ops)
     }
     pub fn update_track(&mut self, id: &str, value: Value) {
         self.client
@@ -73,8 +80,7 @@ impl App {
             .get(id)
             .is_some_and(|c| c.at < at && at < c.at + c.length)
         {
-            self.client
-                .edit(vec![json!({"op":"clip.split","id":id,"at":at})]);
+            self.submit_command("split", vec![json!({"op":"clip.split","id":id,"at":at})]);
         } else {
             self.message = "Place the playhead inside a clip to split it.".into()
         }
@@ -287,15 +293,7 @@ impl App {
             _ => self.navigate(id),
         }
         if !ops.is_empty() {
-            debug_assert!(
-                COMMANDS
-                    .iter()
-                    .find(|c| c.id == id)
-                    .unwrap()
-                    .operation
-                    .is_some()
-            );
-            self.client.edit(ops)
+            self.submit_command(id, ops)
         }
     }
     pub fn shortcuts(&mut self, ctx: &Context) {
