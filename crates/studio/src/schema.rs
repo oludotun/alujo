@@ -605,16 +605,31 @@ mod tests {
     #[test]
     fn documented_batch_applies_to_blank_project() {
         let guide = include_str!("../../../docs/spec/phase-01-ops.md");
-        let example = guide
-            .split_once("```json")
-            .unwrap()
-            .1
-            .split_once("```")
-            .unwrap()
-            .0;
-        let mut batch: Value = serde_json::from_str(example).unwrap();
+        let example = |heading: &str| -> Value {
+            let section = guide
+                .split_once(heading)
+                .unwrap()
+                .1
+                .split("## ")
+                .next()
+                .unwrap();
+            let text = section
+                .split_once("```json")
+                .unwrap()
+                .1
+                .split_once("```")
+                .unwrap()
+                .0;
+            serde_json::from_str(text).unwrap()
+        };
+        let mut batch = example("## Apply an edit");
         let project = edit(&Project::default(), batch["ops"].as_array_mut().unwrap(), 1).unwrap();
         assert_eq!(project.clips.len(), 2);
+        let phrase = example("## Repeat a musical phrase");
+        let arranged = edit(&project, &mut [phrase], 2).unwrap();
+        assert_eq!(arranged.clips.len(), 5);
+        assert_eq!(arranged.contents.len(), 3);
+        assert_eq!(arranged.end_tick(), 10 * 61440);
     }
 
     #[test]
