@@ -78,4 +78,17 @@ The revised five-minute run met the 8 ms p99 budget on this laptop. Another audi
 
 The table predates the change to persistent world coordinates. The original comparison held the viewport still and moved only the playhead. For the current renderer set `ALUJO_PIANO_SCROLL=1` to exercise zoom and horizontal scrolling too. A 15-second diagnostic with both enabled during concurrent builds on the same Intel adapter measured 900 frames, 2.984 ms median, 5.459 ms p99 and 6.521 ms maximum. The five-minute moving viewport run completed all 18,000 frames with 2.867 ms median, 5.254 ms p99 and 14.211 ms maximum on the same adapter during concurrent development work.
 
-Piano notes, dense velocity columns, Playlist note previews and waveforms retain GPU buffers across viewport changes. A small transform uniform positions each layer. The GPU test checked that 119 different transforms reused the original 10,000-note buffer and that new geometry received a new buffer. CPU preparation alone measured 0.124 ms p99 over 307 frames with the stationary viewport. The Playlist waveform preview uses clip offsets, content start and end frames, reverse, transposition, loop boundaries and the tempo map. Its finest peak buckets span 64 audio frames.
+In that version, piano notes, dense velocity columns, Playlist note previews and waveforms retained GPU buffers across viewport changes. A small transform uniform positions each layer. The GPU test checked that 119 different transforms reused the original 10,000-note buffer and that new geometry received a new buffer. CPU preparation alone measured 0.124 ms p99 over 307 frames with the stationary viewport. The Playlist waveform preview uses clip offsets, content start and end frames, reverse, transposition, loop boundaries and the tempo map. Its finest peak buckets span 64 audio frames.
+
+### Dense piano roll on the ZBook, 30 December 2026
+
+Two subsequent five-minute runs of the 0.2.2 release with a moving playhead missed the target at 8.383 and 8.496 ms p99. The slowest part of the instrumented frames was the wait for GPU completion.
+
+The [updated renderer](https://github.com/oludotun/alujo/commit/a802cb9e570bf7e24cb8f31a2684cd75276bde31) groups identical horizontal scanlines between rectangle edges. It draws one texture row per band, at the original physical height. The texture remains in use while the playhead moves. Selection, drag previews, text and expression curves stay live. A changed view, clip or project revision refreshes the grid and notes. Small patterns, projects with over 65,536 notes in the edited pattern, oversized views and excessive overdraw use the existing instance renderer. The compressed path limits the source area to 8,388,608 pixels.
+
+| Updated renderer on Intel UHD Graphics 770, Vulkan | Frames | Median | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Moving playhead, fixed view, 300 s | 18,000 | 2.185 ms | 5.736 ms | 16.292 ms |
+| Moving playhead with continuous scroll and zoom, 300 s | 18,000 | 2.976 ms | 7.164 ms | 14.144 ms |
+
+Both runs used the unchanged 10,000-note GPU test at 1280 × 800 and 60 Hz with Windows ASIO release features. The fixed-view readback matched the previous renderer pixel for pixel. The 8 ms target applies to p99. Individual frames exceeded it in both runs. The original muted audio endurance test continued throughout and still showed zero dropouts and missed callbacks at 9,510 seconds. Render overruns remained visible on that separate engine. This is concurrent testing on the development ZBook. The reference laptop and interactive producer trials remain open.
