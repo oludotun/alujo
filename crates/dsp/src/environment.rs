@@ -45,6 +45,9 @@ impl AudioFp {
         Self(saved, std::marker::PhantomData)
     }
     pub fn check(&self) {
+        Self::check_current();
+    }
+    pub fn check_current() {
         // MXCSR bits 0..5 are sticky exception flags, not mode bits.
         let mask = if cfg!(target_arch = "x86_64") {
             !63

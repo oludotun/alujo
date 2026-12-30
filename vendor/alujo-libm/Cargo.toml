@@ -1,0 +1,24 @@
+[package]
+name = "alujo-libm"
+publish = false
+version = "0.2.16"
+authors = [
+    "Alex Crichton <alex@alexcrichton.com>",
+    "Amanieu d'Antras <amanieu@gmail.com>",
+    "Jorge Aparicio <japaricious@gmail.com>",
+    "Trevor Gross <tg@trevorgross.com>",
+]
+description = "libm in pure Rust"
+categories = ["no-std"]
+keywords = ["libm", "math"]
+repository = "https://github.com/rust-lang/compiler-builtins"
+license = "MIT"
+edition = "2021"
+rust-version = "1.63"
+
+# Keep all CPU-specific and unstable features unavailable to consumers.
+[lints.rust]
+unstable_name_collisions = "allow"
+unexpected_cfgs = { level = "warn", check-cfg = [
+    'cfg(feature, values("compiler-builtins", "arch", "unstable-intrinsics", "unstable-float", "unstable-public-internals", "force-soft-floats"))',
+] }

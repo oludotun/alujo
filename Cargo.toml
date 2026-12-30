@@ -1,5 +1,6 @@
 [workspace]
 members = ["crates/dsp", "crates/time", "crates/kernel", "crates/cli"]
+exclude = ["vendor/alujo-libm"]
 resolver = "3"
 
 [workspace.package]
@@ -13,7 +14,7 @@ alujo-dsp = { path = "crates/dsp", version = "0.1.0" }
 alujo-time = { path = "crates/time", version = "0.1.0" }
 alujo-kernel = { path = "crates/kernel", version = "0.1.0" }
 blake3 = { version = "=1.8.9", features = ["pure"] }
-libm = { version = "=0.2.16", default-features = false }
+alujo-libm = { path = "vendor/alujo-libm", version = "=0.2.16" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"

@@ -1,55 +1,77 @@
-//! A level of ready, independent tasks. Each task owns its state for all blocks.
-//! Ordering is restored by node ID before a consumer can read the level.
+//! Offline only. A pool stays alive across all windows of a render.
+//! No pool or synchronization primitive is used in the live engine.
 use alujo_dsp::{environment::AudioFp, random::philox};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use rayon::prelude::*;
 
-pub fn schedule<T: Send>(
-    count: usize,
-    threads: usize,
-    seed: u64,
-    run: impl Fn(usize) -> T + Sync,
-) -> Vec<T> {
-    assert!((1..=24).contains(&threads));
-    let mut ready: Vec<_> = (0..count).collect();
-    for i in (1..count).rev() {
-        let j = philox(31, 0, seed, i as u64)[0] as usize % (i + 1);
-        ready.swap(i, j);
+pub fn with_pool<T: Send>(workers: usize, f: impl FnOnce() -> T + Send) -> T {
+    assert!((1..=24).contains(&workers));
+    if workers == 1 {
+        return f();
     }
-    let next = AtomicUsize::new(0);
-    let worker = || {
-        let _state = AudioFp::enter();
-        let mut done = Vec::new();
-        while let Some(&id) = ready.get(next.fetch_add(1, Ordering::Relaxed)) {
-            done.push((id, run(id)));
-        }
-        done
-    };
-    let mut result = std::thread::scope(|scope| {
-        let handles: Vec<_> = (1..threads).map(|_| scope.spawn(worker)).collect();
-        let mut result = worker();
-        for h in handles {
-            result.extend(h.join().unwrap());
-        }
-        result
-    });
-    result.sort_unstable_by_key(|x| x.0);
-    result.into_iter().map(|(_, v)| v).collect()
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(workers)
+        .spawn_handler(|thread| {
+            std::thread::Builder::new().spawn(move || {
+                let _fp = AudioFp::enter();
+                thread.run();
+            })?;
+            Ok(())
+        })
+        .build()
+        .expect("offline render pool")
+        .install(f)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn ten_thousand_schedules() {
-        // Batch independent DAGs into a single parallel level. The reduction is
-        // order sensitive; each graph has a different ready list.
-        let hash = |seed| {
-            let terms = schedule(30, 1, seed, |id| [1e20f64, 1., -1e20, 0.125, 2.][id % 5]);
-            blake3::hash(&terms.iter().sum::<f64>().to_le_bytes())
-        };
-        let reference = hash(0);
-        assert_eq!(reference, blake3::hash(&2.125f64.to_le_bytes()));
-        let runs = schedule(10_000, 8, 123, |i| hash(i as u64));
-        assert!(runs.into_iter().all(|h| h == reference));
+/// Shuffle only the references. Downstream sums always see the original slots.
+pub fn sources<T: Send, const N: usize>(
+    slots: &mut [T; N],
+    seed: Option<u64>,
+    run: impl Fn(usize, &mut T) + Send + Sync,
+) {
+    if let Some(seed) = seed {
+        let mut iter = slots.iter_mut().enumerate();
+        let mut ready: [_; N] = std::array::from_fn(|_| iter.next().unwrap());
+        for i in (1..N).rev() {
+            let j = philox(31, 0, seed, i as u64)[0] as usize % (i + 1);
+            ready.swap(i, j);
+        }
+        ready.into_par_iter().for_each(|(i, slot)| run(i, slot));
+    } else {
+        for (i, slot) in slots.iter_mut().enumerate() {
+            run(i, slot);
+        }
     }
+}
+
+pub fn branches<A: Send, B: Send>(
+    parallel: bool,
+    left: impl FnOnce() -> A + Send,
+    right: impl FnOnce() -> B + Send,
+) -> (A, B) {
+    if parallel {
+        rayon::join(left, right)
+    } else {
+        (left(), right())
+    }
+}
+
+#[test]
+fn independent_branches_can_overlap() {
+    use std::{sync::mpsc, time::Duration};
+    with_pool(2, || {
+        let (tx1, rx1) = mpsc::channel();
+        let (tx2, rx2) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        branches(
+            true,
+            move || {
+                tx1.send(()).unwrap();
+                rx2.recv_timeout(timeout).unwrap();
+            },
+            move || {
+                tx2.send(()).unwrap();
+                rx1.recv_timeout(timeout).unwrap();
+            },
+        );
+    });
 }

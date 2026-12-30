@@ -7,7 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
-libm.workspace = true
+alujo-libm.workspace = true
 
 [dev-dependencies]
 blake3.workspace = true

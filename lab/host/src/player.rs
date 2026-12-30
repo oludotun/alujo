@@ -3,7 +3,7 @@
 use alujo_dsp::environment::AudioFp;
 use alujo_kernel::{
     pcm_hash,
-    phase0::{Settings, render},
+    phase0::{Live, Settings, render},
 };
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::{
@@ -18,6 +18,12 @@ use std::{
 struct Stats {
     frames: AtomicUsize,
     errors: AtomicUsize,
+    faults: AtomicU32,
+    blocks: AtomicUsize,
+    peak_us: AtomicUsize,
+    min_frames: AtomicUsize,
+    max_frames: AtomicUsize,
+    overruns: AtomicUsize,
     gaps: AtomicUsize,
     startup_gaps: AtomicUsize,
     gap_samples: [AtomicUsize; 16],
@@ -31,7 +37,6 @@ pub struct Playback {
     state: Arc<Stats>,
     packet: Arc<[AtomicU32]>,
     capture: Arc<[AtomicU32]>,
-    hash: String,
     rate: u32,
 }
 fn buffer(n: usize) -> Arc<[AtomicU32]> {
@@ -48,22 +53,16 @@ impl Playback {
         let rate = config.sample_rate;
         let channels = config.channels as usize;
         assert!(channels >= 2);
-        let pcm = render(
-            Settings {
-                rate,
-                workers: 8,
-                device: 128,
-                simd: true,
-            },
-            rate as usize * seconds,
-            &mut Default::default(),
-        );
-        let hash = pcm_hash(rate, &pcm).to_string();
-        let capture = buffer(pcm.len() * 2);
+        let mut live = Live::new(rate, true);
+        let limit = rate as usize * seconds;
+        let capture = buffer(limit * 2);
         let record = capture.clone();
         let packet = buffer(256);
         let wet = packet.clone();
-        let state = Arc::new(Stats::default());
+        let state = Arc::new(Stats {
+            min_frames: AtomicUsize::new(usize::MAX),
+            ..Default::default()
+        });
         let s = state.clone();
         let errors = state.clone();
         let mut cursor = 0;
@@ -77,6 +76,7 @@ impl Playback {
             .build_output_stream(
                 config,
                 move |output: &mut [f32], info: &cpal::OutputCallbackInfo| {
+                    let started = Instant::now();
                     let _guard = AudioFp::enter();
                     let stamp = info.timestamp().playback;
                     if let Some(old) = last {
@@ -102,36 +102,52 @@ impl Playback {
                         prime = prime.saturating_sub(previous);
                         return;
                     }
-                    for frame in output.chunks_exact_mut(channels) {
-                        let dry = pcm[cursor % pcm.len()];
-                        let active = s.received.load(Relaxed) != s.sent.load(Acquire);
-                        for ch in 0..2 {
-                            frame[ch] = dry[ch];
-                            if cursor < pcm.len() {
+                    if cursor >= limit {
+                        return;
+                    }
+                    let mut scratch = [[0.; 2]; 1024];
+                    let active_frames = previous.min(limit - cursor);
+                    for chunk in
+                        output[..active_frames * channels].chunks_mut(scratch.len() * channels)
+                    {
+                        let dry_frames = &mut scratch[..chunk.len() / channels];
+                        live.pull(dry_frames);
+                        for (frame, dry) in chunk.chunks_exact_mut(channels).zip(dry_frames) {
+                            let active = s.received.load(Relaxed) != s.sent.load(Acquire);
+                            for ch in 0..2 {
+                                frame[ch] = dry[ch];
                                 record[2 * cursor + ch].store(frame[ch].to_bits(), Relaxed);
+                                if active {
+                                    frame[ch] += f32::from_bits(wet[2 * offset + ch].load(Relaxed));
+                                }
                             }
                             if active {
-                                frame[ch] += f32::from_bits(wet[2 * offset + ch].load(Relaxed));
+                                offset += 1;
+                                if offset == 128 {
+                                    offset = 0;
+                                    s.received.fetch_add(1, Release);
+                                }
                             }
+                            cursor += 1;
                         }
-                        if active {
-                            offset += 1;
-                            if offset == 128 {
-                                offset = 0;
-                                s.received.fetch_add(1, Release);
-                            }
-                        }
-                        cursor += 1;
                     }
                     if !audible {
                         output.fill(0.);
                     }
+                    s.blocks.store(live.blocks_rendered(), Relaxed);
+                    s.faults.store(live.fault_mask(), Relaxed);
+                    s.min_frames.fetch_min(previous, Relaxed);
+                    s.max_frames.fetch_max(previous, Relaxed);
+                    let elapsed = started.elapsed();
+                    s.peak_us.fetch_max(elapsed.as_micros() as usize, Relaxed);
+                    if elapsed.as_secs_f64() * rate as f64 > previous as f64 {
+                        s.overruns.fetch_add(1, Relaxed);
+                    }
                     s.frames.store(cursor, Release);
                     s.callbacks.fetch_add(1, Release);
                 },
-                move |err| {
+                move |_err| {
                     errors.errors.fetch_add(1, Relaxed);
-                    eprintln!("device error {err}");
                 },
                 None,
             )
@@ -142,7 +158,6 @@ impl Playback {
             state,
             packet,
             capture,
-            hash,
             rate,
         };
         this.wait_for_callback();
@@ -190,9 +205,8 @@ impl Playback {
             .map(|x| std::array::from_fn(|i| f32::from_bits(x[i].load(Relaxed))))
             .collect();
         let hash = pcm_hash(self.rate, &samples).to_string();
-        let expected = if frames == self.capture.len() / 2 {
-            self.hash
-        } else {
+        // Only render the independent reference after the stream has stopped.
+        let expected = {
             let dry = render(
                 Settings {
                     rate: self.rate,
@@ -219,6 +233,18 @@ impl Playback {
             self.state.gap_samples,
             self.state.gap_lengths
         );
+        let blocks = self.state.blocks.load(Acquire);
+        let faults = self.state.faults.load(Relaxed);
+        let overruns = self.state.overruns.load(Relaxed);
+        println!(
+            "live_blocks={blocks} min_frames={} max_frames={} peak_callback_us={} overruns={overruns} node_faults={faults} offline_hash={expected}",
+            self.state.min_frames.load(Relaxed),
+            self.state.max_frames.load(Relaxed),
+            self.state.peak_us.load(Relaxed)
+        );
+        assert_eq!(blocks, frames.div_ceil(alujo_kernel::BLOCK));
+        assert_eq!(faults, 0);
+        assert_eq!(overruns, 0);
         assert_eq!(hash, expected);
         assert_eq!(self.state.errors.load(Relaxed), 0);
         assert_eq!(

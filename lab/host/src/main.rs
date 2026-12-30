@@ -208,6 +208,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn combined_build_matches_core_reference() {
+        // This test runs with the entire UI workspace selected in CI.
+        use alujo_kernel::{pcm_hash, phase0::Live};
+        let mut live = Live::new(48000, true);
+        let mut pcm = vec![[0.; 2]; 48000 * 60];
+        for dst in pcm.chunks_mut(441) {
+            live.pull(dst);
+        }
+        let hash = pcm_hash(48000, &pcm);
+        assert!(
+            include_str!("../../../tests/golden/phase0/piece.txt")
+                .lines()
+                .any(|line| line == format!("48000 {hash}"))
+        );
+        assert_eq!(live.fault_mask(), 0);
+    }
+
+    #[test]
     fn native_block_matches_mapping_contract() {
         assert_eq!(size_of::<Block>(), 2048);
         let mut b = Block::test();

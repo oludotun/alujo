@@ -1,7 +1,7 @@
 //! Use the same software implementation on every CPU. Narrow once, at the API boundary.
 
 pub mod wide {
-    pub use libm::{
+    pub use alujo_libm::{
         atan2, cos, exp, exp2, expm1, floor, log as ln, log1p, log2, pow, sin, tan, tanh,
     };
 

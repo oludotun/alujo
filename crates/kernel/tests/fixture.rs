@@ -67,3 +67,42 @@ fn isolate_a_bit_flip_and_dump_replay() {
     let dump = replay.dump.unwrap();
     assert!(dump.contains("send=") && dump.contains("lines:"));
 }
+
+#[test]
+fn live_pulls_generate_only_needed_blocks_and_preserve_remainders() {
+    for rate in [8000, 44100, 48000, 96000] {
+        let mut live = Live::new(rate, true);
+        let mut pcm = vec![[0.; 2]; 2 * 4096 + 73];
+        let mut pos = 0;
+        for n in [0, 1, 62, 1, 64, 128, 441, 1024, 2, 17, 4097] {
+            live.pull(&mut pcm[pos..pos + n]);
+            pos += n;
+            assert_eq!(live.blocks_rendered(), pos.div_ceil(64));
+        }
+        live.pull(&mut pcm[pos..]);
+        assert_eq!(live.fault_mask(), 0);
+        let mut a = Trace {
+            enabled: true,
+            ..Default::default()
+        };
+        let mut b = Trace {
+            enabled: true,
+            ..Default::default()
+        };
+        let scalar = render(Settings { rate, ..config() }, pcm.len(), &mut a);
+        let parallel = render(
+            Settings {
+                workers: 8,
+                simd: true,
+                device: 441,
+                rate,
+            },
+            pcm.len(),
+            &mut b,
+        );
+        assert_eq!(a.hashes.len(), NODES * pcm.len().div_ceil(64));
+        assert_eq!(a.hashes, b.hashes);
+        assert_eq!(pcm_hash(rate, &pcm), pcm_hash(rate, &scalar));
+        assert_eq!(pcm_hash(rate, &pcm), pcm_hash(rate, &parallel));
+    }
+}

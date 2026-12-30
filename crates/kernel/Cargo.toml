@@ -7,6 +7,7 @@ license.workspace = true
 publish = false
 
 [dependencies]
+rayon = "1.11"
 blake3.workspace = true
 alujo-dsp.workspace = true
 alujo-time.workspace = true

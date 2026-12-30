@@ -1,13 +1,11 @@
 use crate::{
     BLOCK,
     score::{BASS, DRUMS, Event},
-    trace::Trace,
 };
 use alujo_dsp::{
-    environment::AudioFp,
     math::wide::{exp, exp2, max, sin, tan, tanh},
     random::philox,
-    simd::{Backend, F32x8},
+    simd::Backend,
 };
 use std::f64::consts::{PI, TAU};
 
@@ -41,7 +39,7 @@ pub fn sample(drum: usize) -> Vec<f32> {
 }
 
 #[derive(Debug, Default)]
-struct Voice {
+pub struct Voice {
     phase: f64,
     other: f64,
     step: f64,
@@ -53,30 +51,49 @@ struct Voice {
     next: usize,
 }
 
-pub fn source(
-    id: usize,
-    rate: u32,
-    frames: usize,
-    events: &[Event],
-    samples: &[f32],
-    trace: &mut Trace,
-) -> Vec<f32> {
-    let fp = AudioFp::enter();
-    let mut v = Voice::default();
-    let mut out = vec![0.; frames];
-    let dt = 1. / rate as f64;
-    let attack = 1. - exp(-380. * dt);
-    let release = exp(-26. * dt);
-    let glide = 1. - exp(-45. * dt);
-    for (block, chunk) in out.chunks_mut(BLOCK).enumerate() {
-        fp.check();
-        let start = block * BLOCK;
-        trace.capture(block, id, || {
-            format!(
-                "voice={v:?}\nevents={:?}\nsamples={samples:?}",
-                &events[v.next..]
-            )
-        });
+pub struct Rates {
+    dt: f64,
+    attack: f64,
+    release: f64,
+    glide: f64,
+}
+
+impl Rates {
+    pub fn new(rate: u32) -> Self {
+        let dt = 1. / rate as f64;
+        Self {
+            dt,
+            attack: 1. - exp(-380. * dt),
+            release: exp(-26. * dt),
+            glide: 1. - exp(-45. * dt),
+        }
+    }
+}
+
+impl Voice {
+    pub fn process(
+        &mut self,
+        id: usize,
+        rates: &Rates,
+        start: usize,
+        events: &[Event],
+        samples: &[f32],
+        chunk: &mut [f32; BLOCK],
+    ) {
+        let v = self;
+        let Rates {
+            dt,
+            attack,
+            release,
+            glide,
+        } = *rates;
+        chunk.fill(0.);
+        if id >= DRUMS
+            && (v.next == 0 || v.pos as usize + 1 >= samples.len())
+            && events.get(v.next).is_none_or(|e| e.at >= start + BLOCK)
+        {
+            return;
+        }
         for (offset, x) in chunk.iter_mut().enumerate() {
             let frame = start + offset;
             while let Some(note) = events.get(v.next).filter(|e| e.at <= frame) {
@@ -125,9 +142,7 @@ pub fn source(
             advance(&mut v.phase, v.step);
         }
         v.env = flush(v.env);
-        trace.record(chunk.iter().copied());
     }
-    out
 }
 
 #[derive(Debug, Default)]
@@ -179,36 +194,50 @@ impl Reverb {
             rate: rate as f64,
         }
     }
-    pub fn process(&mut self, start: usize, input: &[f32], out: &mut [[f32; 2]], backend: Backend) {
-        let frac: [f64; 8] = std::array::from_fn(|i| {
-            0.5 + 0.45 * sin(i as f64 + TAU * 0.29 * start as f64 / self.rate)
-        });
-        for (&dry, wet) in input.iter().zip(out) {
-            let taps: [f64; 8] = std::array::from_fn(|i| {
-                let p = self.pos[i];
-                let line = &self.lines[i];
-                line[p] + (line[(p + 1) % line.len()] - line[p]) * frac[i]
-            });
-            let sum = taps.iter().sum::<f64>() * 0.25;
-            // Orthogonal Householder feedback. State stays f64 even on the SIMD path.
-            for (i, line) in self.lines.iter_mut().enumerate() {
-                let p = self.pos[i];
-                line[p] = flush(0.76 * (taps[i] - sum) + dry as f64 * 0.16);
-                self.pos[i] = (p + 1) % line.len();
+    pub fn process(
+        &mut self,
+        start: usize,
+        input: &[f32; BLOCK],
+        out: &mut [[f32; 2]; BLOCK],
+        backend: Backend,
+    ) {
+        // Even the shortest delay at 8 kHz exceeds a block. All reads for
+        // this block therefore precede any feedback that could affect them.
+        let mut taps = [[0.; BLOCK]; 8];
+        let mut sum = [-0.0; BLOCK];
+        for (i, row) in taps.iter_mut().enumerate() {
+            let frac = 0.5 + 0.45 * sin(i as f64 + TAU * 0.29 * start as f64 / self.rate);
+            let p = self.pos[i];
+            let line = &self.lines[i];
+            if p + BLOCK < line.len() {
+                let src = &line[p..=p + BLOCK];
+                for j in 0..BLOCK {
+                    row[j] = src[j] + (src[j + 1] - src[j]) * frac;
+                }
+            } else {
+                for j in 0..BLOCK {
+                    let x = line[(p + j) % line.len()];
+                    row[j] = x + (line[(p + j + 1) % line.len()] - x) * frac;
+                }
             }
-            let taps = F32x8(taps.map(|v| v as f32));
-            *wet = [
-                taps.mul(
-                    F32x8([0.17, 0.04, 0.17, 0.04, 0.17, 0.04, 0.17, 0.04]),
-                    backend,
-                )
-                .sum(),
-                taps.mul(
-                    F32x8([0.04, 0.17, 0.04, 0.17, 0.04, 0.17, 0.04, 0.17]),
-                    backend,
-                )
-                .sum(),
-            ];
+            for j in 0..BLOCK {
+                sum[j] += row[j];
+            }
         }
+        for (i, line) in self.lines.iter_mut().enumerate() {
+            let p = self.pos[i];
+            let (head, tail) = line.split_at_mut(p);
+            let first = tail.len().min(BLOCK);
+            let update =
+                |j: usize| flush(0.76 * (taps[i][j] - sum[j] * 0.25) + input[j] as f64 * 0.16);
+            for (j, x) in tail[..first].iter_mut().enumerate() {
+                *x = update(j);
+            }
+            for (j, x) in head[..BLOCK - first].iter_mut().enumerate() {
+                *x = update(first + j);
+            }
+            self.pos[i] = (p + BLOCK) % line.len();
+        }
+        backend.stereo_return(&taps, out);
     }
 }
