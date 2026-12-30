@@ -27,7 +27,7 @@ A task is done when all of this is true:
 
 ## F2. Dependencies
 
-The table includes candidates for later phases. [Cargo.lock](../../Cargo.lock) records exact product dependencies. Phase 1 uses native WAV, RF64, AIFF and MIDI readers and a stdio MCP adapter. An optional external FFmpeg executable handles compressed audio. See [the implementation decision](../decisions/0005-headless-studio.md).
+The table includes candidates for later phases. [Cargo.lock](../../Cargo.lock) records exact product dependencies. Phase 1 uses native WAV, RF64, AIFF and MIDI readers and a stdio MCP adapter. Symphonia 0.6.1 (MPL-2.0) decodes compressed audio and flacenc 0.5.1 (Apache-2.0) encodes FLAC. CPAL 0.18.2 (Apache-2.0) hosts live device output. See [the implementation decision](../decisions/0005-headless-studio.md).
 
 | Need | Crate | Licence | Allowed in the D2 audio path? |
 |---|---|---|---|
@@ -219,7 +219,7 @@ Each operation type has a version number. Old logs are upgraded when read by pur
 
 ## F7. Storage
 
-- **Atomic saves:** snapshots are written to a temporary file, flushed, then renamed. A snapshot is written every 500 batches and on close.
+- **Atomic saves:** snapshots are written to a temporary file, flushed, then renamed. A snapshot is staged every 500 batches when no earlier snapshot is pending. Only the current lock owner publishes completed work. A dirty close writes the current revision. The durable journal covers the interval before publication.
 - **Loading:** read the snapshot and replay the rest of the log. A torn last line is dropped and reported. If the snapshot's hash is wrong, rebuild from the log.
 - **Assets:** decoded PCM in WAV or RF64, named by the hash of its PCM. Imported originals are kept as well.
 - **Shared store:** a per-user cache avoids duplicate copies between projects. Collect-and-save copies everything into the project folder.

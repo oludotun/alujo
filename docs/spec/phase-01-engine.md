@@ -1,4 +1,4 @@
-# Phase 1 offline engine
+# Phase 1 project engine
 
 Call `engine::render(project, root, true)` for the master, post-fader stems and dry inputs to each track's insert chain. Pass `false` for master only. Rendering stops at the maximum end tick of the project, clips and sections. Extend the project length to include effect tails.
 
@@ -14,7 +14,13 @@ Quick mode still compiles the project events and loads referenced samples. It ap
 
 `Graph::compile` validates the project and compiles clip repeats, tempo positions, track outputs, sends and sidechains. Sends tap after inserts and mute, either before or after the fader. Sidechains use the post-fader signal. The graph rejects cycles. Insert latency is compensated on parallel paths including sidechains, then trimmed from outputs.
 
-`advance` processes one block. `finish_with_workers` accepts 1–24 workers and batches up to 64 blocks per independent node. Workers process each dependency level concurrently, reuse scratch slots after their last consumer and sum inputs in stable track ID order. `finish` uses up to eight workers for projects of at least 96,000 frames. `transfer_state` moves unchanged insert states between plans advanced to the same position and rate. This is an offline API. It does not promise allocation-free playback or hot replacement of running voices.
+`advance` processes one block. `finish_with_workers` accepts 1–24 workers and batches up to 64 blocks per independent node. Workers process each dependency level concurrently, reuse scratch slots after their last consumer and sum inputs in stable track ID order. `finish` uses up to 24 workers from 8,192 frames, bounded by graph width and available parallelism. `transfer_state` moves unchanged insert states between plans advanced to the same position and rate. Live playback uses a fixed project revision. Editing a running plan and replacing voices during playback remain future work.
+
+## Live output
+
+`engine::Live::prepare(project, root)` compiles the same routing plan as export, prepares the assets, preallocates voices and primes complete latency blocks. It keeps one 64-frame block per scratch slot and allocates no song-length output buffers. `pull(&mut [Stereo])` runs the shared block processor on the calling thread, consumes leftover frames across calls and pads the final fragment with zeros. Check `fault_frame()` after a short read. A fault latches until the plan is replaced.
+
+`alujo play DIR` opens the default CPAL output and releases the project lock before playback. The device must support float32 at the project rate with two or more channels. Linux builds need ALSA headers and `--features alujo-cli/playback`. Add `--silent` for muted device testing. The opt-in `--check` mode stores up to 32 million frames of pre-mute output in memory, renders the same revision offline after playback and fails on a PCM hash mismatch. The reported overruns count callbacks whose work exceeded the buffer duration. They cannot detect every driver underrun.
 
 The compiler limits expanded events to 200,000 per track and 500,000 total. It also budgets 32 million loop × note × region combinations, 32 million delay frames, 125 million stored sample frames and 500 million output frames including stems. These limits reduce resource exhaustion risk. Valid renders can still require several GB of RAM.
 
@@ -24,7 +30,7 @@ Numeric parameters live in `Device.params`. Pan runs from −1 to +1. Use 0 and 
 
 ### Synth
 
-Choose bass, lead, pad, pluck, keys, organ, bell, brass, string or flute. Optional prefixes bright, dark and soft give 40 presets, for example `dark pluck`.
+The [factory bank](../../crates/studio/src/engine/patches.rs) has 40 voices. The original ten are bass, lead, pad, pluck, keys, organ, bell, brass, string and flute. Legacy bright, dark and soft prefixes still work with these ten. The other 30 have their own oscillator, envelope, filter and modulation settings. Use the MCP `library` tool to discover them. Device parameters override preset defaults.
 
 - The synth supports 16 voices, `mono`, `glide_ms`, `unison` (1–7), `detune` in cents and stereo `width`.
 - Oscillator controls are `shape` (0 sine, 1 saw, 2 pulse, 3 triangle), `pulse_width`, `octave`, `semitones`, `cents` and `level`. Prefix with `osc2_` or `sub_` for additional oscillators. Use `noise` and `pink` for the noise source.
@@ -44,7 +50,7 @@ All accept `mix` from 0 to 1. Delay and reverb default to 0.25, others to 1. Lat
 
 | Kind | Controls |
 | --- | --- |
-| eq | Eight peaking bands from band1_hz, band1_db, band1_q through band8 |
+| eq | Eight bands with band1_hz, band1_db, band1_q and band1_type through band8. Type 0 selects a bell, 1 a low shelf and 2 a high shelf. Shelf frequency is the half-gain point in dB |
 | filter | cutoff, resonance, drive, mode, slope, follow, attack_ms, release_ms |
 | compressor | threshold_db, ratio, knee_db, makeup_db, rms, sidechain_hz, attack_ms, release_ms, lookahead_ms (0–10) |
 | gate | threshold_db, hysteresis_db, hold_ms, range_db, attack_ms, release_ms, lookahead_ms (0–10) |

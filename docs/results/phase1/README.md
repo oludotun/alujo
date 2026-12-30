@@ -2,7 +2,9 @@
 
 30 December 2026 · [Specification](../../spec/phase-01.md) · [Implementation](https://github.com/oludotun/alujo/commit/a9aaa2b) · [Four-platform CI](https://github.com/oludotun/alujo/actions/runs/52730688781)
 
-**The song gate passed 10/10.** The threshold was nine. Two task checks remain open. P1-06 needs the official EBU test files and P1-19 needs a full day of loader testing. Three people have yet to give listening feedback for Phase 5. Listening is outside the numerical pass mark. The [Phase 2 hardware and hands-on checks](../../02-implementation-plan.md#when-each-phase-0-check-is-due) remain separate.
+**The [follow-up trials](arrangements.md) also passed 10/10** with linked phrases, insert effects, moving automation, return sends and master processing. See [edit timings](edit-speed.md), [offline throughput](render-speed.md), [native codecs](codecs.md) and [shared live playback](arrangements.md#playback-and-other-checks). The original results below describe the earlier build and its 55 operations. The updated catalogue includes `pattern.place` as operation 56.
+
+**The original song gate passed 10/10.** The threshold was nine. Two task checks remain open. P1-06 needs the official EBU test files and P1-19 needs a full day of loader testing. Three people have yet to give listening feedback for Phase 5. Listening is outside the numerical pass mark. The [Phase 2 hardware and hands-on checks](../../02-implementation-plan.md#when-each-phase-0-check-is-due) remain separate.
 
 ## What the two models made
 

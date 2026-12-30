@@ -275,7 +275,7 @@ An agent can make and export a simple, complete song with no UI.
 
 **Gate:** from a written brief, an agent produces a 2-minute song with at least 6 tracks through MCP alone. Replaying its log on another operating system, offline, gives the same PCM hash.
 
-**Implementation status, 30 December 2026.** The headless CLI and MCP server are available. The [song gate](results/phase1/README.md) passed 10 of 10 runs, including offline replay. The official EBU file comparison and 24-hour loader run remain open for task acceptance. Three listener reports will inform Phase 5. The [reference laptop and hands-on UI checks](#when-each-phase-0-check-is-due) remain due before Phase 2.
+**Implementation status, 30 December 2026.** The headless CLI and MCP server are available. The [original song gate](results/phase1/README.md) and the [stronger arrangement trials](results/phase1/arrangements.md) each passed 10 of 10 runs, including offline replay. Future trials require linked patterns, different section arrangements and measurable insert, send, automation and master contributions. Live output and offline export now share the project graph. Retest [edit latency](results/phase1/edit-speed.md) and [render throughput](results/phase1/render-speed.md) on the reference laptop before accepting the provisional budgets. Include concurrent load because some ZBook edits exceeded 20 ms. The official EBU file comparison and 24-hour loader run remain open for task acceptance. Three listener reports will inform Phase 5. The [reference laptop and hands-on UI checks](#when-each-phase-0-check-is-due) remain due before Phase 2.
 
 ### Phase 2: First usable desktop app
 

@@ -1,13 +1,13 @@
 # Phase 1 audio validation
 
-On 30 December 2026 the Windows release build passed ten audio tests, including two optional FFmpeg tests. [Tests](../../../crates/studio/src/audio/checks.rs) and [resampler checks](../../../crates/studio/src/audio.rs) run from the repository root.
+On 30 December 2026 the Windows release build passed 15 audio tests, including three optional FFmpeg tests. [Tests](../../../crates/studio/src/audio/checks.rs) and [resampler checks](../../../crates/studio/src/audio.rs) run from the repository root.
 
 ```sh
 cargo test --locked --release -p alujo-studio --lib audio:: -- --include-ignored
 cargo run --locked --release --manifest-path tests/audio-reference/Cargo.toml
 ```
 
-The first command needs FFmpeg with FLAC, MP3 and Ogg Vorbis support on PATH. This run used FFmpeg 8.1.1. Omit `-- --include-ignored` to run the eight native tests alone.
+The first command needs FFmpeg with FLAC, MP3 and Ogg Vorbis support on PATH. This run used FFmpeg 8.1.1. Omit `-- --include-ignored` to run the 12 native tests alone.
 
 ## Meter results
 
@@ -23,7 +23,7 @@ The loudness loop matched a −14 LUFS target within 0.2 LU on a generated align
 
 ## Formats and analysis
 
-- Native readers handle 8/16/24/32-bit PCM WAV and AIFF, float32/64 WAV and RF64. Inputs must be mono or stereo at 8–384 kHz, at most 512 MiB on disk and at most 512 MiB of decoded stereo float32. Compressed imports use a local FFmpeg process with pipe-only input. Export supports 16/24-bit WAV, RF64, AIFF and FLAC, plus float32 WAV and RF64.
+- Native readers handle 8/16/24/32-bit PCM WAV and AIFF, float32/64 WAV and RF64. Inputs must be mono or stereo at 8–384 kHz, at most 512 MiB on disk and at most 512 MiB of decoded stereo float32. See [native compressed audio checks](codecs.md) for MP3, Ogg/Vorbis and FLAC. Export supports 16/24-bit WAV, RF64, AIFF and FLAC, plus float32 WAV and RF64.
 - Integer export uses seeded triangular dither when reducing precision. Already aligned input preserves the integer grid. Independent FFmpeg decoding of the test WAV, RF64 and AIFF files reproduced the exact 24-bit PCM. FLAC checks covered both integer depths. Lossy format checks used generated tones and tested rate, approximate duration and loudness.
 - A complex 4,096-point tone test checked the forward spectrum and inverse transform below −120 dB error. A downsampling test checked attenuation of an 18 kHz tone at 24 kHz output, and impulse and DC checks exercised conversion from 44.1 to 48 kHz.
 - Analysis uses 4,096-frame Hann windows with 50% overlap. It reports third-octave energy, a fitted tilt, side-energy width by band, correlation and mono loss. The pairwise masking heuristic locates the strongest energy overlap in 24 Bark bands. Tests found planted clipping, opposite polarity and a coincident pair of tracks. A masking finding suggests a passage to audition.

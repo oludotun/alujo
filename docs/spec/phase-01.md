@@ -129,6 +129,8 @@ Critical path: P1-01 → P1-07 → P1-12 → P1-13 → P1-15 → P1-16. Instrume
 
 1. Give an agent one of 5 written briefs and only the MCP server. No human edits.
 2. The result must last 110–130 seconds, have at least 6 sounding tracks, a form with at least 3 different sections, no clipping, and loudness within 1 LU of the brief.
+   - Use `pattern.place` on at least six tracks with a looping clip, at least two named synth presets and three different section arrangements. Report request and response token counts for the entire session, including failed calls.
+   - Include a track insert, a send to a return track, moving automation and master processing. Run `alujo analyze DIR --production`. Removing each category separately must change the unnormalized stereo mix by more than −70 dBFS RMS. For automation, hold each lane at its first point. This is a signal check. The listening review covers musical quality.
 3. Copy the project to a machine with another operating system and no network. `alujo replay` followed by `alujo verify` must succeed.
 4. Repeat for all 5 briefs with two different models. At least 9 of 10 runs must pass without manual repair.
 5. Three people listen and write down what is wrong (person). This is not part of the pass mark, but it feeds the phase 5 work.

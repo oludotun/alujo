@@ -14,7 +14,7 @@ Use one versioned operation catalogue with derived record schemas. Log the resol
 
 Hash stored PCM and verify each decoded output against an exact render, including seeded integer conversion. The receipt covers the current journal head, render settings, measured result and output list. Verification requires the matching project and exports. It checks consistency and cannot establish who wrote the files. The study receipt in CI was produced on Windows. Its deterministic test song lets other runners regenerate the journal and audio without distributing large WAV files.
 
-Use native readers for WAV, RF64, AIFF, SMF, SFZ and SF2. Optional FFmpeg runs as a separate executable for compressed formats. Pin serde, serde_json with float round trips, schemars and their derive dependencies in the product lockfile. The [independent meter](../../tests/audio-reference) has a separate lockfile so its arithmetic cannot enter the render path.
+Use native readers for WAV, RF64, AIFF, SMF, SFZ and SF2. The initial build used external FFmpeg. The [native codec revision](../results/phase1/codecs.md) moved compressed import and FLAC export into the product. Only optional comparison tests still invoke FFmpeg. Pin serde, serde_json with float round trips, schemars and their derive dependencies in the product lockfile. The [independent meter](../../tests/audio-reference) has a separate lockfile so its arithmetic cannot enter the render path.
 
 ## Consequences
 

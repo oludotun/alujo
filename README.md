@@ -20,6 +20,21 @@ target/release/alujo verify target/study/receipt.json
 
 Listen to `target/study/exports/master.wav`. That folder also contains dry and processed layers. The project directory holds the notes and settings in `answers.json`, the journal in `ops.jsonl`, a rebuildable snapshot in `project.json` and the verified export receipt. Verification renders again, checks the decoded files and compares the receipt. Keep a copy of the complete project before changing it or overwriting an export you want to verify later.
 
+## Play and inspect an arrangement
+
+The [six-track example](examples/arrangement.json) uses linked phrases, a high shelf, a reverb return, a fader curve and two master inserts.
+
+```sh
+target/release/alujo new target/glass
+target/release/alujo apply target/glass examples/arrangement.json
+target/release/alujo analyze target/glass --production --json
+target/release/alujo play target/glass --check
+```
+
+Playback uses the project graph at the song's sample rate. The default device must accept float32 audio with at least two channels. Windows and macOS include playback by default. On Linux install ALSA development headers and build with `cargo build --locked --release --bin alujo --features alujo-cli/playback`. Omit `--check` to avoid recording the stream in memory. Add `--silent` to test without sending audible samples.
+
+See the [follow-up measurements and listening notes](docs/results/phase1/arrangements.md) for the two-model arrangement trials, edit latency and render performance.
+
 ## Edit from a script or agent
 
 Use `target/release/alujo new target/song` to start empty. Follow the [batch example](docs/spec/phase-01-ops.md) or connect a local MCP client over stdio using the absolute path of the release executable and arguments `["mcp", "/absolute/path/to/song"]`. On Windows the executable ends in `.exe`. The server acts on one project and exits when the client closes stdin.
@@ -29,7 +44,7 @@ Use `target/release/alujo new target/song` to start empty. Follow the [batch exa
 - Call `analyze` to find potential mix problems. Call `render` with `{"verified":true,"stems":true,"lufs":-16,"tp":-1}` for a measured 24-bit export.
 - Append `--json` to CLI commands for machine-readable replies. Use `--help` for commands or `ops notes.write` for one operation.
 
-See the [operation catalogue](docs/spec/phase-01-ops-reference.md), [instrument and effects controls](docs/spec/phase-01-engine.md), and [import, export and collection guide](docs/spec/phase-01-formats.md). Compressed formats require FFmpeg on PATH. The example above needs no external samples, audio device or FFmpeg.
+See the [operation catalogue](docs/spec/phase-01-ops-reference.md), [instrument and effects controls](docs/spec/phase-01-engine.md), and [import, export and collection guide](docs/spec/phase-01-formats.md). MP3, FLAC and Ogg/Vorbis import and FLAC export work without FFmpeg.
 
 ## Reproduce the Phase 0 probe
 

@@ -1,0 +1,412 @@
+[
+  {
+    "id": "a1",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Blinds open",
+      "Sidewalk",
+      "Sunroof",
+      "Half light",
+      "Overpass",
+      "Sunroof reprise",
+      "Daybreak"
+    ],
+    "target": -16,
+    "lufs": -16.02093041896331,
+    "dbtp": -1.309954610420703,
+    "clipped": 0,
+    "project_hash": "28e7b1abde4082f1caf6cbde4da0afa8e2856ec70fd8dd39982c38430ccbc70b",
+    "pcm_hash": "fcd730e1c9859b0bd3d06d9625b0fd9fd0720c804ffb60c11b59bdcdcac1adaf",
+    "files": 9,
+    "passed": true,
+    "production": {
+      "distinct_sections": 6,
+      "looping_clips": 29,
+      "mix_delta_dbfs": {
+        "automation": -37.188986023827944,
+        "inserts": -32.92779179293894,
+        "master": -42.030182634027426,
+        "sends": -43.38719402957965
+      },
+      "passed": true,
+      "synth_presets": [
+        "aurora",
+        "ribbon",
+        "rubber",
+        "spark",
+        "tines"
+      ],
+      "pattern_tracks": 7
+    }
+  },
+  {
+    "id": "a2",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Mist",
+      "Carriage",
+      "Tunnel",
+      "River",
+      "Reflections",
+      "Station"
+    ],
+    "target": -18,
+    "lufs": -18.001542351366957,
+    "dbtp": -1.3080673155054978,
+    "clipped": 0,
+    "project_hash": "56455fc2cec97b537f276ba291ee1ff6c99741f4a3ba600c506676a9ecb5267d",
+    "pcm_hash": "12028d20c843bb9fd4ee29385878f6a152941ef67fef67382609458d485d23ed",
+    "files": 9,
+    "passed": true,
+    "production": {
+      "distinct_sections": 6,
+      "looping_clips": 28,
+      "mix_delta_dbfs": {
+        "automation": -38.205701436780195,
+        "inserts": -32.368027997378015,
+        "master": -41.55107755069679,
+        "sends": -38.71455729989814
+      },
+      "passed": true,
+      "synth_presets": [
+        "felt",
+        "haze",
+        "reed",
+        "submarine",
+        "vibraphone"
+      ],
+      "pattern_tracks": 7
+    }
+  },
+  {
+    "id": "a3",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Ignition",
+      "Lift",
+      "Rotor",
+      "Suspension",
+      "Spin up",
+      "Afterburn",
+      "Coast"
+    ],
+    "target": -14,
+    "lufs": -14.079856883139703,
+    "dbtp": -1.301000011082851,
+    "clipped": 0,
+    "project_hash": "4a5a8113ecb6373658faad382ba71d24034ae1937075a8d4b2b6c3590c336342",
+    "pcm_hash": "03cbdb608a93d25a8df1159ac4ca999b6aa521c8d8c8d9bd404fcc917310627d",
+    "files": 9,
+    "passed": true,
+    "production": {
+      "distinct_sections": 6,
+      "looping_clips": 29,
+      "mix_delta_dbfs": {
+        "automation": -39.733444398090654,
+        "inserts": -33.50728081475614,
+        "master": -41.80387513051548,
+        "sends": -44.0416744725771
+      },
+      "passed": true,
+      "synth_presets": [
+        "acid",
+        "arcade",
+        "brass",
+        "scanner",
+        "tide"
+      ],
+      "pattern_tracks": 7
+    }
+  },
+  {
+    "id": "a4",
+    "edits": 1,
+    "seconds": 115.2,
+    "tracks": 7,
+    "sections": [
+      "Preamble",
+      "Question",
+      "Answer",
+      "Shade",
+      "Duet",
+      "Gate"
+    ],
+    "target": -17,
+    "lufs": -17.000000000721393,
+    "dbtp": -2.6100509774611913,
+    "clipped": 0,
+    "project_hash": "8591e51b4c4015d8effa6375089b21762f5af43bfc081b81be0be9cd58ac9159",
+    "pcm_hash": "e1224e25e51ab8f092a8871724383161b1a233d837d51e34f8933e9b5e9b5186",
+    "files": 9,
+    "passed": true,
+    "production": {
+      "distinct_sections": 6,
+      "looping_clips": 26,
+      "mix_delta_dbfs": {
+        "automation": -36.69893587987246,
+        "inserts": -33.19660799303214,
+        "master": -42.91812251093215,
+        "sends": -41.190949925599995
+      },
+      "passed": true,
+      "synth_presets": [
+        "contrabow",
+        "dulcimer",
+        "harpsichord",
+        "nylon",
+        "oboe",
+        "string",
+        "woodblock"
+      ],
+      "pattern_tracks": 7
+    }
+  },
+  {
+    "id": "a5",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Dust",
+      "Gravity",
+      "Drift",
+      "Stillness",
+      "Aurora",
+      "Wake"
+    ],
+    "target": -19,
+    "lufs": -19.000000001902634,
+    "dbtp": -3.9220775879269674,
+    "clipped": 0,
+    "project_hash": "eebe37932a7020dec1a75f4c9ae1f112d775fa286b8eb74770397f7406128acd",
+    "pcm_hash": "03d653b4e76a77169a435d41528390e2027c5640911f42d03e24622ab46beac5",
+    "files": 9,
+    "passed": true,
+    "production": {
+      "distinct_sections": 5,
+      "looping_clips": 24,
+      "mix_delta_dbfs": {
+        "automation": -39.23150408567261,
+        "inserts": -34.53783293908909,
+        "master": -45.016519702297664,
+        "sends": -42.02545048660402
+      },
+      "passed": true,
+      "synth_presets": [
+        "aurora",
+        "bell",
+        "choir",
+        "glass",
+        "submarine",
+        "tremolo"
+      ],
+      "pattern_tracks": 7
+    }
+  },
+  {
+    "id": "b1",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Opening",
+      "First theme",
+      "Interlude",
+      "Full ensemble",
+      "Coda"
+    ],
+    "target": -16,
+    "lufs": -16.0360484098532,
+    "dbtp": -1.3098699553119002,
+    "clipped": 0,
+    "project_hash": "e9bb0aa79b760fe679bd1bc531f88379a20a295e055fc0c30f1e27a00dd07ae6",
+    "pcm_hash": "520fce8afb2e3687fd63a853e8d0d1fe461b21a0f0ad2dc1054e9d95e82b25cf",
+    "files": 8,
+    "passed": true,
+    "production": {
+      "distinct_sections": 4,
+      "looping_clips": 140,
+      "mix_delta_dbfs": {
+        "automation": -35.11365466057386,
+        "inserts": -44.04032269023822,
+        "master": -42.72057532852435,
+        "sends": -52.34012142910215
+      },
+      "passed": true,
+      "synth_presets": [
+        "aurora",
+        "clavinet",
+        "rubber",
+        "spark",
+        "tines"
+      ],
+      "pattern_tracks": 6
+    }
+  },
+  {
+    "id": "b2",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Opening",
+      "First theme",
+      "Interlude",
+      "Full ensemble",
+      "Coda"
+    ],
+    "target": -18,
+    "lufs": -18.00396202419117,
+    "dbtp": -1.3036822226938891,
+    "clipped": 0,
+    "project_hash": "f53dcfce0488fc649e33d77a696afb87824494592679b5b2f349defc92b57ef9",
+    "pcm_hash": "336692fdb5117c9a812a9e7b8b23ea039d21efa9351905327b48ee91e7207916",
+    "files": 8,
+    "passed": true,
+    "production": {
+      "distinct_sections": 4,
+      "looping_clips": 108,
+      "mix_delta_dbfs": {
+        "automation": -35.116384079690555,
+        "inserts": -49.84559056862649,
+        "master": -43.762550929597865,
+        "sends": -52.78726676642214
+      },
+      "passed": true,
+      "synth_presets": [
+        "felt",
+        "reed",
+        "submarine",
+        "tide",
+        "vibraphone"
+      ],
+      "pattern_tracks": 6
+    }
+  },
+  {
+    "id": "b3",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Opening",
+      "First theme",
+      "Interlude",
+      "Full ensemble",
+      "Coda"
+    ],
+    "target": -14,
+    "lufs": -14.070812480868003,
+    "dbtp": -1.3009988302213222,
+    "clipped": 0,
+    "project_hash": "5bf7d499a36ef1547abf6f7004e842598976ea5f34935da90d997fd436ceb31c",
+    "pcm_hash": "749149c3680401fafef3caf157fee6c9fab74f62deae6729ae370220e411c547",
+    "files": 8,
+    "passed": true,
+    "production": {
+      "distinct_sections": 4,
+      "looping_clips": 146,
+      "mix_delta_dbfs": {
+        "automation": -35.187813796780254,
+        "inserts": -39.293366276789264,
+        "master": -42.26707804165403,
+        "sends": -54.471339411384214
+      },
+      "passed": true,
+      "synth_presets": [
+        "acid",
+        "arcade",
+        "clavinet",
+        "gamelan",
+        "scanner"
+      ],
+      "pattern_tracks": 6
+    }
+  },
+  {
+    "id": "b4",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Opening",
+      "First theme",
+      "Interlude",
+      "Full ensemble",
+      "Coda"
+    ],
+    "target": -17,
+    "lufs": -16.999999999982766,
+    "dbtp": -2.4403267112498415,
+    "clipped": 0,
+    "project_hash": "30374dc08b42df73d1eb2d6f8f9dbeb8b1fb2ef327baf1ebf7c469ca970aa9b4",
+    "pcm_hash": "859253fe6b50fbc7135d89e159becb68578857d2b67732f3b8823751a4cf0261",
+    "files": 8,
+    "passed": true,
+    "production": {
+      "distinct_sections": 4,
+      "looping_clips": 114,
+      "mix_delta_dbfs": {
+        "automation": -33.730507100205784,
+        "inserts": -46.14646046506481,
+        "master": -42.693989747022,
+        "sends": -54.15360593717607
+      },
+      "passed": true,
+      "synth_presets": [
+        "contrabow",
+        "dulcimer",
+        "nylon",
+        "oboe",
+        "string"
+      ],
+      "pattern_tracks": 6
+    }
+  },
+  {
+    "id": "b5",
+    "edits": 1,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Opening",
+      "First theme",
+      "Interlude",
+      "Full ensemble",
+      "Coda"
+    ],
+    "target": -19,
+    "lufs": -18.999999999506286,
+    "dbtp": -3.796253320579165,
+    "clipped": 0,
+    "project_hash": "a8e75deecef41926b196f6105ed1f4db746a36b595a1808b426a7e373750db83",
+    "pcm_hash": "a8f8ae649261d2c352b058cff71e44cac5064bf4dfaa83605275c7fec0b93a76",
+    "files": 8,
+    "passed": true,
+    "production": {
+      "distinct_sections": 3,
+      "looping_clips": 171,
+      "mix_delta_dbfs": {
+        "automation": -35.100173230822186,
+        "inserts": -50.63321361424502,
+        "master": -43.06394818800124,
+        "sends": -52.29716469509504
+      },
+      "passed": true,
+      "synth_presets": [
+        "aurora",
+        "bell",
+        "felt",
+        "glass",
+        "submarine"
+      ],
+      "pattern_tracks": 6
+    }
+  }
+]
