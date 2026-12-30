@@ -55,9 +55,11 @@ fn bank() -> &'static Bank {
     })
 }
 
+#[inline]
 fn lookup(table: &[f32], phase: f64) -> f64 {
+    let table = &table[..N];
     let i = phase * N as f64;
-    let k = i as usize;
+    let k = i as u32 as usize;
     // Four-point cubic interpolation avoids the strong linear interpolation
     // images of low pitches with long harmonic series.
     let y0 = table[(k + N - 1) % N] as f64;
@@ -70,7 +72,7 @@ fn lookup(table: &[f32], phase: f64) -> f64 {
     y1 + 0.5 * t * ((a * t + b) * t + y2 - y0)
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy, Default)]
 struct Osc {
     phase: f64,
     step: f64,
@@ -83,7 +85,7 @@ struct Osc {
 impl Osc {
     fn next(&mut self, bank: &Bank, ratio: f64) -> f64 {
         let step = self.step * ratio;
-        self.phase += min(step, 0.49);
+        self.phase += if step > 0.49 { 0.49 } else { step };
         if self.phase >= 1. {
             self.phase -= 1.;
         }
@@ -136,7 +138,9 @@ impl Lfo {
 }
 
 pub(super) struct Voice {
-    oscillators: Vec<Osc>,
+    oscillators: [Osc; 21],
+    count: usize,
+    centered: bool,
     bank: &'static Bank,
     amp: Adsr,
     filter_env: Adsr,
@@ -163,9 +167,22 @@ pub(super) struct Voice {
     glide: f64,
     ratio: f64,
 }
+// Only fixed internal control names reach this helper. Keep concatenation
+// off the heap even for a new voice starting in an audio callback.
+fn parameter<'a>(key: &'a mut [u8; 32], prefix: &str, name: &str) -> &'a str {
+    let len = prefix.len() + name.len();
+    key[..prefix.len()].copy_from_slice(prefix.as_bytes());
+    key[prefix.len()..len].copy_from_slice(name.as_bytes());
+    std::str::from_utf8(&key[..len]).unwrap()
+}
+
+pub(super) fn prepare() {
+    let _ = bank();
+}
+
 impl Voice {
     pub fn new(
-        d: &Device,
+        patch: (&Device, &[super::graph::Curve]),
         rate: f64,
         bpm: f64,
         start: usize,
@@ -173,8 +190,19 @@ impl Voice {
         prev: Option<f64>,
         seed: u64,
     ) -> Self {
-        let p = |name: &str, init: f64| d.params.get(name).copied().unwrap_or(init);
+        let (d, automation) = patch;
         let preset = d.preset.as_deref().unwrap_or("keys");
+        let defaults = super::patches::defaults(preset);
+        let p = |name: &str, init: f64| {
+            automation
+                .iter()
+                .rev()
+                .find(|l| l.key == name)
+                .map(|l| l.value(start))
+                .or_else(|| d.params.get(name).copied())
+                .or_else(|| defaults.iter().find(|(k, _)| *k == name).map(|&(_, v)| v))
+                .unwrap_or(init)
+        };
         let (flavour, base) = preset.split_once(' ').unwrap_or(("", preset));
         let (shape, second, cut, attack, decay, sustain, release, sub) = match base {
             "bass" => (1., 3., 1700., 5., 280., -2., 80., 0.15),
@@ -209,8 +237,11 @@ impl Voice {
             p("filter_sustain_db", -12.),
             p("filter_release_ms", release),
         );
-        let lfo = [1, 2].map(|i| {
-            let get = |name: &str, init| p(&format!("lfo{i}_{name}"), init);
+        let lfo = ["lfo1_", "lfo2_"].map(|prefix| {
+            let get = |name: &str, init| {
+                let mut key = [0u8; 32];
+                p(parameter(&mut key, prefix, name), init)
+            };
             let beats = get("beats", 0.);
             let delta = if beats > 0. {
                 bpm / 60. / beats
@@ -246,7 +277,8 @@ impl Voice {
                     .sum::<f64>()
                     / 12.,
             );
-        let mut oscillators = Vec::new();
+        let mut oscillators = [Osc::default(); 21];
+        let mut count = 0;
         for index in 0..unison {
             let pos = if unison == 1 {
                 0.
@@ -273,12 +305,15 @@ impl Voice {
                 if level == 0. {
                     continue;
                 }
-                let get = |s: &str, v| p(&format!("{name}{s}"), v);
+                let get = |s: &str, v| {
+                    let mut key = [0u8; 32];
+                    p(parameter(&mut key, name, s), v)
+                };
                 let tune = get("semitones", offset)
                     + get("octave", 0.) * 12.
                     + (get("cents", 0.) + p("detune", 9.) * pos) / 100.;
                 let step = 440. * exp2((pitch - 69. + p("tune", 0.) + tune) / 12.) / rate;
-                oscillators.push(Osc {
+                oscillators[count] = Osc {
                     step,
                     phase: 0.,
                     vol: level / unison as f64,
@@ -289,14 +324,17 @@ impl Voice {
                         .levels
                         .partition_point(|x| x.max_step >= step * margin)
                         .saturating_sub(1),
-                });
+                };
+                count += 1;
             }
         }
         let key_factor = exp2((pitch - 60.) * p("key_follow", 0.35) / 12.);
         let cutoff = p("cutoff", cut * timbre) * key_factor;
         let q = p("resonance", 0.707);
         Self {
+            centered: unison == 1,
             oscillators,
+            count,
             bank,
             amp,
             filter_env,
@@ -338,7 +376,7 @@ impl Voice {
             self.ratio * n
         };
         self.ratio = 1. + (self.ratio - 1.) * decay;
-        for osc in &mut self.oscillators {
+        for osc in &mut self.oscillators[..self.count] {
             let phase = min(osc.step, 0.49) * integrated;
             osc.phase = phase - floor(phase);
         }
@@ -360,7 +398,7 @@ impl Voice {
             "resonance" => self.q = value,
             "tune" => {
                 self.bend = exp2((value - self.original_tune) / 12.);
-                for osc in &mut self.oscillators {
+                for osc in &mut self.oscillators[..self.count] {
                     osc.level = self
                         .bank
                         .levels
@@ -409,8 +447,27 @@ impl Voice {
         } else {
             self.ratio * exp2(mods[0] / 12.)
         };
-        for osc in &mut self.oscillators {
-            let y = osc.next(self.bank, ratio * self.bend);
+        let modulation = 1. + mods[2];
+        let gain = 0.28 * amp * (if modulation < 0. { 0. } else { modulation }) * self.gain;
+        let oscillators = &mut self.oscillators[..self.count];
+        let ratio = ratio * self.bend;
+        // One unison voice always starts centered. A voice's unison count
+        // cannot change after note-on, so both channels have identical state.
+        if self.centered {
+            let mut sample = noise;
+            for osc in oscillators {
+                sample += osc.next(self.bank, ratio);
+            }
+            if self.drive > 0. {
+                sample = tanh(sample * self.drive);
+            }
+            for filter in &mut self.filter[0][..self.passes] {
+                sample = filter.tick(sample, self.filter_coeff, self.mode);
+            }
+            return [sample * gain; 2];
+        }
+        for osc in oscillators {
+            let y = osc.next(self.bank, ratio);
             out[0] += y * osc.pan[0];
             out[1] += y * osc.pan[1];
         }
@@ -421,7 +478,7 @@ impl Voice {
             for filter in &mut self.filter[c][..self.passes] {
                 *x = filter.tick(*x, self.filter_coeff, self.mode);
             }
-            *x *= 0.28 * amp * max(0., 1. + mods[2]) * self.gain;
+            *x *= gain;
         }
         out
     }

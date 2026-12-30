@@ -8,8 +8,8 @@ use std::{
     fs::File,
     io::{BufWriter, Read, Write},
     path::Path,
-    process::{Command, Stdio},
 };
+mod compressed;
 
 const LIMIT: u64 = 512 * 1024 * 1024;
 
@@ -88,26 +88,30 @@ fn samples(data: &[u8], channels: u16, bits: u16, float: bool, big: bool) -> Res
         .collect()
 }
 
-/// Fuzz only in-memory decoders. This path cannot spawn an external codec.
+/// Fuzz only in-memory decoders.
 pub fn exercise_loaders(bytes: &[u8]) {
     let _ = decode_wav(bytes);
     let _ = aiff(bytes);
+    if let Some(ext) = match bytes {
+        [b'f', b'L', b'a', b'C', ..] => Some("flac"),
+        [b'O', b'g', b'g', b'S', ..] => Some("ogg"),
+        [b'I', b'D', b'3', ..] | [0xff, 0xe0..=0xff, ..] => Some("mp3"),
+        _ => None,
+    } {
+        let _ = compressed::decode(bytes.to_vec(), ext, 65536);
+    }
 }
 
 pub fn decode_wav(bytes: &[u8]) -> Result<(u32, Vec<Stereo>)> {
-    wav(bytes, false)
-}
-
-fn wav(bytes: &[u8], streaming: bool) -> Result<(u32, Vec<Stereo>)> {
     if bytes.len() < 12 || &bytes[8..12] != b"WAVE" || !matches!(&bytes[..4], b"RIFF" | b"RF64") {
         return Err(invalid("Expected RIFF or RF64 WAVE"));
     }
     let rf64 = &bytes[..4] == b"RF64";
     let size = le(&bytes[4..]) as usize;
-    if !streaming && !rf64 && !(4..=bytes.len() - 8).contains(&size) {
+    if !rf64 && !(4..=bytes.len() - 8).contains(&size) {
         return Err(invalid("Truncated RIFF"));
     }
-    let mut chunks = if streaming || rf64 {
+    let mut chunks = if rf64 {
         &bytes[12..]
     } else {
         &bytes[12..size + 8]
@@ -121,11 +125,7 @@ fn wav(bytes: &[u8], streaming: bool) -> Result<(u32, Vec<Stereo>)> {
         let mut n = le(&chunks[4..]) as usize;
         chunks = &chunks[8..];
         if name == b"data" && n == u32::MAX as usize {
-            n = if streaming {
-                chunks.len()
-            } else {
-                data_size.ok_or_else(|| invalid("Missing ds64"))?
-            };
+            n = data_size.ok_or_else(|| invalid("Missing ds64"))?;
         }
         let body = chunks
             .get(..n)
@@ -223,21 +223,6 @@ fn aiff(bytes: &[u8]) -> Result<(u32, Vec<Stereo>)> {
     Ok((rate, decoded))
 }
 
-fn ffmpeg() -> Command {
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-nostdin",
-        "-hide_banner",
-        "-loglevel",
-        "error",
-        "-xerror",
-        "-protocol_whitelist",
-        "pipe",
-    ])
-    .stderr(Stdio::null());
-    cmd
-}
-
 pub fn read(path: &Path) -> Result<(u32, Vec<Stereo>)> {
     let file =
         File::open(path).map_err(|e| Error::new("E_ASSET_MISSING", &path.to_string_lossy(), e))?;
@@ -246,52 +231,24 @@ pub fn read(path: &Path) -> Result<(u32, Vec<Stereo>)> {
         return Err(invalid("Expected local audio file ≤512 MiB"));
     }
     let format = ext(path);
-    let mut bytes = Vec::new();
+    if !matches!(
+        format.as_str(),
+        "wav" | "wave" | "rf64" | "aif" | "aiff" | "flac" | "mp3" | "ogg"
+    ) {
+        return Err(invalid("Expected WAV, RF64, AIFF, FLAC, MP3 or Ogg/Vorbis"));
+    }
+    // Snapshot once to bound reads even if a source file grows during import.
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(LIMIT + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != meta.len() {
+        return Err(invalid("Audio size changed during import"));
+    }
     match format.as_str() {
-        "wav" | "wave" | "rf64" | "aif" | "aiff" => {
-            file.take(LIMIT + 1).read_to_end(&mut bytes)?;
-            if format.starts_with("aif") {
-                aiff(&bytes)
-            } else {
-                decode_wav(&bytes)
-            }
-        }
-        "mp3" | "ogg" | "flac" => {
-            let mut child = ffmpeg()
-                .args([
-                    "-f",
-                    &format,
-                    "-i",
-                    "pipe:0",
-                    "-map",
-                    "0:a:0",
-                    "-vn",
-                    "-c:a",
-                    "pcm_f32le",
-                    "-f",
-                    "wav",
-                    "pipe:1",
-                ])
-                .stdin(file)
-                .stdout(Stdio::piped())
-                .spawn()
-                .map_err(|e| Error::new("E_IO", "ffmpeg", e))?;
-            let read = child
-                .stdout
-                .take()
-                .unwrap()
-                .take(LIMIT + 1)
-                .read_to_end(&mut bytes);
-            let status = child.wait()?;
-            if read? as u64 > LIMIT || !status.success() {
-                return Err(invalid("FFmpeg decode failed or PCM exceeded 512 MiB"));
-            }
-            wav(&bytes, true)
-        }
-        _ => Err(invalid("Expected WAV, RF64, AIFF, FLAC, MP3 or Ogg")),
+        "wav" | "wave" | "rf64" => decode_wav(&bytes),
+        "aif" | "aiff" => aiff(&bytes),
+        _ => compressed::decode(bytes, &format, LIMIT as usize / size_of::<Stereo>()),
     }
 }
-
 fn scale(bits: u16) -> Result<f64> {
     match bits {
         16 => Ok(32768.),
@@ -467,39 +424,7 @@ fn encode(
     }
     let bytes = pcm.len() as u64 * (bits / 4) as u64;
     if format == "flac" {
-        let raw = if bits == 16 { "s16le" } else { "s24le" };
-        let mut child = ffmpeg()
-            .args([
-                "-f",
-                raw,
-                "-ar",
-                &rate.to_string(),
-                "-ac",
-                "2",
-                "-i",
-                "pipe:0",
-                "-c:a",
-                "flac",
-                "-f",
-                "flac",
-                "pipe:1",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(output.try_clone()?)
-            .spawn()
-            .map_err(|e| Error::new("E_IO", "ffmpeg", e))?;
-        let written = body(
-            BufWriter::new(child.stdin.take().unwrap()),
-            pcm,
-            bits,
-            seed,
-            false,
-            dither,
-        );
-        if !child.wait()?.success() {
-            return Err(invalid("FLAC encoding failed"));
-        }
-        return written;
+        return compressed::flac(output, rate, pcm, bits, seed, dither);
     }
     let big = match format {
         "wav" | "wave" | "rf64" => false,

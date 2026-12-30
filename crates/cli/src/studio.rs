@@ -14,10 +14,11 @@ pub const USAGE: &str = "Alujo headless studio
   apply DIR BATCH.json|- [--dry-run]     overview DIR
   query DIR COLLECTION|JSON              history DIR
   undo|redo DIR [--batch REV] [--author NAME]
+  play DIR [--silent] [--check]
   render DIR [--range START:END] [--tracks ID,ID] [--quick] [-o FILE]
   export DIR [--master] [--stems] [--dry] [--through-master] [--verified]
              [--lufs LU] [--tp DB] [--bits 16|24|32] [--format wav|aiff|rf64|flac|midi]
-  import DIR FILE                        analyze DIR|FILE
+  import DIR FILE                        analyze DIR|FILE [--production]
   collect DIR
   replay DIR                             verify DIR/receipt.json
   testsong [DIR] [--seed N] [--level 1..5] [--bars N] [--rate HZ]
@@ -54,8 +55,8 @@ fn flags(args: &[String], start: usize) -> Result<()> {
     let mut i = start;
     while i < args.len() {
         match args[i].as_str() {
-            "--quick" | "--dry" | "--verified" | "--stems" | "--through-master" | "--master"
-            | "--dry-run" | "--schema" => (),
+            "--production" | "--quick" | "--dry" | "--verified" | "--stems"
+            | "--through-master" | "--master" | "--dry-run" | "--schema" => (),
             "--bits" | "--format" | "--lufs" | "--tp" | "--tracks" | "--range" | "-o"
             | "--author" | "--seed" | "--level" | "--bars" | "--rate" | "--name" | "--batch" => {
                 i += 1;
@@ -115,6 +116,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             | "history"
             | "undo"
             | "redo"
+            | "play"
             | "render"
             | "export"
             | "import"
@@ -127,6 +129,20 @@ pub fn run(args: &[String]) -> Result<Value> {
         return Err(bad("Unknown command. Run alujo --help."));
     }
     let root = Path::new(required(args, 1)?);
+    if cmd == "play" {
+        if args[2..]
+            .iter()
+            .any(|a| !matches!(a.as_str(), "--check" | "--silent"))
+        {
+            return Err(bad("play DIR [--silent] [--check]"));
+        }
+        #[cfg(any(windows, target_os = "macos", feature = "playback"))]
+        return crate::playback::play(root, has("--silent"), has("--check"));
+        #[cfg(not(any(windows, target_os = "macos", feature = "playback")))]
+        return Err(bad(
+            "Build with --features alujo-cli/playback for device output",
+        ));
+    }
     flags(
         args,
         if matches!(cmd, "apply" | "query" | "import") {
@@ -282,6 +298,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             };
             export::export(&s, &settings, output)
         }
+        "analyze" if has("--production") => alujo_studio::production::audit(&s.project, root),
         "analyze" => export::analyze(&s),
         _ => Err(bad(USAGE)),
     }

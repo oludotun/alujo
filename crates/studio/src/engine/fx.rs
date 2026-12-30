@@ -9,10 +9,10 @@ use std::{
 
 type Frame = [f64; 2];
 fn peak(x: Frame) -> f64 {
-    max(abs(x[0]), abs(x[1]))
+    let [l, r] = x.map(abs);
+    if l >= r || l.is_nan() { l } else { r }
 }
-fn gain_reduction(db_over: f64, ratio: f64, knee: f64) -> f64 {
-    let slope = 1. - 1. / max(1., ratio);
+fn gain_reduction(db_over: f64, slope: f64, knee: f64) -> f64 {
     if db_over <= -knee * 0.5 {
         0.
     } else if db_over >= knee * 0.5 {
@@ -23,15 +23,153 @@ fn gain_reduction(db_over: f64, ratio: f64, knee: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum EqControl {
+    Gain(usize),
+    Frequency(usize),
+    Q(usize),
+    Shape(usize),
+    Mix,
+    Other,
+}
+impl EqControl {
+    pub(super) fn parse(name: &str) -> Self {
+        if name == "mix" {
+            return Self::Mix;
+        }
+        let Some((n, suffix)) = name.strip_prefix("band").and_then(|s| s.split_once('_')) else {
+            return Self::Other;
+        };
+        let [index @ b'1'..=b'8'] = n.as_bytes() else {
+            return Self::Other;
+        };
+        let i = (index - b'1') as usize;
+        match suffix {
+            "db" => Self::Gain(i),
+            "hz" => Self::Frequency(i),
+            "q" => Self::Q(i),
+            "type" => Self::Shape(i),
+            _ => Self::Other,
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Band {
+    level: f64,
+    gain: f64,
+    warped: f64,
+    q: f64,
+    shape: u8,
     coeff: Coeff,
     strength: f64,
+    direct: f64,
+    low: f64,
+}
+impl Band {
+    fn new(freq: f64, rate: f64) -> Self {
+        let warped = Coeff::warp(freq, rate);
+        Self {
+            level: 0.,
+            gain: 1.,
+            warped,
+            q: 0.9,
+            shape: 0,
+            coeff: Coeff::warped(warped, 0.9),
+            strength: 0.,
+            direct: 1.,
+            low: 0.,
+        }
+    }
+    fn refresh(&mut self) {
+        let a = self.gain;
+        let g = self.warped;
+        match self.shape {
+            1 | 2 => {
+                // Shift the pole pair by half the gain in log frequency
+                // so the requested frequency lies at half the boost in dB.
+                let lower = self.shape == 1;
+                let root = a.sqrt();
+                self.coeff = Coeff::warped(if lower { g / root } else { g * root }, self.q);
+                self.direct = if lower { 1. } else { a * a };
+                self.strength = (a - self.direct) / self.q;
+                self.low = if lower { a * a - 1. } else { 1. - a * a };
+            }
+            _ => {
+                self.coeff = Coeff::warped(g, self.q * a);
+                self.strength = (a - 1. / a) / self.q;
+            }
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Eq {
+    bands: [Band; 8],
+    active: u8,
+}
+impl Eq {
+    fn new(d: &Device, rate: f64) -> Self {
+        let mut eq = Self {
+            bands: [60., 120., 250., 500., 1000., 2500., 5000., 11000.]
+                .map(|hz| Band::new(hz, rate)),
+            active: 0,
+        };
+        for (name, &value) in &d.params {
+            eq.update(EqControl::parse(name), value, rate);
+        }
+        eq
+    }
+    fn update(&mut self, control: EqControl, value: f64, rate: f64) {
+        use EqControl::*;
+        let i = match control {
+            Gain(i) | Frequency(i) | Q(i) | Shape(i) => i,
+            _ => return,
+        };
+        let b = &mut self.bands[i];
+        match control {
+            Gain(_) => {
+                if b.level == value {
+                    return;
+                }
+                b.level = value;
+                b.gain = db(value / 2.);
+            }
+            Frequency(_) => b.warped = Coeff::warp(value, rate),
+            Q(_) => b.q = clamp(value, 0.1, 8.),
+            Shape(_) => b.shape = value as u8,
+            _ => return,
+        }
+        b.refresh();
+        if b.strength == 0. && (!(1..=2).contains(&b.shape) || b.low == 0.) {
+            self.active &= !(1 << i);
+        } else {
+            self.active |= 1 << i;
+        }
+    }
+    fn process(&self, mut signal: Frame, filters: &mut [[Svf; 8]; 2]) -> Frame {
+        let mut active = self.active;
+        while active != 0 {
+            let index = active.trailing_zeros() as usize;
+            active &= active - 1;
+            let b = &self.bands[index];
+            for i in 0..2 {
+                let x = signal[i];
+                let (band, low) = filters[i][index].components(x, b.coeff);
+                signal[i] = if matches!(b.shape, 1 | 2) {
+                    b.direct * x + b.strength * band + b.low * low
+                } else {
+                    x + b.strength * band
+                };
+            }
+        }
+        signal
+    }
 }
 #[derive(Clone)]
 #[allow(clippy::large_enum_variant)] // Store EQ coefficients inline so edits need no boxed band array.
 enum Params {
-    Eq([Band; 8]),
+    Eq(Eq),
     Filter {
         freq: f64,
         coeff: Coeff,
@@ -43,7 +181,10 @@ enum Params {
     },
     Compressor {
         threshold: f64,
-        ratio: f64,
+        slope: f64,
+        unity_below: f64,
+        ln10: f64,
+        rms_coeff: f64,
         knee: f64,
         makeup: f64,
         rms: bool,
@@ -97,19 +238,7 @@ impl Config {
             _ => 1.,
         };
         let kind = match d.kind.as_str() {
-            "eq" => Params::Eq(std::array::from_fn(|k| {
-                let id = k + 1;
-                let gain = db(p(&format!("band{id}_db"), 0.) / 2.);
-                let hz = p(
-                    &format!("band{id}_hz"),
-                    [60., 120., 250., 500., 1000., 2500., 5000., 11000.][k],
-                );
-                let q = clamp(p(&format!("band{id}_q"), 0.9), 0.1, 8.);
-                Band {
-                    coeff: Coeff::new(hz, rate, q * gain),
-                    strength: (gain - 1. / gain) / q,
-                }
-            })),
+            "eq" => Params::Eq(Eq::new(d, rate)),
             "filter" => Params::Filter {
                 freq,
                 coeff: Coeff::new(freq, rate, q),
@@ -119,15 +248,23 @@ impl Config {
                 slope: p("slope", 12.) >= 24.,
                 drive: p("drive", 0.),
             },
-            "compressor" => Params::Compressor {
-                threshold,
-                ratio: p("ratio", 4.),
-                knee: max(0., p("knee_db", 3.)),
-                makeup: db(p("makeup_db", 0.)),
-                rms: p("rms", 0.) != 0.,
-                detector: (p("sidechain_hz", 0.) > 0.)
-                    .then(|| Coeff::new(p("sidechain_hz", 0.), rate, 0.707)),
-            },
+            "compressor" => {
+                let knee = max(0., p("knee_db", 3.));
+                Params::Compressor {
+                    threshold,
+                    knee,
+                    slope: 1. - 1. / max(1., p("ratio", 4.)),
+                    // Keep the original log-domain test for all samples near
+                    // the soft knee. Below it the target gain is exactly unity.
+                    unity_below: db(threshold - knee * 0.5 - 0.001),
+                    ln10: ln(10.),
+                    rms_coeff: coeff(10., rate),
+                    makeup: db(p("makeup_db", 0.)),
+                    rms: p("rms", 0.) != 0.,
+                    detector: (p("sidechain_hz", 0.) > 0.)
+                        .then(|| Coeff::new(p("sidechain_hz", 0.), rate, 0.707)),
+                }
+            }
             "gate" => Params::Gate {
                 threshold: db(threshold),
                 exit: db(threshold - p("hysteresis_db", 3.)),
@@ -352,7 +489,20 @@ impl Fx {
             level: 0.,
             gain: if d.kind == "gate" { 0. } else { 1. },
             filters: Default::default(),
-            history: VecDeque::new(),
+            history: VecDeque::with_capacity(if d.kind == "limiter" {
+                latency(d, rate) + 2
+            } else {
+                0
+            }),
+        }
+    }
+    pub fn automate_eq(&mut self, control: EqControl, value: f64) {
+        if let Params::Eq(eq) = &mut self.cfg.kind {
+            if control == EqControl::Mix {
+                self.cfg.mix = clamp(value, 0., 1.);
+            } else {
+                eq.update(control, value, self.rate);
+            }
         }
     }
     pub fn configure(&mut self, d: &Device, bpm: f64) {
@@ -386,15 +536,7 @@ impl Fx {
                     x * gain[i]
                 })
             }
-            Params::Eq(bands) => [0, 1].map(|i| {
-                let mut v = raw[i];
-                for (j, b) in bands.iter().enumerate() {
-                    if b.strength != 0. {
-                        v += b.strength * f[i][j].tick(v, b.coeff, 2);
-                    }
-                }
-                v
-            }),
+            Params::Eq(eq) => eq.process(raw, f),
             Params::Filter {
                 freq,
                 coeff,
@@ -430,7 +572,10 @@ impl Fx {
             }
             Params::Compressor {
                 threshold,
-                ratio,
+                slope,
+                unity_below,
+                ln10,
+                rms_coeff,
                 knee,
                 makeup,
                 rms,
@@ -445,15 +590,18 @@ impl Fx {
                     self.level = clean(blend(
                         self.level,
                         (side[0] * side[0] + side[1] * side[1]) * 0.5,
-                        coeff(10., self.rate),
+                        *rms_coeff,
                     ));
                     self.level.sqrt()
                 } else {
                     peak(side)
                 };
-                let over = 20. * ln(max(level, 1e-10)) / ln(10.) - *threshold;
-                let reduction = gain_reduction(over, *ratio, *knee);
-                let target = db(-reduction);
+                let target = if level < *unity_below && *unity_below > 1e-10 {
+                    1.
+                } else {
+                    let over = 20. * ln(max(level, 1e-10)) / *ln10 - *threshold;
+                    db(-gain_reduction(over, *slope, *knee))
+                };
                 self.gain = blend(
                     self.gain,
                     target,
@@ -553,3 +701,6 @@ impl Fx {
         [0, 1].map(|i| blend(dry[i], wet[i], cfg.mix) as f32)
     }
 }
+
+#[cfg(test)]
+mod tests;

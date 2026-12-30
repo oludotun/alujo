@@ -2,7 +2,7 @@
 
 Use `alujo import song/ file --json`. The report gives the new track, clip and asset IDs, region count and a tally of ignored input by name or identifier. The project keeps imported files in `originals/` and decoded stereo float WAVs in `assets/`, indexed by the hash of PCM at the project rate. Repeated imports reuse matching PCM. A rejected import leaves the project model unchanged. Content-addressed files may remain for later cleanup.
 
-WAV, RF64, AIFF, FLAC, MP3 and Ogg audio imports create an audio track and clip at tick zero. Compressed formats need FFmpeg on the import machine. Sampler banks create instrument tracks without clips. To audition one, create a note clip on a returned track. Keep samples you have permission to use and record their licences before distributing the project.
+WAV, RF64, AIFF, FLAC, MP3 and Ogg/Vorbis audio imports create an audio track and clip at tick zero. Alujo includes [native codecs](../results/phase1/codecs.md) for compressed imports and FLAC export. Sampler banks create instrument tracks without clips. To audition one, create a note clip on a returned track. Keep samples you have permission to use and record their licences before distributing the project.
 
 ## Sharing and collecting audio
 

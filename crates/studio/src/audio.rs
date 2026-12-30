@@ -1,5 +1,5 @@
 //! Deterministic stereo sample conversion, metering and spectral analysis.
-//! Only import/export of compressed formats requires an external decoder.
+//! Import decoders are native. The render engine only consumes decoded PCM.
 use crate::{Error, Result};
 use alujo_dsp::math::wide::{cos, exp, ln, max, pow, sin};
 use alujo_kernel::Stereo;

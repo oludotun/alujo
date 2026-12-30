@@ -1,6 +1,15 @@
 [licenses]
 allow = ["MIT", "Apache-2.0", "CC0-1.0"]
 exceptions = [
+    # Import-only decoders selected in docs/spec/foundations.md.
+    { crate = "symphonia", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
+    { crate = "symphonia-common", allow = ["MPL-2.0"] },
+    { crate = "symphonia-core", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
+    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
     { crate = "unicode-ident", allow = ["Unicode-3.0"] },
     { crate = "alujo-cli", allow = ["GPL-3.0-or-later"] },
 ]
@@ -8,6 +17,15 @@ exceptions = [
 [bans]
 multiple-versions = "deny"
 wildcards = "deny"
+# CPAL 0.18 device backends require these exact parallel macro and platform
+# bindings (CoreAudio/WASAPI use syn 2, Android additionally uses both JNI ABIs).
+skip = [
+    { name = "syn", version = "=2.0.119" },
+    { name = "jni-sys", version = "=0.3.1" },
+    { name = "thiserror", version = "=1.0.69" },
+    { name = "thiserror-impl", version = "=1.0.69" },
+    { name = "windows-link", version = "=0.100.0" },
+]
 
 [sources]
 unknown-registry = "deny"

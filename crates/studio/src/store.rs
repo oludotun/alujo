@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     fs::{self, File, OpenOptions},
-    io::{Seek, SeekFrom, Write},
+    io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
 };
 
@@ -57,26 +57,66 @@ struct Snapshot {
     revision: u64,
     checksum: String,
 }
+#[path = "store_hash.rs"]
+mod store_hash;
+pub use store_hash::OpenProject;
+
+// Only the lock owner may publish a snapshot. The background worker writes
+// a private sibling and holds no lock. A stale suspended writer can only drop it.
+struct Staged(PathBuf);
+impl Drop for Staged {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
 pub struct Store {
     pub root: PathBuf,
-    pub project: Project,
+    pub project: OpenProject,
     pub entries: Vec<Entry>,
     pub warnings: Vec<String>,
-    _lock: File,
+    lock: File,
+    pending: Option<std::thread::JoinHandle<Result<Staged>>>,
+    dirty: bool,
+    suspended: bool,
+    journal_len: u64,
     log: File,
 }
 fn verification(path: &str, msg: impl ToString) -> Error {
     Error::new("E_VERIFY", path, msg)
 }
-fn restore(doc: &mut Value, e: &Entry) -> Result<()> {
+fn arrangement_changes(changes: &[Change]) -> bool {
+    changes.iter().all(|c| {
+        matches!(
+            c.path.first().map(String::as_str),
+            Some("tracks" | "clips" | "devices")
+        )
+    })
+}
+
+fn restore(project: &mut OpenProject, e: &Entry) -> Result<()> {
+    let metadata_only = arrangement_changes(&e.changes);
+    let mut doc = if metadata_only {
+        json!(project.arrangement())
+    } else {
+        json!(project)
+    };
     for change in &e.changes {
         change
-            .apply(doc)
+            .apply(&mut doc)
             .map_err(|err| verification("ops.jsonl", err))?;
     }
-    let p: Project = serde_json::from_value(doc.clone())?;
+    let p: Project = serde_json::from_value(doc)?;
     p.validate()?;
-    if p.hash() != e.hash {
+    let hash = if metadata_only {
+        let hash = project.digest(&p)?;
+        project.install_arrangement(p);
+        hash
+    } else {
+        let (full, hash) = OpenProject::prepare(p)?;
+        *project = full;
+        hash
+    };
+    if hash != e.hash {
         return Err(verification(
             "ops.jsonl",
             format!("Project hash mismatch at revision {}", e.revision),
@@ -101,20 +141,20 @@ impl Store {
         )?;
         atomic(&root.join(".gitignore"), b".alujo.lock\n*.tmp-*\n")?;
         let changes = ops::diff(&json!(Project::default()), &json!(p));
-        store.commit(
-            p,
-            Entry {
-                revision: 0,
-                base: 0,
-                previous: String::new(),
-                hash: String::new(),
-                author: "system".into(),
-                ops: vec![json!({"op":"project.new","version":1})],
-                changes,
-                undo_of: None,
-                checksum: String::new(),
-            },
-        )?;
+        let (project, hash) = OpenProject::prepare(p)?;
+        store.append(Entry {
+            revision: 0,
+            base: 0,
+            previous: String::new(),
+            hash,
+            author: "system".into(),
+            ops: vec![json!({"op":"project.new","version":1})],
+            changes,
+            undo_of: None,
+            checksum: String::new(),
+        })?;
+        store.project = project;
+        store.after_commit();
         Ok(store)
     }
 
@@ -148,9 +188,13 @@ impl Store {
             .open(root.join("ops.jsonl"))?;
         Ok(Self {
             root: root.into(),
-            _lock: lock,
+            lock,
+            pending: None,
+            dirty: false,
+            suspended: false,
+            journal_len: 0,
             log,
-            project: Project::default(),
+            project: OpenProject::default(),
             entries: vec![],
             warnings: vec![],
         })
@@ -168,6 +212,7 @@ impl Store {
             s.warnings
                 .push(format!("Discarded {} uncommitted bytes", bytes.len() - end));
         }
+        s.journal_len = end as u64;
         for line in bytes[..end - 1].split(|b| *b == b'\n') {
             let e: Entry =
                 serde_json::from_slice(line).map_err(|x| verification("ops.jsonl", x))?;
@@ -188,27 +233,26 @@ impl Store {
             let snapshot = fs::read(root.join("project.json"))
                 .ok()
                 .and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
-            if let Some(snap) = snapshot.filter(|v| {
-                s.entries
-                    .get(v.revision as usize)
-                    .is_some_and(|e| e.checksum == v.checksum && e.hash == v.project.hash())
-            }) {
-                s.project = snap.project;
+            if let Some(snap) = snapshot
+                && let Some(entry) = s.entries.get(snap.revision as usize)
+                && entry.checksum == snap.checksum
+                && let Ok((project, hash)) = OpenProject::prepare(snap.project)
+                && hash == entry.hash
+            {
+                s.project = project;
                 start = snap.revision as usize + 1;
             } else {
                 s.warnings
                     .push("Missing or damaged snapshot. Rebuilt from journal.".into());
             }
         }
-        let mut doc = json!(s.project);
-        for e in &s.entries[start..] {
-            restore(&mut doc, e)?;
-        }
-        s.project = serde_json::from_value(doc)?;
-        s.project.validate()?;
-        if replay || start != s.entries.len() {
+        if start != s.entries.len() {
+            for e in &s.entries[start..] {
+                restore(&mut s.project, e)?;
+            }
             s.snapshot()?;
         }
+        s.project.validate()?;
         Ok(s)
     }
     pub fn revision(&self) -> u64 {
@@ -234,18 +278,90 @@ impl Store {
         Ok(())
     }
     fn snapshot(&self) -> Result<()> {
-        let snapshot = Snapshot {
-            project: self.project.clone(),
+        #[derive(Serialize)]
+        struct BorrowedSnapshot<'a> {
+            project: &'a Project,
+            revision: u64,
+            checksum: &'a str,
+        }
+        let snapshot = BorrowedSnapshot {
+            project: &self.project,
             revision: self.revision(),
-            checksum: self.entries.last().unwrap().checksum.clone(),
+            checksum: &self.entries.last().unwrap().checksum,
         };
         atomic(
             &self.root.join("project.json"),
             &serde_json::to_vec(&snapshot)?,
         )
     }
-    fn commit(&mut self, p: Project, mut entry: Entry) -> Result<()> {
-        entry.hash = p.hash();
+    pub fn checkpoint(&mut self) -> Result<()> {
+        self.active()?;
+        self.discard_pending();
+        if self.dirty {
+            self.snapshot()?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+    fn active(&self) -> Result<()> {
+        if self.suspended {
+            return Err(Error::new(
+                "E_BUSY",
+                "dir",
+                "Resume the project before editing",
+            ));
+        }
+        Ok(())
+    }
+    /// Keep the parsed session resident while another CLI may acquire the project.
+    pub fn suspend(&mut self) -> Result<()> {
+        if !self.suspended {
+            self.lock.unlock()?;
+            self.suspended = true;
+        }
+        Ok(())
+    }
+    // Cooperating writers only append. Check the length and terminal record
+    // seal under the lock. A different tail requires full verified reopening.
+    fn same_tail(&mut self) -> Result<bool> {
+        let mut log = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(self.root.join("ops.jsonl"))?;
+        if log.metadata()?.len() != self.journal_len || self.journal_len < 67 {
+            return Ok(false);
+        }
+        let mut tail = [0u8; 67];
+        log.seek(SeekFrom::End(-67))?;
+        log.read_exact(&mut tail)?;
+        if &tail[..64] != self.entries.last().unwrap().checksum.as_bytes()
+            || &tail[64..] != b"\"}\n"
+        {
+            return Ok(false);
+        }
+        self.log = log;
+        Ok(true)
+    }
+    pub fn resume(&mut self) -> Result<()> {
+        if self.suspended {
+            self.lock
+                .try_lock()
+                .map_err(|_| Error::new("E_BUSY", "dir", "Project has an active writer"))?;
+            match self.same_tail() {
+                Ok(true) => self.suspended = false,
+                other => {
+                    self.lock.unlock()?;
+                    other?;
+                    let reopened = Self::open(&self.root, false)?;
+                    self.dirty = false;
+                    *self = reopened;
+                }
+            }
+        }
+        Ok(())
+    }
+    fn append(&mut self, mut entry: Entry) -> Result<()> {
+        self.active()?;
         entry.previous = self
             .entries
             .last()
@@ -259,13 +375,84 @@ impl Store {
             self.log.sync_all()?;
             return Err(e.into());
         }
+        self.journal_len = old + bytes.len() as u64;
         self.entries.push(entry);
-        self.project = p;
-        if let Err(e) = self.snapshot() {
+        Ok(())
+    }
+    fn stage_snapshot(&mut self) -> Result<()> {
+        let revision = self.revision();
+        let checksum = self.entries.last().unwrap().checksum.clone();
+        let notes = self.project.frozen_notes();
+        let mut view = self.project.arrangement();
+        view.contents.clear();
+        let root = self.root.clone();
+        let worker = move || -> Result<Staged> {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let path = root.join(format!("project.tmp-{}-{serial}", std::process::id()));
+            let file = File::create_new(&path)?;
+            let staged = Staged(path);
+            let mut writer = std::io::BufWriter::new(file);
+            // Keep the canonical note bytes shared even if an edit replaces
+            // the entire content bank while this worker is still writing.
+            let mut fields = json!(view);
+            fields.as_object_mut().unwrap().remove("contents");
+            write!(
+                writer,
+                "{{\"revision\":{revision},\"checksum\":\"{checksum}\",\"project\":{{\"contents\":"
+            )?;
+            writer.write_all(&notes)?;
+            for (name, field) in fields.as_object().unwrap() {
+                writer.write_all(b",")?;
+                serde_json::to_writer(&mut writer, name)?;
+                writer.write_all(b":")?;
+                serde_json::to_writer(&mut writer, field)?;
+            }
+            writer.write_all(b"}}")?;
+            writer.flush()?;
+            writer.get_ref().sync_all()?;
+            Ok(staged)
+        };
+        self.pending = Some(
+            std::thread::Builder::new()
+                .name("alujo-snapshot".into())
+                .spawn(worker)?,
+        );
+        Ok(())
+    }
+    fn publish_ready(&mut self) -> Result<()> {
+        if self.pending.as_ref().is_some_and(|t| t.is_finished()) {
+            let staged = self
+                .pending
+                .take()
+                .unwrap()
+                .join()
+                .map_err(|_| Error::new("E_IO", "snapshot", "Snapshot worker failed"))??;
+            fs::rename(&staged.0, self.root.join("project.json"))?;
+        }
+        Ok(())
+    }
+    fn discard_pending(&mut self) {
+        if let Some(job) = self.pending.take() {
+            let _ = job.join();
+        }
+    }
+    fn after_commit(&mut self) {
+        self.dirty = true;
+        let result = if self.revision() == 0 {
+            self.checkpoint()
+        } else {
+            self.publish_ready().and_then(|()| {
+                if self.pending.is_none() && self.revision().is_multiple_of(500) {
+                    self.stage_snapshot()?;
+                }
+                Ok(())
+            })
+        };
+        if let Err(e) = result {
             self.warnings
                 .push(format!("Committed, snapshot pending: {e}"));
         }
-        Ok(())
     }
     fn history(&self, op: &Value, author: &str) -> Result<(u64, Vec<Change>)> {
         let redo = op["op"] == "history.redo";
@@ -296,6 +483,7 @@ impl Store {
         ))
     }
     pub fn apply(&mut self, batch: Value, dry: bool) -> Result<Value> {
+        self.active()?;
         if let Some(fields) = batch.as_object() {
             for k in fields.keys() {
                 if !matches!(k.as_str(), "author" | "base" | "ops") {
@@ -323,11 +511,9 @@ impl Store {
             .and_then(Value::as_str)
             .unwrap_or("local")
             .to_string();
-        let before = json!(self.project);
-        let mut source = before.clone();
         let mut undo_of = None;
         let mut since = base;
-        let changes = if ops.len() == 1
+        let history = if ops.len() == 1
             && matches!(ops[0]["op"].as_str(), Some("history.undo" | "history.redo"))
         {
             ops::envelope(&ops[0])?;
@@ -336,6 +522,57 @@ impl Store {
             ops[0]["version"] = json!(1);
             undo_of = Some(id);
             since = id;
+            Some(changes)
+        } else {
+            None
+        };
+        // Metadata-only batches use the same dispatcher, validators and diff
+        // format. Every content ID remains visible but its notes are untouched.
+        let metadata_only = if let Some(changes) = &history {
+            arrangement_changes(changes)
+        } else {
+            base == rev
+                && ops.iter().all(|o| {
+                    matches!(
+                        o["op"].as_str(),
+                        Some(
+                            "track.update"
+                                | "track.move"
+                                | "track.route"
+                                | "clip.update"
+                                | "clip.move"
+                                | "clip.resize"
+                                | "device.update"
+                                | "param.set"
+                        )
+                    )
+                })
+        };
+        let view = metadata_only.then(|| self.project.arrangement());
+        let current = view.as_ref().unwrap_or(&self.project);
+        if base == rev && history.is_none() {
+            let p = ops::edit(current, &mut ops, rev + 1)?;
+            let changes = ops::diff(&json!(current), &json!(p));
+            return self.finish(
+                p,
+                Entry {
+                    author,
+                    revision: rev + 1,
+                    base,
+                    ops,
+                    changes,
+                    undo_of: None,
+                    hash: String::new(),
+                    previous: String::new(),
+                    checksum: String::new(),
+                },
+                dry,
+                metadata_only,
+            );
+        }
+        let before = json!(current);
+        let mut source = before.clone();
+        let changes = if let Some(changes) = history {
             changes
         } else {
             for e in self.entries[base as usize + 1..].iter().rev() {
@@ -403,6 +640,7 @@ impl Store {
                 checksum: String::new(),
             },
             dry,
+            metadata_only,
         )
     }
 
@@ -423,16 +661,89 @@ impl Store {
                 checksum: String::new(),
             },
             false,
+            false,
         )
     }
-    fn finish(&mut self, p: Project, e: Entry, dry: bool) -> Result<Value> {
-        let mut out = json!({"revision":if dry{self.revision()}else{e.revision},"project_hash":p.hash(),
+    fn finish(
+        &mut self,
+        mut p: Project,
+        mut e: Entry,
+        dry: bool,
+        metadata_only: bool,
+    ) -> Result<Value> {
+        let end = p.end_tick().max(self.project.end_tick());
+        let staged = if metadata_only {
+            e.hash = self.project.digest(&p)?;
+            None
+        } else {
+            let (full, hash) = OpenProject::prepare(std::mem::take(&mut p))?;
+            e.hash = hash;
+            Some(full)
+        };
+        let mut out = json!({"revision":if dry{self.revision()}else{e.revision},"project_hash":e.hash,
             "dry_run":dry,"rebased":e.base!=self.revision(),"diff":e.changes,"ops":e.ops,
-            "affected_ticks":[0,p.end_tick().max(self.project.end_tick())]});
+            "affected_ticks":[0,end]});
         if !dry {
-            self.commit(p, e)?;
+            self.append(e)?;
+            if let Some(full) = staged {
+                self.project = full;
+            } else {
+                self.project.install_arrangement(p);
+            }
+            self.after_commit();
         }
         out["warnings"] = json!(self.warnings);
         Ok(out)
+    }
+}
+
+impl Drop for Store {
+    fn drop(&mut self) {
+        self.discard_pending();
+        if self.dirty {
+            if self.suspended {
+                if self.lock.try_lock().is_err() || !self.same_tail().unwrap_or(false) {
+                    return;
+                }
+                self.suspended = false;
+            }
+            let _ = self.checkpoint();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn staged_snapshot_preserves_contents_and_revision() {
+        let dir = std::env::temp_dir().join(format!("alujo-stage-{}", std::process::id()));
+        {
+            let mut s =
+                Store::create(&dir, crate::song::generate(98, 2, 1, 48000).unwrap()).unwrap();
+            s.apply(
+                json!([{"op":"track.update","id":"trk_00","value":{"gain_db":-4.}}]),
+                false,
+            )
+            .unwrap();
+            let hash = s.project.hash();
+            s.stage_snapshot().unwrap();
+            s.apply(
+                json!([{"op":"track.update","id":"trk_00","value":{"gain_db":-5.}}]),
+                false,
+            )
+            .unwrap();
+            while s.pending.as_ref().is_some_and(|t| !t.is_finished()) {
+                std::thread::yield_now();
+            }
+            s.publish_ready().unwrap();
+            let snap: Snapshot =
+                serde_json::from_slice(&fs::read(dir.join("project.json")).unwrap()).unwrap();
+            assert_eq!(snap.project.hash(), hash);
+            assert_eq!(snap.checksum, s.entries[1].checksum);
+            assert_eq!(snap.revision, 1);
+            assert_ne!(snap.project.hash(), s.project.hash());
+        }
+        fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -738,6 +738,23 @@ Remove unreferenced content.
 {"id":"cnt_a","op":"content.delete","version":1}
 ```
 
+## pattern.place
+
+Place linked phrases on a track. Define one or more bars per phrase using | and note text like C4+G4:q@90 r:q D4:h. Sequence terms accept optional semitone shift, repeat count, then gain dB. A+5*4@-3 plays A up five semitones four times at -3 dB. _*2 skips two bars. Split at meter changes.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `op` | constant | — | "pattern.place" | required | `"pattern.place"` |
+| `patterns` | object | — | — | required | `{"A":"C4+E4:h G4:q r:q","B":"F4:h E4:h"}` |
+| `sequence` | string | — | nonempty | required | `"A*4 B A+5*2@-3 _ B"` |
+| `track` | string | — | nonempty | required | `"trk_a"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"at":0,"op":"pattern.place","patterns":{"A":"C4+E4:h G4:q r:q","B":"F4:h E4:h"},"sequence":"A*4 B A+5*2@-3 _ B","track":"trk_a","version":1}
+```
+
 ## notes.write
 
 Replace notes starting in the selected span. Text takes precedence over the notes array.

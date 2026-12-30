@@ -74,6 +74,7 @@ jobs:
           cargo run --locked --release --quiet -- verify reports/study/windows.json --json > reports/verification.json
           cat reports/verification.json
           rm -r reports/study
+          cargo run --locked --release -p alujo-studio --example fifty_tracks -- 0 1
       - name: Check studio recovery, generated songs, meter reference and loader smoke
         if: matrix.os == 'ubuntu-24.04'
         run: |

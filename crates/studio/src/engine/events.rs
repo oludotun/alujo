@@ -228,14 +228,14 @@ impl Source {
         let mut pos = 0.;
         let max_voices = match &ev.kind {
             Kind::Synth(d, bpm) => {
-                let mut snapshot = d.clone();
-                for lane in &self.automation {
-                    Arc::make_mut(&mut snapshot)
-                        .params
-                        .insert(lane.key.clone(), lane.value(ev.start));
-                }
                 osc = Some(synth::Voice::new(
-                    &snapshot, rate, *bpm, ev.start, ev.key, self.prev, ev.seed,
+                    (d, &self.automation),
+                    rate,
+                    *bpm,
+                    ev.start,
+                    ev.key,
+                    self.prev,
+                    ev.seed,
                 ));
                 self.prev = Some(ev.key);
                 if d.params.get("mono").copied().unwrap_or(0.) != 0. {
@@ -668,6 +668,12 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
         }
     }
     for src in output.values_mut() {
+        let only_synth = src.events.iter().all(|e| matches!(e.kind, Kind::Synth(..)));
+        if src.events.iter().any(|e| matches!(e.kind, Kind::Synth(..))) {
+            synth::prepare();
+        }
+        src.active
+            .reserve_exact(src.events.len().min(if only_synth { 16 } else { 128 }));
         src.events.sort_by_key(|e| e.start);
     }
     Ok(output)

@@ -203,6 +203,7 @@ operations! {
     "content.create" => "Create reusable note or audio content." [fresh("cnt"),object::<Content>(json!({})).optional("record defaults")],
     "content.update" => "Replace selected content fields. Maps replace in full." [target("cnt"),changes::<Content>(json!({"reverse":true}))],
     "content.delete" => "Remove unreferenced content." [target("cnt")],
+    "pattern.place" => "Place linked phrases on a track. Define one or more bars per phrase using | and note text like C4+G4:q@90 r:q D4:h. Sequence terms accept optional semitone shift, repeat count, then gain dB. A+5*4@-3 plays A up five semitones four times at -3 dB. _*2 skips two bars. Split at meter changes." [track(),at(),field("patterns",json!({"type":"object","minProperties":1,"maxProperties":128,"additionalProperties":{"type":"string"},"examples":[{"A":"C4+E4:h G4:q r:q","B":"F4:h E4:h"}]})),string("sequence","A*4 B A+5*2@-3 _ B")],
     "notes.write" => "Replace notes starting in the selected span. Text takes precedence over the notes array." [target("cnt"),at(),length(),note_text(),notes()],
     "notes.add" => "Append notes relative to at. Text takes precedence over the notes array." [target("cnt"),at(),note_text(),notes()],
     "notes.update" => "Change one note in the content." [target("cnt"),id("note","not","a"),changes::<Note>(json!({"key":64}))],

@@ -106,9 +106,9 @@ fn test_path(suffix: &str) -> std::path::PathBuf {
 #[test]
 fn pcm_round_trips_and_rejects_short_headers() {
     let pcm = tone(44100, 997., -14., 1019);
-    for ext in ["wav", "aiff", "rf64"] {
+    for ext in ["wav", "aiff", "rf64", "flac"] {
         for bits in [16, 24, 32] {
-            if ext == "aiff" && bits == 32 {
+            if matches!(ext, "aiff" | "flac") && bits == 32 {
                 continue;
             }
             let path = test_path(&format!("pcm.{ext}"));
@@ -140,11 +140,32 @@ fn pcm_round_trips_and_rejects_short_headers() {
 fn compressed_round_trips() {
     let pcm = tone(48000, 997., -14., 48000);
     for bits in [16, 24] {
+        let source = test_path("lossless-source.wav");
         let path = test_path("compressed.flac");
-        write(&path, 48000, &pcm, bits, 23).unwrap();
-        let (rate, decoded) = read(&path).unwrap();
-        assert_eq!(rate, 48000);
-        assert_eq!(decoded, quantize(&pcm, bits, 23).unwrap());
+        let reference = test_path("lossless-reference.wav");
+        let expected = quantize(&pcm, bits, 23).unwrap();
+        for rate in [48000, 192000] {
+            write(&source, rate, &pcm, bits, 23).unwrap();
+            // Independent encoder -> Alujo decoder, then the converse.
+            for (input, output) in [(&source, &path), (&path, &reference)] {
+                if input == &path {
+                    write(&path, rate, &pcm, bits, 23).unwrap();
+                }
+                let mut command = std::process::Command::new("ffmpeg");
+                command
+                    .args(["-nostdin", "-v", "error", "-xerror", "-y", "-i"])
+                    .arg(input);
+                if output == &reference {
+                    command.args(["-c:a", "pcm_f32le"]);
+                }
+                assert!(command.arg(output).status().unwrap().success());
+                let (decoded_rate, decoded) = read(output).unwrap();
+                assert_eq!(decoded_rate, rate);
+                assert_eq!(decoded, expected);
+            }
+        }
+        std::fs::remove_file(source).unwrap();
+        std::fs::remove_file(reference).unwrap();
         std::fs::remove_file(path).unwrap();
     }
     let source = test_path("compressed.wav");
@@ -198,7 +219,7 @@ fn rejects_invalid_sizes_and_encodings() {
 #[test]
 #[ignore = "requires FFmpeg"]
 fn independent_pcm_decoders_agree() {
-    for ext in ["wav", "rf64", "aiff"] {
+    for ext in ["wav", "rf64", "aiff", "flac"] {
         let path = test_path(&format!("interop.{ext}"));
         let pcm = tone(48000, 997., -14., 2048);
         write(&path, 48000, &pcm, 24, 0).unwrap();
@@ -219,4 +240,155 @@ fn independent_pcm_decoders_agree() {
         assert_eq!(output.stdout, expected);
         std::fs::remove_file(path).unwrap();
     }
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("src/audio/fixtures")
+        .join(name)
+}
+
+#[test]
+fn native_lossy_imports() {
+    let (rate, mono) = read(&fixture("mono.mp3")).unwrap();
+    assert_eq!(rate, 44100);
+    assert_eq!(mono.len(), 8820);
+    assert!(mono.iter().all(|f| f[0] == f[1]));
+    let (rate, stereo) = read(&fixture("stereo.ogg")).unwrap();
+    assert_eq!(rate, 48000);
+    assert_eq!(stereo.len(), 12000);
+    for (decoded, rate, channel, hz, expected) in [
+        (&mono, 44100., 0, 997., 0.119),
+        (&stereo, 48000., 0, 997., 0.2),
+        (&stereo, 48000., 1, 619., 0.1),
+    ] {
+        let mut projection = [0., 0.];
+        for (i, frame) in decoded.iter().enumerate() {
+            let phase = 2. * PI * hz * i as f64 / rate;
+            projection[0] += frame[channel] as f64 * sin(phase);
+            projection[1] += frame[channel] as f64 * cos(phase);
+        }
+        let energy = (projection[0] * projection[0] + projection[1] * projection[1]) * 4.
+            / (decoded.len() * decoded.len()) as f64;
+        assert!(
+            magnitude(energy - expected * expected) < 0.003,
+            "{hz} Hz: {energy}"
+        );
+    }
+}
+
+#[test]
+fn native_flac_boundaries_and_corruption() {
+    let path = test_path("boundaries.flac");
+    let mut signal = tone(48000, 997., -1., 16383);
+    for (i, frame) in signal.iter_mut().enumerate() {
+        frame[1] = ((i as i32 * 7919) % 65536 - 32768) as f32 / 32768.;
+    }
+    signal[0] = [-1., 1.];
+    for (rate, n) in [
+        (8000, 1),
+        (44100, 15),
+        (48000, 4096),
+        (96000, 4097),
+        (192000, 16383),
+    ] {
+        for bits in [16, 24] {
+            write(&path, rate, &signal[..n], bits, 47).unwrap();
+            let (actual_rate, actual) = read(&path).unwrap();
+            assert_eq!(rate, actual_rate);
+            assert_eq!(actual, quantize(&signal[..n], bits, 47).unwrap());
+        }
+    }
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(write(&path, 48000, &signal, 32, 0).is_err());
+    assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    for cut in [1, 42, bytes.len() / 2, bytes.len() - 1] {
+        std::fs::write(&path, &bytes[..cut]).unwrap();
+        assert!(read(&path).is_err(), "cut at {cut}");
+    }
+    let mut bad_checksum = bytes.clone();
+    bad_checksum[26] ^= 1;
+    std::fs::write(&path, &bad_checksum).unwrap();
+    assert!(read(&path).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[ignore = "independent FFmpeg decoder for the bundled test signals"]
+fn independent_lossy_decoders_agree() {
+    for file in ["mono.mp3", "stereo.ogg"] {
+        let path = fixture(file);
+        let (_, decoded) = read(&path).unwrap();
+        let output = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-v", "error", "-i"])
+            .arg(&path)
+            .args(["-f", "f32le", "pipe:1"])
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let channels = if file.ends_with(".mp3") { 1 } else { 2 };
+        let reference = output
+            .stdout
+            .chunks_exact(4)
+            .map(|v| f32::from_le_bytes(v.try_into().unwrap()));
+        let n = reference.len() / channels;
+        let mut peak = 0.;
+        let mut mse = 0.;
+        for (index, v) in reference.take(decoded.len() * channels).enumerate() {
+            let diff = (decoded[index / channels][index % channels] - v) as f64;
+            peak = max(peak, magnitude(diff));
+            mse += diff * diff;
+        }
+        let error = db(mse / (n.min(decoded.len()) * channels) as f64);
+        eprintln!(
+            "{file}: Alujo {} frames, FFmpeg {n}, max error {peak:.9}, RMS {error:.2} dBFS",
+            decoded.len()
+        );
+        assert!(n.abs_diff(decoded.len()) <= 128 && peak < 0.0001 && error < -95.);
+    }
+}
+
+/// The project cache stores only the decoded WAVs. Replaying the receipt
+/// must succeed without consulting the compressed sources.
+#[test]
+fn native_import_verified_flac_and_replay() {
+    use crate::{
+        export::{self, Settings},
+        formats,
+        model::Project,
+        store::Store,
+    };
+    let root = test_path("compressed-project");
+    std::fs::create_dir(&root).unwrap();
+    let mut project = Project::default();
+    let mut store = Store::create(&root, project.clone()).unwrap();
+    for name in ["mono.mp3", "stereo.ogg"] {
+        let report = formats::import(&root, &mut project, &fixture(name)).unwrap();
+        store.imported(project.clone(), report).unwrap();
+    }
+    assert_eq!(project.assets.len(), 2);
+    for hash in project.assets.keys() {
+        let path = root.join("assets").join(format!("{hash}.wav"));
+        let (rate, pcm) = read(&path).unwrap();
+        assert_eq!(rate, project.sample_rate);
+        assert_eq!(&alujo_kernel::pcm_hash(rate, &pcm).to_string(), hash);
+    }
+    let options = Settings {
+        verified: true,
+        format: "flac".into(),
+        stems: true,
+        ..Settings::default()
+    };
+    let info = export::export(&store, &options, None).unwrap();
+    drop(store);
+    let receipt = root.join("receipt.json");
+    let result = export::verify(&receipt).unwrap();
+    assert_eq!(result["pcm_hash"], info["pcm_hash"]);
+    assert_eq!(result["files"], 3);
+    let path = root.join(info["outputs"][0]["file"].as_str().unwrap());
+    let mut bytes = std::fs::read(&path).unwrap();
+    bytes[26] ^= 1;
+    std::fs::write(path, bytes).unwrap();
+    assert_eq!(export::verify(&receipt).unwrap_err().code, "E_VERIFY");
+    std::fs::remove_dir_all(root).unwrap();
 }

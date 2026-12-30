@@ -79,6 +79,13 @@ async function direct() {
     await call("query", { select: "notes", range: [10, 1] }, "E_RANGE");
     await call("apply", { ...batch, base: base + 2 }, "E_CONFLICT");
     assert.equal((await call("overview")).revision, base + 1);
+    // A second writer can take the lock and invalidate the warm session.
+    execFileSync(cli, ["apply", project, "-"], { input: JSON.stringify({
+      base: base + 1, ops: [{ op: "track.update", id: "trk_test", value: { gain_db: -3 } }]
+    }) });
+    assert.equal((await call("overview")).revision, base + 2);
+    assert.equal((await call("query", { select: "tracks" })).items[0].gain_db, -3);
+    assert.equal((await call("analyze", { production: true })).passed, false);
     // Exercise the serialized reply exactly as returned to the model.
     const ops = [{ op: "content.create", id: "cnt_shared", value: {} }];
     for (const [i, name] of ["Intro", "Verse", "Chorus", "Verse 2", "Chorus 2", "Break", "Bridge", "Outro"].entries()) {

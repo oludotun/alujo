@@ -47,7 +47,7 @@ fn tools() -> Value {
     );
     tool(
         "apply",
-        "Commit an atomic edit batch. Use base from overview to detect conflicts. Ticks per quarter 15360, 4/4 bar 61440. Example sequence: track.create, device.insert, content.create, notes.write, clip.create.",
+        "Commit an atomic edit batch. Use base from overview to detect conflicts. Ticks per quarter 15360, 4/4 bar 61440. Prefer pattern.place for compact linked loops after track.create and device.insert. Example {\"op\":\"pattern.place\",\"track\":\"trk_a\",\"patterns\":{\"A\":\"C4:q E4:q G4:h\"},\"sequence\":\"A*8 _*2 A+5*4@-3\"}.",
         edit,
         &["ops"],
     );
@@ -62,8 +62,8 @@ fn tools() -> Value {
     );
     tool(
         "analyze",
-        "Measure the current unnormalised song and inspect notes, timing, clipping, key, stereo and masking findings.",
-        json!({}),
+        "Measure the current unnormalised song and inspect notes, timing, clipping, key, stereo and masking findings. Set production true for a slower mix comparison with inserts, sends, automation and master disabled separately.",
+        json!({"production":{"type":"boolean"}}),
         &[],
     );
     tool(
@@ -75,10 +75,30 @@ fn tools() -> Value {
     json!({"tools":list})
 }
 
-fn call(root: &Path, name: &str, args: Value) -> Result<Value> {
-    let mut s = Store::open(root, false)?;
+struct Connection<'a> {
+    root: &'a Path,
+    cached: Option<Store>,
+}
+impl<'a> Connection<'a> {
+    fn new(root: &'a Path) -> Self {
+        Self { root, cached: None }
+    }
+    fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+        let mut store = if let Some(mut cached) = self.cached.take() {
+            cached.resume()?;
+            cached
+        } else {
+            Store::open(self.root, false)?
+        };
+        let response = call(&mut store, name, args);
+        store.suspend()?;
+        self.cached = Some(store);
+        response
+    }
+}
+fn call(s: &mut Store, name: &str, args: Value) -> Result<Value> {
     match name {
-        "overview" => Ok(inspect::overview(&s)),
+        "overview" => Ok(inspect::overview(s)),
         "query" => inspect::query(&s.project, &args),
         "describe_ops" => ops::describe(args["name"].as_str()),
         "apply" | "preview" => {
@@ -101,8 +121,11 @@ fn call(root: &Path, name: &str, args: Value) -> Result<Value> {
             &s.project,
             args["search"].as_str().unwrap_or(""),
         )),
-        "analyze" => export::analyze(&s),
-        "render" => export::export(&s, &serde_json::from_value(args)?, None),
+        "analyze" if args["production"] == true => {
+            alujo_studio::production::audit(&s.project, &s.root)
+        }
+        "analyze" => export::analyze(s),
+        "render" => export::export(s, &serde_json::from_value(args)?, None),
         _ => Err(Error::new("E_SCHEMA", "tool", "Unknown tool")),
     }
 }
@@ -181,7 +204,7 @@ enum Session {
     Ready,
 }
 
-fn handle(root: &Path, msg: Value, session: &mut Session) -> Option<Value> {
+fn handle(connection: &mut Connection<'_>, msg: Value, session: &mut Session) -> Option<Value> {
     let id = &msg["id"];
     if msg["jsonrpc"] != "2.0"
         || !msg["method"].is_string()
@@ -229,7 +252,7 @@ fn handle(root: &Path, msg: Value, session: &mut Session) -> Option<Value> {
                 .unwrap_or(VERSIONS[0]);
             json!({"protocolVersion":version,"capabilities":{"tools":{"listChanged":false}},
                 "serverInfo":{"name":"alujo","version":env!("CARGO_PKG_VERSION")},
-                "instructions":"All edits use ops. Read describe_ops first. Render verified to keep a replay receipt."})
+                "instructions":"All edits use ops. Use describe_ops for pattern.place and repeat short note phrases instead of expanding note arrays. For arranged songs include dynamics automation, insert effects, a send to a return and master processing. Use render with verified and stems for delivery."})
         }
         "ping" => json!({}),
         _ if *session != Session::Ready => {
@@ -276,7 +299,7 @@ fn handle(root: &Path, msg: Value, session: &mut Session) -> Option<Value> {
                         "Start must precede end",
                     ));
                 }
-                call(root, name, args)
+                connection.call(name, args)
             });
             let (value, failed) = match outcome {
                 Ok(v) => (v, false),
@@ -289,16 +312,19 @@ fn handle(root: &Path, msg: Value, session: &mut Session) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0","id":id,"result":result}))
 }
 pub fn serve(root: &Path) -> Result<()> {
-    Store::open(root, false)?;
+    if !root.join("ops.jsonl").is_file() {
+        return Err(Error::new("E_UNKNOWN_ID", "dir", "No Alujo project here"));
+    }
     run(root, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
 fn run(root: &Path, mut stdin: impl BufRead, mut stdout: impl Write) -> Result<()> {
     let mut session = Session::New;
+    let mut connection = Connection::new(root);
     let mut line = Vec::new();
     while stdin.read_until(b'\n', &mut line)? != 0 {
         let response = match serde_json::from_slice(&line) {
-            Ok(v) => handle(root, v, &mut session),
+            Ok(v) => handle(&mut connection, v, &mut session),
             Err(_) => Some(error(&Value::Null, -32700, "Parse error")),
         };
         line.clear();
@@ -370,7 +396,7 @@ mod tests {
         let mut session = Session::Ready;
         let call = |session: &mut Session, args: Value| {
             handle(
-                Path::new("unused"),
+                &mut Connection::new(Path::new("unused")),
                 json!({"jsonrpc":"2.0","id":1,"method":"tools/call",
                 "params":{"name":"apply","arguments":args}}),
                 session,

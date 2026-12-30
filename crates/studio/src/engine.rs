@@ -8,18 +8,8 @@ pub struct Render {
     pub stems: Map<Vec<Stereo>>,
     pub dry: Map<Vec<Stereo>>,
 }
-pub fn presets() -> Vec<String> {
-    ["", "bright ", "dark ", "soft "]
-        .into_iter()
-        .flat_map(|flavour| {
-            [
-                "bass", "lead", "pad", "pluck", "keys", "organ", "bell", "brass", "string", "flute",
-            ]
-            .into_iter()
-            .map(move |voice| format!("{flavour}{voice}"))
-        })
-        .collect()
-}
+mod patches;
+pub use patches::{has_preset, presets};
 pub fn kits() -> Vec<String> {
     ["studio", "electro", "room", "tape", "metal"]
         .map(str::to_string)
@@ -43,7 +33,7 @@ mod events;
 mod fx;
 mod graph;
 mod synth;
-pub use graph::Graph;
+pub use graph::{Graph, Live};
 
 #[cfg(test)]
 mod tests;

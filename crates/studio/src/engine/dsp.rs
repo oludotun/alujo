@@ -41,7 +41,12 @@ pub(super) struct Coeff {
 }
 impl Coeff {
     pub fn new(freq: f64, rate: f64, q: f64) -> Self {
-        let g = tan(PI * clamp(freq / rate, 0.00001, 0.499));
+        Self::warped(Self::warp(freq, rate), q)
+    }
+    pub fn warp(freq: f64, rate: f64) -> f64 {
+        tan(PI * clamp(freq / rate, 0.00001, 0.499))
+    }
+    pub fn warped(g: f64, q: f64) -> Self {
         let k = 1. / clamp(q, 0.1, 30.);
         let a = 1. / (1. + g * (g + k));
         Self {
@@ -54,12 +59,16 @@ impl Coeff {
 }
 impl Svf {
     /// Trapezoidal integrator, solved algebraically for the current input.
-    pub fn tick(&mut self, x: f64, coeff: Coeff, mode: u8) -> f64 {
+    pub fn components(&mut self, x: f64, coeff: Coeff) -> (f64, f64) {
         let z = x - self.ic2;
         let band = coeff.a * self.ic1 + coeff.b * z;
         let low = self.ic2 + coeff.b * self.ic1 + coeff.c * z;
         self.ic1 = clean(2. * band - self.ic1);
         self.ic2 = clean(2. * low - self.ic2);
+        (band, low)
+    }
+    pub fn tick(&mut self, x: f64, coeff: Coeff, mode: u8) -> f64 {
+        let (band, low) = self.components(x, coeff);
         match mode {
             1 => x - coeff.k * band - low,
             2 => band,

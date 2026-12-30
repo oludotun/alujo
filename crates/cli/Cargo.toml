@@ -16,6 +16,15 @@ alujo-studio.workspace = true
 serde_json.workspace = true
 alujo-kernel.workspace = true
 
+[features]
+playback = ["dep:cpal"]
+
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+cpal = "=0.18.2"
+
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+cpal = { version = "=0.18.2", optional = true }
+
 [dev-dependencies]
 alujo-dsp.workspace = true
 

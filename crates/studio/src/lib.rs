@@ -55,6 +55,7 @@ pub mod formats;
 pub mod inspect;
 pub mod model;
 pub mod ops;
+pub mod production;
 pub mod rules;
 pub mod song;
 pub mod store;

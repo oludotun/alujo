@@ -2,13 +2,15 @@
 Requires NumPy, Docker Desktop and a Linux build. No network in replay.
 """
 import json
+import sys
 import subprocess
 import wave
 from pathlib import Path
 import numpy as np
 
 root = Path(__file__).resolve().parents[1]
-trials = root / "target/trials"
+arranged = "--arranged" in sys.argv
+trials = root / ("target/arranged" if arranged else "target/trials")
 binary = root / "target/x86_64-unknown-linux-musl/release/alujo"
 assert binary.is_file()
 
@@ -39,6 +41,8 @@ for id in a1 a2 a3 a4 a5 b1 b2 b3 b4 b5; do
     /tmp/alujo verify "$dir/receipt.json" --json
 done
 """
+    if arranged:
+        script = script.replace('\ndone\n', '\n    /tmp/alujo analyze "$dir" --production --json\ndone\n')
     # Bind only the trial area and build directory. All writes are ephemeral.
     cmd = ["docker", "run", "--rm", "--network", "none",
            "-v", f"{binary.parent}:/input:ro", "-v", f"{trials}:/songs:ro",
@@ -63,8 +67,16 @@ done
             result = [proc.stdout.readline().strip() for _ in range(2)]
             print(name, result, flush=True)
             replay, verify = map(json.loads, result)
+            production = {}
+            if arranged:
+                production = json.loads(proc.stdout.readline())
+                ops = [op for entry in (project / "ops.jsonl").read_text(encoding="utf8").splitlines()
+                       for op in json.loads(entry)["ops"]]
+                production["pattern_tracks"] = len({o["track"] for o in ops if o["op"] == "pattern.place"})
+                print(name, production, flush=True)
             passed = (verify.get("verified") and verify["pcm_hash"] == master["pcm_hash"]
                       and replay["project_hash"] == receipt["project_hash"] and edits > 0
+                      and (not arranged or (production["passed"] and production["pattern_tracks"] >= 6))
                       and 110 <= duration <= 130 and len(sections) >= 3 and sounding >= 6
                       and len({x["at"] for x in sections}) >= 3 and m["clipped_frames"] == 0
                       and m["true_peak_dbtp"] <= 0 and abs(m["lufs_i"] - target) <= 1)
@@ -73,6 +85,8 @@ done
                              dbtp=m["true_peak_dbtp"], clipped=m["clipped_frames"],
                              project_hash=replay["project_hash"], pcm_hash=verify["pcm_hash"],
                              files=verify["files"], passed=bool(passed)))
+            if arranged:
+                rows[-1]["production"] = production
             (trials / "report.json").write_text(json.dumps(rows, indent=2) + "\n", encoding="utf8")
     assert proc.wait() == 0 and sum(row["passed"] for row in rows) >= 9
 

@@ -369,14 +369,18 @@ fn transfer_and_recycle() {
 
 #[test]
 fn presets_loudness() {
+    let mut hashes = std::collections::BTreeSet::new();
     let mut low = 0.;
     let mut high = -200.;
     for name in presets() {
         let mut voice = synth::Voice::new(
-            &Device {
-                preset: Some(name.clone()),
-                ..Default::default()
-            },
+            (
+                &Device {
+                    preset: Some(name.clone()),
+                    ..Default::default()
+                },
+                &[],
+            ),
             48000.,
             120.,
             0,
@@ -387,6 +391,10 @@ fn presets_loudness() {
         let pcm: Vec<_> = (0..48000)
             .map(|i| voice.tick(i, i >= 38400).map(|x| x as f32))
             .collect();
+        assert!(
+            hashes.insert(alujo_kernel::pcm_hash(48000, &pcm).to_string()),
+            "{name}"
+        );
         let level = crate::audio::measure(48000, &pcm)["lufs_i"]
             .as_f64()
             .unwrap();
@@ -394,6 +402,7 @@ fn presets_loudness() {
         low = min(low, level);
         high = max(high, level);
     }
+    assert_eq!(hashes.len(), 40);
     println!("Span {:.3} LU", high - low);
     assert!(high - low <= 6.);
 }

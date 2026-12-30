@@ -12,8 +12,9 @@ ROOT = Path(__file__).resolve().parents[1]
 trial = sys.argv[1]
 if trial not in {f"{model}{i}" for i in range(1, 6) for model in "ab"}:
     raise ValueError("Unknown trial")
-folder = ROOT / "target/trials" / trial
-exe = ROOT / "target/trials" / ("alujo.exe" if sys.platform == "win32" else "alujo")
+area = ROOT / ("target/arranged" if "--arranged" in sys.argv else "target/trials")
+folder = area / trial
+exe = area / ("alujo.exe" if sys.platform == "win32" else "alujo")
 if not folder.is_dir():
     raise ValueError("Trial not initialized")
 

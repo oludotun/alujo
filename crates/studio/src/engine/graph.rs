@@ -7,6 +7,25 @@ use alujo_time::{TempoMap, Tick};
 use rayon::prelude::*;
 use std::collections::BTreeSet;
 const WINDOW: usize = 64;
+mod live;
+pub use live::Live;
+
+// A failed callback must not allocate diagnostics on the audio thread.
+#[derive(Debug, Copy, Clone)]
+struct Fault {
+    slot: usize,
+    frame: usize,
+}
+impl From<Fault> for Error {
+    fn from(f: Fault) -> Self {
+        Error::new(
+            "E_RANGE",
+            "graph",
+            format!("Non-finite output in slot {} at frame {}", f.slot, f.frame),
+        )
+    }
+}
+type BlockResult = std::result::Result<(), Fault>;
 
 type Block = [Stereo; BLOCK];
 #[derive(Clone)]
@@ -30,6 +49,7 @@ struct Input {
 pub(super) struct Curve {
     pub(super) key: String,
     points: Vec<(usize, f64)>,
+    eq_control: fx::EqControl,
 }
 impl Curve {
     pub(super) fn value(&self, time: usize) -> f64 {
@@ -48,6 +68,7 @@ pub(super) fn lanes(p: &Project, map: &TempoMap, id: &str) -> Vec<Curve> {
         .filter(|l| l.target == id)
         .map(|l| Curve {
             key: l.param.clone(),
+            eq_control: fx::EqControl::parse(&l.param),
             points: l
                 .points
                 .iter()
@@ -82,10 +103,22 @@ impl Insert {
         };
         let time = frame.saturating_sub(self.time_offset);
         if !self.automation.is_empty() {
-            for lane in &self.automation {
-                *self.device.params.get_mut(&lane.key).unwrap() = lane.value(time);
+            if self.device.kind == "eq" {
+                for lane in &self.automation {
+                    self.fx.automate_eq(lane.eq_control, lane.value(time));
+                }
+            } else {
+                let mut changed = false;
+                for lane in &self.automation {
+                    let current = self.device.params.get_mut(&lane.key).unwrap();
+                    let next = lane.value(time);
+                    changed |= current.to_bits() != next.to_bits();
+                    *current = next;
+                }
+                if changed {
+                    self.fx.configure(&self.device, self.bpm);
+                }
             }
-            self.fx.configure(&self.device, self.bpm);
         }
         self.fx.process(x, side, frame)
     }
@@ -100,6 +133,7 @@ struct Node {
     write_start: usize,
     inputs: Vec<Input>,
     source: events::Source,
+    has_source: bool,
     chain: Vec<Insert>,
     gain: [f64; 2],
     mute: bool,
@@ -129,25 +163,41 @@ impl Node {
         rate: f64,
         buffers: &[Vec<Scratch>],
         staging: &mut [Scratch],
-    ) -> Result<()> {
+    ) -> BlockResult {
         let fp = AudioFp::enter();
         for (block, temp) in staging.iter_mut().enumerate() {
             fp.check();
-            for j in 0..BLOCK {
-                let frame = offset + block * BLOCK + j;
-                let mut mix = if frame >= self.origin + self.input_delay {
-                    self.source.tick(frame - self.input_delay, rate)
-                } else {
-                    [0.; 2]
-                };
-                for input in &mut self.inputs {
-                    let slot = &buffers[input.slot][block];
-                    let src = if input.pre { slot.pre[j] } else { slot.post[j] };
-                    let aligned = input.delay.process(src);
-                    for i in 0..2 {
-                        mix[i] += aligned[i] as f64 * input.gain;
+            // Sum contiguous blocks one edge at a time. This keeps each
+            // sample's source-first, sorted f64 reduction unchanged.
+            let start = offset + block * BLOCK;
+            let mut sum = [[0.; 2]; BLOCK];
+            if self.has_source {
+                for (j, pair) in sum.iter_mut().enumerate() {
+                    if start + j >= self.origin + self.input_delay {
+                        *pair = self.source.tick(start + j - self.input_delay, rate);
                     }
                 }
+            }
+            for input in &mut self.inputs {
+                let slot = &buffers[input.slot][block];
+                let src = if input.pre { &slot.pre } else { &slot.post };
+                if input.delay.len() == 0 {
+                    for (pair, sample) in sum.iter_mut().zip(src) {
+                        for i in 0..2 {
+                            pair[i] += sample[i] as f64 * input.gain;
+                        }
+                    }
+                } else {
+                    for (pair, sample) in sum.iter_mut().zip(src) {
+                        let aligned = input.delay.process(*sample);
+                        for i in 0..2 {
+                            pair[i] += aligned[i] as f64 * input.gain;
+                        }
+                    }
+                }
+            }
+            for (j, mix) in sum.into_iter().enumerate() {
+                let frame = start + j;
                 let mut x = mix.map(|v| v as f32);
                 if let Some(i) = frame.checked_sub(self.write_start + self.input_delay)
                     && let Some(dst) = self.dry.get_mut(i)
@@ -175,11 +225,10 @@ impl Node {
                 }
                 let out = [0, 1].map(|i| (x[i] as f64 * self.gain[i]) as f32);
                 if !out.iter().all(|v| v.is_finite()) {
-                    return Err(Error::new(
-                        "E_RANGE",
-                        &self.id,
-                        format!("Non-finite output at frame {time}"),
-                    ));
+                    return Err(Fault {
+                        slot: self.slot,
+                        frame: time,
+                    });
                 }
                 temp.post[j] = out;
                 if frame >= self.write_start + self.output_delay
@@ -333,6 +382,15 @@ impl Graph {
         stems: bool,
         quick: Option<[i64; 2]>,
     ) -> Result<Self> {
+        Self::compile_mode(p, root, stems, quick, false)
+    }
+    fn compile_mode(
+        p: &Project,
+        root: &Path,
+        stems: bool,
+        quick: Option<[i64; 2]>,
+        live: bool,
+    ) -> Result<Self> {
         let _fp = AudioFp::enter();
         p.validate()?;
         let rate = p.sample_rate as f64;
@@ -475,7 +533,10 @@ impl Graph {
                     device.params.insert(lane.key.clone(), lane.value(0));
                 }
                 let bpm = p.tempo[0].bpm;
-                let fx = fx::Fx::new(d, rate, bpm);
+                let mut fx = fx::Fx::new(d, rate, bpm);
+                if !automation.is_empty() {
+                    fx.configure(&device, bpm);
+                }
                 chain.push(Insert {
                     id: key.clone(),
                     fx,
@@ -491,6 +552,7 @@ impl Graph {
             let pan = track.map_or(0., |t| t.pan);
             let level = track.map_or(0., |t| t.gain_db);
             let gain = balance(pan).map(|v| v * db(level));
+            let has_source = sources.contains_key(&id);
             let mut source = sources.remove(&id).unwrap_or_default();
             if origin > 0 {
                 source.chase(origin, rate);
@@ -502,7 +564,7 @@ impl Graph {
             } else {
                 vec![]
             };
-            let output = if stems || track.is_none() {
+            let output = if !live && (stems || track.is_none()) {
                 allocate()?
             } else {
                 vec![]
@@ -516,6 +578,7 @@ impl Graph {
                 write_start,
                 inputs,
                 source,
+                has_source,
                 chain,
                 gain,
                 mute,
@@ -529,7 +592,7 @@ impl Graph {
         let width = levels.iter().map(|l| l.len()).max().unwrap_or(1);
         let slots = |size| {
             (0..size)
-                .map(|_| vec![Scratch::default(); WINDOW])
+                .map(|_| vec![Scratch::default(); if live { 1 } else { WINDOW }])
                 .collect()
         };
         Ok(Self {
@@ -579,7 +642,7 @@ impl Graph {
         moved
     }
 
-    fn run_window(&mut self, blocks: usize, parallel: bool) -> Result<()> {
+    fn run_window(&mut self, blocks: usize, parallel: bool) -> BlockResult {
         let offset = self.offset;
         let rate = self.rate as f64;
         for range in &self.levels {
@@ -618,8 +681,8 @@ impl Graph {
     }
     pub fn finish(self) -> Result<Render> {
         let width = self.staging.len();
-        let workers = if self.frames.saturating_sub(self.offset) >= 96000 && width >= 2 {
-            std::thread::available_parallelism().map_or(1, |n| n.get().min(8).min(width))
+        let workers = if self.frames.saturating_sub(self.offset) >= 8192 && width >= 2 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().min(24).min(width))
         } else {
             1
         };

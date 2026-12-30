@@ -7,12 +7,14 @@ license.workspace = true
 publish = false
 
 [dependencies]
+symphonia = { version = "=0.6.1", default-features = false, features = ["mp3", "flac", "ogg", "vorbis", "id3v1", "id3v2"] }
+flacenc = { version = "=0.5.1", default-features = false }
 rayon = "1.11"
 schemars = {version="1.2", default-features=false, features=["derive","std"]}
 alujo-kernel.workspace = true
 alujo-time.workspace = true
 alujo-dsp.workspace = true
-blake3.workspace = true
+blake3 = { workspace = true, features = ["rayon"] }
 serde.workspace = true
 serde_json.workspace = true
 

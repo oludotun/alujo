@@ -1,4 +1,5 @@
 //! Versioned edits. A batch gets a private JSON view until its final reference check.
+mod pattern;
 use crate::{Error, Result, formats::parse_notes, model::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -296,6 +297,7 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                 unique(&doc[map], k)?;
             }
             match name.as_str() {
+                "pattern.place" => pattern::place(&mut doc, o, new_id)?,
                 "project.set" => {
                     for field in v
                         .as_object()
@@ -350,10 +352,8 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                     existing(&doc, "devices", k)?;
                     if let Some(saved) = doc["presets"].get(preset) {
                         doc["devices"][k] = saved.clone();
-                    } else if crate::engine::presets()
-                        .iter()
-                        .chain(crate::engine::kits().iter())
-                        .any(|x| x == preset)
+                    } else if crate::engine::has_preset(preset)
+                        || crate::engine::kits().iter().any(|x| x == preset)
                     {
                         doc["devices"][k]["preset"] = json!(preset);
                     } else {
@@ -544,6 +544,10 @@ pub fn reads(op: &Value, path: &[String], doc: &Value) -> bool {
     let id = op["id"].as_str().unwrap_or("");
     let key = path.get(1).map_or("", String::as_str);
     let field = path.get(2).map_or("", String::as_str);
+    if kind == "pattern" {
+        return collection == "meter"
+            || collection == "tracks" && op["track"] == key && path.len() == 2;
+    }
     if kind == "project" {
         return op["value"].get(collection).is_some();
     }

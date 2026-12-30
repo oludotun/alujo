@@ -1,0 +1,33 @@
+{
+  "ops": [
+    {"op": "project.set", "value": {"name": "Glass Steps", "length": 368640}},
+    {"op": "section.create", "id": "sec_0", "value": {"name": "Entrance", "at": 0, "length": 122880}},
+    {"op": "section.create", "id": "sec_1", "value": {"name": "Answer", "at": 122880, "length": 122880}},
+    {"op": "section.create", "id": "sec_2", "value": {"name": "Lift", "at": 245760, "length": 122880}},
+    {"op": "track.create", "id": "trk_felt", "value": {"name": "felt", "kind": "instrument", "gain_db": -9, "pan": -0.22}},
+    {"op": "device.insert", "track": "trk_felt", "value": {"kind": "synth", "preset": "felt"}},
+    {"op": "pattern.place", "track": "trk_felt", "patterns": {"A": "F3+A3+C4:h r:e E4:e G4:q"}, "sequence": "A*2 A-2 A-5 A+2 A"},
+    {"op": "track.create", "id": "trk_vibraphone", "value": {"name": "vibraphone", "kind": "instrument", "gain_db": -10, "pan": 0.26}},
+    {"op": "device.insert", "track": "trk_vibraphone", "value": {"kind": "synth", "preset": "vibraphone"}},
+    {"op": "pattern.place", "track": "trk_vibraphone", "patterns": {"A": "r:e C5:q D5:e A4:q G4:q"}, "sequence": "_*2 A-2 A-5 A+2 A"},
+    {"op": "track.create", "id": "trk_rubber", "value": {"name": "rubber", "kind": "instrument", "gain_db": -8, "pan": 0}},
+    {"op": "device.insert", "track": "trk_rubber", "value": {"kind": "synth", "preset": "rubber"}},
+    {"op": "pattern.place", "track": "trk_rubber", "patterns": {"A": "F2:q r:e C3:e r:q A2:q"}, "sequence": "A*2@-6 A-2 A-5 A+2 A"},
+    {"op": "track.create", "id": "trk_aurora", "value": {"name": "aurora", "kind": "instrument", "gain_db": -16, "pan": 0.14}},
+    {"op": "device.insert", "track": "trk_aurora", "value": {"kind": "synth", "preset": "aurora"}},
+    {"op": "pattern.place", "track": "trk_aurora", "patterns": {"A": "A3+C4+E4:w"}, "sequence": "_*4 A+2 A"},
+    {"op": "track.create", "id": "trk_reed", "value": {"name": "reed", "kind": "instrument", "gain_db": -14, "pan": -0.36}},
+    {"op": "device.insert", "track": "trk_reed", "value": {"kind": "synth", "preset": "reed"}},
+    {"op": "pattern.place", "track": "trk_reed", "patterns": {"A": "r:q A4:e C5:e r:h"}, "sequence": "_*4 A+2 A"},
+    {"op": "track.create", "id": "trk_tape", "value": {"name": "tape", "kind": "instrument", "gain_db": -9, "pan": 0}},
+    {"op": "device.insert", "track": "trk_tape", "value": {"kind": "drums", "preset": "tape"}},
+    {"op": "pattern.place", "track": "trk_tape", "patterns": {"A": "C2:q F#2:e F#2:e D2:q r:q"}, "sequence": "_*2 A*4"},
+    {"op": "track.create", "id": "trk_space", "value": {"name": "Space", "kind": "return", "gain_db": -5}},
+    {"op": "device.insert", "track": "trk_space", "value": {"kind": "reverb", "params": {"mix": 1}}},
+    {"op": "send.create", "value": {"to": "trk_space", "from": "trk_vibraphone", "gain_db": -6}},
+    {"op": "device.insert", "track": "trk_felt", "value": {"kind": "eq", "params": {"band5_type": 2, "band5_db": 5}}},
+    {"op": "param.automate", "value": {"target": "trk_felt", "param": "gain_db", "points": [{"at": 0, "value": -15}, {"at": 245760, "value": -6}, {"at": 368640, "value": -14}]}},
+    {"op": "device.insert", "track": "master", "value": {"kind": "utility", "params": {"gain_db": -2}}},
+    {"op": "device.insert", "track": "master", "value": {"kind": "limiter"}}
+  ]
+}
