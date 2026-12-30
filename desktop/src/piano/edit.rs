@@ -273,14 +273,24 @@ impl Rhythm {
         out
     }
 
+    #[cfg(test)]
     pub fn apply(self, p: &Project, c: &Clip, data: &Content, grid: i64) -> Vec<Value> {
+        self.apply_selected(p, c, data, grid, &Default::default())
+    }
+    pub fn apply_selected(
+        self,
+        p: &Project,
+        c: &Clip,
+        data: &Content,
+        grid: i64,
+        selected: &std::collections::BTreeSet<String>,
+    ) -> Vec<Value> {
         let (start, end) = bounds(c);
         let mut notes = data.notes.clone();
         let mut changed = vec![];
-        for (id, n) in notes
-            .iter_mut()
-            .filter(|(_, n)| n.at >= start && n.at < end)
-        {
+        for (id, n) in notes.iter_mut().filter(|(key, n)| {
+            n.at >= start && n.at < end && (selected.is_empty() || selected.contains(*key))
+        }) {
             let after = self.transform(grid, p.seed, id, n, start, end);
             if *n != after {
                 *n = after;

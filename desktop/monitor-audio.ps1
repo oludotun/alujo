@@ -27,7 +27,7 @@ if ($Worker) {
     exit $job.ExitCode
 }
 if (-not $SkipBuild) {
-    & cargo build --release --locked --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --example soak
+    & cargo build -j 4 --features rt-audit --release --locked --manifest-path (Join-Path $PSScriptRoot 'Cargo.toml') --example soak
     if ($LASTEXITCODE -ne 0) { throw 'Unable to build the desktop audio fixture' }
 }
 $target = Join-Path $PSScriptRoot 'target'

@@ -63,6 +63,8 @@ struct Peer<'a> {
     session: Session,
     mirror: Mirror,
     ring: Option<levels::Ring>,
+    status: Value,
+    synced: Instant,
     events: &'a mpsc::Sender<Event>,
     meters: &'a ArrayQueue<Value>,
 }
@@ -91,7 +93,11 @@ impl<'a> Peer<'a> {
         Ok(Self {
             session,
             mirror,
-            ring: levels::Ring::open(root),
+            ring: doc["meters"]
+                .as_str()
+                .and_then(|id| levels::Ring::open(root, id)),
+            status: Value::Null,
+            synced: Instant::now(),
             events,
             meters,
         })
@@ -101,7 +107,7 @@ impl<'a> Peer<'a> {
         loop {
             let mut update = self.session.call(
                 "sync",
-                json!({"revision":self.mirror.revision,"meter_ring":u8::from(self.ring.is_some())}),
+                json!({"revision":self.mirror.revision,"meter_ring":if self.ring.is_some(){2}else{0}}),
             )?;
             let changes: Vec<Delta> = serde_json::from_value(update["batches"].take())?;
             if !changes.is_empty() {
@@ -118,18 +124,22 @@ impl<'a> Peer<'a> {
             if update["head"] == self.mirror.revision {
                 // Keep only the freshest status during OS modal dialogs,
                 // without dropping any committed project changes.
-                if let Some(seq) = update["meter_frame"].as_u64()
-                    && let Some(ring) = &self.ring
-                    && let Some(tracks) = self.mirror.doc["tracks"].as_object()
-                {
-                    update["status"]["meters"] = ring.read(seq, tracks).unwrap_or_default();
-                }
-                self.meters.force_push(update["status"].take());
+                self.status = update["status"].take();
+                self.synced = Instant::now();
+                self.read_levels();
                 return Ok(());
             }
         }
     }
 
+    fn read_levels(&mut self) {
+        if let Some(ring) = &self.ring
+            && self.status["playing"] == true
+        {
+            ring.latest(self.mirror.revision, &self.mirror.doc, &mut self.status);
+        }
+        self.meters.force_push(self.status.clone());
+    }
     fn run(&mut self, rx: &mpsc::Receiver<Work>) -> Result<()> {
         self.pull()?;
         loop {
@@ -171,7 +181,13 @@ impl<'a> Peer<'a> {
                     }
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(()),
-                Err(mpsc::RecvTimeoutError::Timeout) => self.pull()?,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if self.ring.is_none() || self.synced.elapsed() >= Duration::from_millis(80) {
+                        self.pull()?
+                    } else {
+                        self.read_levels()
+                    }
+                }
             }
         }
     }

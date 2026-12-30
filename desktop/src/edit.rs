@@ -71,6 +71,27 @@ pub fn blank() -> Project {
     )
     .expect("valid empty beat template")
 }
+pub fn reorder(p: &Project, id: &str, down: bool) -> Vec<Value> {
+    let mut ids = tracks(p);
+    let Some(from) = ids.iter().position(|k| k == id) else {
+        return vec![];
+    };
+    let Some(to) = from
+        .checked_add_signed(if down { 1 } else { -1 })
+        .filter(|i| *i < ids.len())
+    else {
+        return vec![];
+    };
+    ids.swap(from, to);
+    ids.into_iter()
+        .enumerate()
+        .filter_map(|(index, key)| {
+            let order = format!("{index:04}");
+            (p.tracks[&key].order != order)
+                .then(|| json!({"op":"track.move","id":key,"value":{"order":order}}))
+        })
+        .collect()
+}
 pub fn tracks(p: &Project) -> Vec<String> {
     let mut ids: Vec<_> = p.tracks.keys().cloned().collect();
     ids.sort_by_key(|k| &p.tracks[k].order);
@@ -147,15 +168,47 @@ pub fn step(p: &Project, c: &Clip, at: i64, key: u8) -> Vec<Value> {
         found
     }
 }
-pub fn lane_ops(id: &str, lane: &Lane, replace: bool) -> Vec<Value> {
-    let mut ops = vec![];
-    if replace {
-        ops.push(json!({"op":"automation.clear","id":id}))
+pub fn lane_ops(id: &str, lane: &Lane, previous: Option<&Lane>) -> Vec<Value> {
+    if lane.points.is_empty() {
+        return previous
+            .map(|_| json!({"op":"automation.clear","id":id}))
+            .into_iter()
+            .collect();
     }
-    if !lane.points.is_empty() {
-        ops.push(json!({"op":"param.automate","id":id,"value":lane}))
+    let Some(previous) = previous else {
+        return vec![json!({"op":"param.automate","id":id,"value":lane})];
+    };
+    let (old, new) = (&previous.points, &lane.points);
+    let at = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    if at == old.len() && at == new.len() {
+        return vec![];
     }
-    ops
+    let tail = old[at..]
+        .iter()
+        .rev()
+        .zip(new[at..].iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    vec![
+        json!({"op":"automation.splice","id":id,"index":at,"remove":old.len()-at-tail,"points":&new[at..new.len()-tail]}),
+    ]
+}
+#[test]
+fn single_point_gesture_is_small_and_replayable() {
+    let mut p = blank();
+    let mut lane = Lane {
+        target: tracks(&p)[0].clone(),
+        param: "gain_db".into(),
+        points: (0..500).map(|at| Point { at, value: -5. }).collect(),
+    };
+    p.lanes.insert("lan_dense".into(), lane.clone());
+    lane.points[245].value = -8.;
+    let mut ops = lane_ops("lan_dense", &lane, p.lanes.get("lan_dense"));
+    assert!(serde_json::to_vec(&ops).unwrap().len() < 160);
+    let q = alujo_studio::ops::edit(&p, &mut ops, 1).unwrap();
+    assert_eq!(q.lanes["lan_dense"], lane);
+    ops[0]["remove"] = json!(i64::MAX);
+    assert!(alujo_studio::ops::edit(&p, &mut ops, 2).is_err());
 }
 /// Cut out one time range, close the gap and insert it at its final position.
 /// The permutation uses half-open tick ranges even when the ranges overlap.
@@ -243,12 +296,28 @@ pub fn section(p: &Project, id: &str, dst: i64, tempo: bool) -> Vec<Value> {
     }
     for (key, lane) in &p.lanes {
         let mut n = lane.clone();
+        if !lane.points.is_empty() {
+            // Anchor both sides of each cut so a segment never interpolates
+            // across two previously unrelated pieces of the arrangement.
+            for at in edges
+                .into_iter()
+                .flat_map(|e| [e - 1, e])
+                .filter(|e| *e >= 0)
+            {
+                if !n.points.iter().any(|v| v.at == at) {
+                    n.points.push(Point {
+                        at,
+                        value: crate::mixer::val(&lane.points, at),
+                    });
+                }
+            }
+        }
         for point in &mut n.points {
             point.at = shift(point.at)
         }
         n.points.sort_by_key(|a| a.at);
         if &n != lane {
-            ops.extend(lane_ops(key, &n, true))
+            ops.extend(lane_ops(key, &n, Some(lane)))
         }
     }
     macro_rules! shift_map{($key:ident,$op:literal)=>{
@@ -259,7 +328,35 @@ pub fn section(p: &Project, id: &str, dst: i64, tempo: bool) -> Vec<Value> {
  }}
     shift_map!(keys, "key.write");
     if tempo {
-        shift_map!(tempo, "tempo.write");
+        let mut map = p.tempo.clone();
+        for at in edges
+            .into_iter()
+            .flat_map(|e| [e - 1, e])
+            .filter(|e| *e >= 0)
+        {
+            if !map.iter().any(|v| v.at == at) {
+                let linear = p
+                    .tempo
+                    .iter()
+                    .rev()
+                    .find(|t| t.at <= at)
+                    .is_some_and(|t| t.linear);
+                map.push(Tempo {
+                    at,
+                    linear,
+                    bpm: alujo_time::MicroBpm::from_bpm(p.bpm_at(at)),
+                });
+            }
+        }
+        for t in &mut map {
+            if edges.contains(&(t.at + 1)) {
+                t.linear = false;
+            }
+            t.at = shift(t.at);
+        }
+        map.sort_by_key(|t| t.at);
+        ops.push(json!({"op":"tempo.write","value":map}));
+
         shift_map!(meter, "meter.write");
     }
     ops
@@ -314,6 +411,59 @@ mod tests {
         let q = alujo_studio::ops::edit(&p, &mut ops, 1).unwrap();
         assert_eq!(q.clips[id].track, last);
         assert_eq!(q.clips[id].at, BAR);
+    }
+    #[test]
+    fn ramps_are_preserved_on_either_side_of_a_move() {
+        let mut p = blank();
+        p.tempo[0].linear = true;
+        p.tempo.push(Tempo {
+            at: BAR * 16,
+            bpm: alujo_time::MicroBpm::from_bpm(160.),
+            linear: false,
+        });
+        let id = tracks(&p).remove(0);
+        p.lanes.insert(
+            "lan_test".into(),
+            Lane {
+                target: id,
+                param: "gain_db".into(),
+                points: vec![
+                    Point { at: 0, value: -20. },
+                    Point {
+                        at: BAR * 16,
+                        value: -4.,
+                    },
+                ],
+            },
+        );
+        let k = p.sections.iter().find(|(_, s)| s.at == 0).unwrap().0;
+        let mut ops = section(&p, k, 8 * BAR, true);
+        let q = alujo_studio::ops::edit(&p, &mut ops, 1).unwrap();
+        for at in [
+            0,
+            2 * BAR,
+            4 * BAR - 1,
+            4 * BAR,
+            7 * BAR,
+            12 * BAR - 1,
+            12 * BAR,
+            13 * BAR,
+        ] {
+            let dst = if at < 4 * BAR {
+                at + 8 * BAR
+            } else if at < 12 * BAR {
+                at - 4 * BAR
+            } else {
+                at
+            };
+            assert!((p.bpm_at(at) - q.bpm_at(dst)).abs() < 1e-6);
+            assert!(
+                (mixer::val(&p.lanes["lan_test"].points, at)
+                    - mixer::val(&q.lanes["lan_test"].points, dst))
+                .abs()
+                    < 1e-8
+            );
+        }
     }
     #[test]
     fn move_section_then_reverse() {

@@ -166,6 +166,12 @@ fn verified_output_is_checked_against_disk() {
     };
     let info = export::export(&s, &opt, None).unwrap();
     drop(s);
+    let archived = dir.0.join(info["receipt"].as_str().unwrap());
+    assert!(archived.starts_with(dir.0.join("receipts")));
+    assert_eq!(
+        export::verify(&archived).unwrap()["pcm_hash"],
+        info["pcm_hash"]
+    );
     let receipt = dir.0.join("receipt.json");
     assert_eq!(
         export::verify(&receipt).unwrap()["pcm_hash"],

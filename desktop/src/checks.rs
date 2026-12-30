@@ -123,6 +123,7 @@ pub fn run(dir: &Path) {
     println!(
         "Inspector drag and persistence, keyboard creation of a clip and eight notes, linking and unlinking passed"
     );
+    exercise_review_edits(&mut app, &ctx);
     let mut empty = 0;
     let mut seen = 0;
     let mut outputs = vec![];
@@ -221,6 +222,48 @@ fn bounds(app: &mut App, ctx: &Context, name: &str) -> Rect {
         pos2(b.x0 as f32, b.y0 as f32),
         pos2(b.x1 as f32, b.y1 as f32),
     )
+}
+fn click_named(app: &mut App, ctx: &Context, name: &str) {
+    for _ in 0..3 {
+        frame(app, ctx, vec![]);
+    }
+    let pos = bounds(app, ctx, name).center();
+    for state in [None, Some(true), Some(false)] {
+        mouse(app, ctx, pos, state, Modifiers::NONE);
+    }
+    wait(app);
+}
+fn exercise_review_edits(app: &mut App, ctx: &Context) {
+    let rows = tracks(&app.client.project);
+    app.pick_track(&rows[0]);
+    let both = Modifiers::COMMAND | Modifiers::ALT;
+    key(app, ctx, Key::ArrowDown, both);
+    wait(app);
+    assert_eq!(tracks(&app.client.project)[1], rows[0]);
+    key(app, ctx, Key::ArrowUp, both);
+    wait(app);
+    assert_eq!(tracks(&app.client.project), rows);
+    let hash = app.client.project.hash();
+    key(app, ctx, Key::Delete, Modifiers::COMMAND | Modifiers::SHIFT);
+    assert!(app.delivery.delete.is_some());
+    click_named(app, ctx, "Delete track");
+    assert!(!app.client.project.tracks.contains_key(&rows[0]));
+    app.run("undo");
+    wait(app);
+    assert_eq!(app.client.project.hash(), hash);
+    app.pick_track(&rows[0]);
+    key(app, ctx, Key::E, Modifiers::COMMAND);
+    assert!(app.delivery.open);
+    key(app, ctx, Key::Escape, Modifiers::NONE);
+    assert!(!app.delivery.open);
+    key(app, ctx, Key::A, Modifiers::SHIFT);
+    assert_eq!(app.prefs.layout.editor, Editor::Automation);
+    click_named(app, ctx, "At playhead");
+    assert!(!app.client.project.lanes.is_empty(), "{}", app.message);
+    app.run("undo");
+    wait(app);
+    assert_eq!(app.client.project.hash(), hash);
+    println!("Track order, confirmed deletion, undo, export dialog and automation writing passed");
 }
 fn exercise_playlist(app: &mut App, ctx: &Context) {
     let id = app.clip.clone();

@@ -113,6 +113,7 @@ fn run(
     let mut samples = vec![0f32; n * 2];
     let mut bytes = vec![0u8; n * width * 2];
     let mut reader = Reader::default();
+    let _priority = super::super::priority::ProAudio::enter();
     render.write_to_device(&bytes, None)?;
     client.start_stream()?;
     ready.send(Ok(()))?;
@@ -121,7 +122,7 @@ fn run(
         event.wait_for_event(500)?;
         let now = Instant::now();
         let mut result = Ok(());
-        let allocation = allocation_counter::measure(|| {
+        let allocation = audit(|| {
             reader.read(bus, &mut samples, 2);
             for (dst, s) in bytes.chunks_exact_mut(width).zip(samples.iter()) {
                 if float {
@@ -133,7 +134,7 @@ fn run(
             }
             result = render.write_to_device(&bytes, None);
         });
-        bus.observe(now, allocation.count_total, n, rate);
+        bus.observe(now, allocation, n, rate);
         result?;
     }
     client.stop_stream()?;

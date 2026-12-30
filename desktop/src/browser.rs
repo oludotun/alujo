@@ -142,9 +142,9 @@ fn tempo_at(points: &[Tempo], tick: i64) -> f64 {
         && let Some(next) = points.get(i + 1)
     {
         let fraction = (tick - current.at) as f64 / (next.at - current.at) as f64;
-        current.bpm + (next.bpm - current.bpm) * fraction.clamp(0., 1.)
+        current.bpm.as_bpm() + (next.bpm.as_bpm() - current.bpm.as_bpm()) * fraction.clamp(0., 1.)
     } else {
-        current.bpm
+        current.bpm.as_bpm()
     }
 }
 
@@ -827,7 +827,7 @@ mod tests {
             },
             Tempo {
                 at: 3840,
-                bpm: 160.,
+                bpm: alujo_time::MicroBpm::from_bpm(160.),
                 linear: false,
             },
         ];

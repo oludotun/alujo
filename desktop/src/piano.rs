@@ -2,6 +2,7 @@
 //! Drags hold a preview until release and emit one batch of studio operations.
 mod edit;
 mod midi;
+mod selection;
 #[cfg(test)]
 mod tests;
 mod view;
@@ -16,6 +17,7 @@ use view::View;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tool {
     Draw,
+    Select,
     Paint,
     Slice,
     Mute,
@@ -101,10 +103,14 @@ struct Drag {
 }
 enum Gesture {
     Insert(Vec<Note>),
+    Marquee {
+        current: Pos2,
+        extend: bool,
+    },
     Move {
         id: String,
-        before: Note,
-        note: Note,
+        before: Map<Note>,
+        notes: Map<Note>,
         resize: bool,
     },
     Adjust {
@@ -130,6 +136,14 @@ pub struct Piano {
     cursor: i64,
     clip: String,
     selected: String,
+    selection: std::collections::BTreeSet<String>,
+    clipboard: Vec<Note>,
+    copy_requested: bool,
+    revision: u64,
+    focus: Option<egui::Id>,
+    cache: Option<view::Layers>,
+    highlight: Option<view::Layers>,
+    message: Option<&'static str>,
     top: i32,
     view_at: i64,
     zoom: f32,
@@ -157,6 +171,14 @@ impl Default for Piano {
             cursor: 0,
             clip: String::new(),
             selected: String::new(),
+            selection: Default::default(),
+            clipboard: vec![],
+            copy_requested: false,
+            revision: 0,
+            focus: None,
+            cache: None,
+            highlight: None,
+            message: None,
             top: 68,
             view_at: 0,
             zoom: 1.,
@@ -175,6 +197,17 @@ impl Default for Piano {
     }
 }
 impl Piano {
+    /// Supply the current project version and playhead before showing the roll.
+    pub fn sync(&mut self, revision: u64, tick: i64, playing: bool) {
+        if revision != self.revision {
+            self.cache = None;
+            self.revision = revision;
+        }
+        self.midi.sync(tick, playing);
+    }
+    pub fn grid_focused(&self, ctx: &egui::Context) -> bool {
+        self.focus.is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
     pub fn cancel(&mut self) {
         self.drag = None;
         self.midi.cancel();
@@ -194,7 +227,8 @@ impl Piano {
         };
         if self.clip != id {
             self.cancel();
-            self.selected.clear();
+            self.choose("");
+            self.cache = None;
             self.clip = id.into();
             self.rhythm.seed = data
                 .notes
@@ -263,7 +297,11 @@ impl Piano {
         let mut ops = vec![];
         let r = &mut self.rhythm;
         ui.menu_button("Quantise", |ui| {
-            ui.label("Apply to this pattern");
+            ui.label(if self.selection.is_empty() {
+                "Apply to this pattern"
+            } else {
+                "Apply to selected notes"
+            });
             ui.add(
                 egui::Slider::new(&mut r.strength, 0..=100)
                     .text("Strength")
@@ -304,7 +342,7 @@ impl Piano {
                 }
             });
             if ui.button("Apply timing").clicked() {
-                ops = r.apply(p, c, data, self.grid);
+                ops = r.apply_selected(p, c, data, self.grid, &self.selection);
                 ui.close();
             }
             if ui.button("Clear swing, groove and humanise").clicked() {
@@ -312,7 +350,7 @@ impl Piano {
                     strength: 0,
                     ..Rhythm::default()
                 };
-                ops = r.apply(p, c, data, self.grid);
+                ops = r.apply_selected(p, c, data, self.grid, &self.selection);
                 ui.close();
             }
         });
@@ -387,7 +425,7 @@ impl Piano {
                 (i + if next { 1 } else { notes.len() - 1 }) % notes.len()
             });
         let (id, n) = notes[index];
-        self.selected = id.clone();
+        self.choose(id);
         self.audition = Some((n.key, n.velocity));
         self.pitch = n.key;
         self.velocity = n.velocity;
@@ -404,7 +442,14 @@ impl Piano {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 4.;
             ui.menu_button(format!("{:?}", self.tool), |ui| {
-                for tool in [Tool::Draw, Tool::Paint, Tool::Slice, Tool::Mute, Tool::Glue] {
+                for tool in [
+                    Tool::Draw,
+                    Tool::Select,
+                    Tool::Paint,
+                    Tool::Slice,
+                    Tool::Mute,
+                    Tool::Glue,
+                ] {
                     if ui
                         .selectable_value(&mut self.tool, tool, format!("{tool:?}"))
                         .clicked()
@@ -417,6 +462,7 @@ impl Piano {
                 ui.label("Right-click to delete");
                 ui.label("Drag the right edge to resize");
             });
+            ops.extend(self.selection_menu(ui, p, id));
             ui.menu_button(format!("1/{}", 4 * PPQ / self.grid), |ui| {
                 for denom in [1, 2, 4, 8, 12, 16, 24, 32, 64] {
                     if ui
@@ -532,12 +578,17 @@ impl Piano {
         }
         let c = &p.clips[clip_id];
         let data = &p.contents[&c.content];
+        if self.cache.is_none() {
+            self.selection.retain(|id| data.notes.contains_key(id));
+            self.focus_selection();
+        }
         let mut ops = self.toolbar(ui, p, clip_id);
         if ui.available_width() < 130. || ui.available_height() < 44. {
             return ops;
         }
         let (area, response) =
             ui.allocate_exact_size(ui.available_size(), egui::Sense::click_and_drag());
+        self.focus = Some(response.id);
         let v = View::new(self, c, area);
         response.widget_info(|| {
             egui::WidgetInfo::labeled(
@@ -566,7 +617,39 @@ impl Piano {
         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
             self.cancel()
         }
-        if response.clicked() {
+        if response.has_focus() || !ui.ctx().egui_wants_keyboard_input() {
+            let action = ui.input(|i| {
+                // App shortcuts own keyboard events. Some desktop backends
+                // emit only native clipboard requests and no Key event.
+                if i.events.iter().any(|e| {
+                    matches!(e,
+                        egui::Event::Key{
+                            key:egui::Key::C|egui::Key::X|egui::Key::V,
+                            pressed:true,modifiers,..
+                        } if modifiers.command
+                    )
+                }) {
+                    return None;
+                }
+                i.events.iter().find_map(|e| match e {
+                    egui::Event::Copy => Some("notes_copy"),
+                    egui::Event::Cut => Some("notes_cut"),
+                    egui::Event::Paste(text) if text == &self.clipboard_label() => {
+                        Some("notes_paste")
+                    }
+                    _ => None,
+                })
+            });
+            if let Some(action) = action {
+                ops.extend(self.command(p, clip_id, action));
+            }
+        }
+        // egui-winit emits no Paste event for an empty system clipboard.
+        // Keep the actual note data in this editor and expose only a label.
+        if std::mem::take(&mut self.copy_requested) {
+            ui.ctx().copy_text(self.clipboard_label());
+        }
+        if response.clicked() || response.drag_started() {
             response.request_focus();
         }
         if response.hovered() {
@@ -579,9 +662,11 @@ impl Piano {
         }
         if response.has_focus()
             && ui.input(|i| {
-                i.events
-                    .iter()
-                    .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
+                !i.modifiers.alt
+                    && !i.modifiers.command
+                    && i.events
+                        .iter()
+                        .any(|ev| matches!(ev, egui::Event::Key { pressed: true, .. }))
             })
         {
             use egui::Key::*;
@@ -597,9 +682,6 @@ impl Piano {
             }
             if key(Enter) {
                 ops.extend(self.step(p, clip_id, self.pitch));
-            }
-            if key(Delete) && data.notes.contains_key(&self.selected) {
-                ops.push(remove(&c.content, &self.selected));
             }
             if self.pitch as i32 > v.top {
                 self.top = i32::from(self.pitch);
@@ -624,14 +706,22 @@ impl Piano {
                     .input(|i| i.pointer.press_origin())
                     .filter(|x| area.contains(*x))
                     .unwrap_or(pos);
-                ops.extend(self.begin(&v, p, c, data, anchor, alt));
+                let extend = ui.input(|i| i.modifiers.shift);
+                if v.grid.contains(anchor)
+                    && (extend || (self.tool == Tool::Select && v.hit(data, anchor).is_none()))
+                {
+                    self.select_at(&v, data, anchor, extend);
+                } else {
+                    ops.extend(self.begin(&v, p, c, data, anchor, alt));
+                }
             }
             if self.drag.is_some() {
                 self.motion(&v, p, c, pos, alt);
             }
         }
         if response.clicked() || response.drag_stopped() {
-            ops.extend(self.finish(c));
+            self.marquee(&v, data);
+            ops.extend(self.finish(c, data));
         }
         v.draw(ui, self, p, c, color, (tick, response.has_focus()));
         ops
@@ -677,7 +767,7 @@ impl Piano {
                 else {
                     return vec![];
                 };
-                self.selected = id.clone();
+                self.choose(id);
                 Gesture::Adjust {
                     id: id.clone(),
                     note: n.clone(),
@@ -690,7 +780,11 @@ impl Piano {
             return vec![];
         } else if let Some((id, n)) = v.hit(data, pos) {
             let was_selected = self.selected == *id;
-            self.selected = id.clone();
+            if self.selection.contains(id) {
+                self.selected = id.clone();
+            } else {
+                self.choose(id);
+            }
             self.pitch = n.key;
             self.cursor = n.at;
             self.velocity = n.velocity;
@@ -730,14 +824,14 @@ impl Piano {
                     Tool::Glue => return glue(c, data, id, n),
                     _ => Gesture::Move {
                         id: id.clone(),
-                        before: n.clone(),
-                        note: n.clone(),
+                        before: self.selected_notes(data),
+                        notes: self.selected_notes(data),
                         resize: v.x(n.at + n.length) - pos.x < 5_f32.min(v.note(n).width() * 0.4),
                     },
                 }
             }
         } else if matches!(self.tool, Tool::Paint | Tool::Draw) {
-            self.selected.clear();
+            self.choose("");
             let notes = self.stamp(p, c, snapped, key);
             self.audition = Some((notes[0].key, self.velocity));
             Gesture::Insert(notes)
@@ -788,23 +882,24 @@ impl Piano {
                     }
                 }
             }
+            Gesture::Marquee { current, .. } => *current = pos,
             Gesture::Move {
+                id,
                 before,
-                note,
+                notes,
                 resize,
-                ..
             } => {
-                if *resize {
-                    note.length = (before.length + delta).clamp(1, (end - before.at).max(1));
-                } else if delta != 0 || key != before.key {
-                    note.at = (before.at + delta).clamp(start, end - 1);
-                    let new_key = self.locked(p, c, note.at, key);
-                    if new_key != note.key {
-                        self.audition = Some((new_key, note.velocity));
-                    }
-                    note.key = new_key;
-                } else {
-                    *note = before.clone();
+                let start_key = before[id].key;
+                let old_key = notes[id].key;
+                self.move_notes(
+                    p,
+                    c,
+                    before,
+                    notes,
+                    (delta, i32::from(key) - i32::from(start_key), *resize),
+                );
+                if old_key != notes[id].key {
+                    self.audition = Some((notes[id].key, notes[id].velocity));
                 }
             }
             Gesture::Adjust {
@@ -816,7 +911,7 @@ impl Piano {
         }
         self.drag = Some(drag);
     }
-    fn finish(&mut self, c: &Clip) -> Vec<Value> {
+    fn finish(&mut self, c: &Clip, data: &Content) -> Vec<Value> {
         let Some(drag) = self.drag.take() else {
             return vec![];
         };
@@ -829,8 +924,20 @@ impl Piano {
                 }
                 add(&c.content, &notes)
             }
-            Gesture::Move { before, note, .. } if before == note => return vec![],
-            Gesture::Move { id, note, .. } | Gesture::Adjust { id, note, .. } => {
+            Gesture::Marquee { .. } => return vec![],
+            Gesture::Move {
+                id, before, notes, ..
+            } => {
+                self.length = notes[&id].length;
+                self.velocity = notes[&id].velocity;
+                let edits = notes
+                    .into_iter()
+                    .filter(|(k, n)| before[k] != *n)
+                    .map(|(id, n)| (id, Some(n)))
+                    .collect();
+                return selection::batch(c, data, edits);
+            }
+            Gesture::Adjust { id, note, .. } => {
                 self.length = note.length;
                 self.velocity = note.velocity;
                 update(&c.content, &id, &note)

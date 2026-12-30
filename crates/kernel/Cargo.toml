@@ -12,5 +12,16 @@ blake3.workspace = true
 alujo-dsp.workspace = true
 alujo-time.workspace = true
 
+alujo-model = {workspace=true,optional=true}
+alujo-analysis = {workspace=true,optional=true}
+alujo-devices = {workspace=true,optional=true}
+crossbeam-queue = {version="0.3",optional=true}
+
+[features]
+project = ["dep:alujo-model","dep:alujo-analysis","dep:alujo-devices","dep:crossbeam-queue"]
+
+[dev-dependencies]
+serde_json.workspace=true
+
 [lints]
 workspace = true

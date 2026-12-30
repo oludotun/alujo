@@ -14,28 +14,32 @@ Quick mode still compiles the project events and loads referenced samples. It ap
 
 `Graph::compile` validates the project and compiles clip repeats, tempo positions, track outputs, sends and sidechains. Sends tap after inserts and mute, either before or after the fader. Sidechains use the post-fader signal. The graph rejects cycles. Insert latency is compensated on parallel paths including sidechains, then trimmed from outputs.
 
-`advance` processes one block. `finish_with_workers` accepts 1–24 workers and batches up to 64 blocks per independent node. Workers process each dependency level concurrently, reuse scratch slots after their last consumer and sum inputs in stable track ID order. `finish` uses up to 24 workers from 8,192 frames, bounded by graph width and available parallelism. `transfer_state` moves unchanged insert states between plans advanced to the same position and rate. Live playback uses a fixed project revision. Editing a running plan and replacing voices during playback remain future work.
+`advance` processes one block. `finish_with_workers` accepts 1–24 workers and batches up to 64 blocks per independent node. Workers process each dependency level concurrently, reuse scratch slots after their last consumer and sum inputs in stable track ID order. `finish` uses up to 24 workers from 8,192 frames, bounded by graph width and available parallelism. Offline renders reuse a process-wide Rayon pool for each requested worker count. `transfer_state` copies compatible held voices, filters and delay buffers into preallocated storage when plans reach the same processing frame and rate. Both graphs remain usable during a handover.
 
 ## Live output
 
-`engine::Live::prepare(project, root)` compiles the same routing plan as export, prepares the assets, preallocates voices and primes complete latency blocks. It keeps one 64-frame block per scratch slot and allocates no song-length output buffers. `pull(&mut [Stereo])` runs the shared block processor on the calling thread, consumes leftover frames across calls and pads the final fragment with zeros. Check `fault_frame()` after a short read. A fault latches until the plan is replaced.
+`engine::Live::prepare(project, root)` compiles the same routing plan as export, prepares the assets, preallocates voices and primes complete latency blocks. It keeps one 64-frame block per scratch slot and allocates no song-length output buffers. `pull(&mut [Stereo])` consumes leftover frames across calls and pads the final fragment with zeros. At four or more independent source tracks the first level runs on persistent workers and the feeder. Each job owns its node and staging block. The feeder publishes in compiled order and runs downstream buses and the master. `Live::set_workers` requests one to eight participants including the feeder, with a default of four subject to available parallelism. The calling host can assign a platform priority in `Monitor::worker_start`. Check `fault_frame()` after a short read. A fault latches until the plan is replaced.
 
 `alujo play DIR` opens the default CPAL output and releases the project lock before playback. The device must support float32 at the project rate with two or more channels. Linux builds need ALSA headers and `--features alujo-cli/playback`. Add `--silent` for muted device testing. The opt-in `--check` mode stores up to 32 million frames of pre-mute output in memory, renders the same revision offline after playback and fails on a PCM hash mismatch. The reported overruns count callbacks whose work exceeded the buffer duration. They cannot detect every driver underrun.
+
+During playback, `Live::patch_mix` updates strip levels, pans and mute without rebuilding a graph. Unautomated strip transitions take five milliseconds. Solo or routing changes require recompilation. `Live::window_at` prepares an edited plan at an absolute sample and chases sounding voices directly. The host aligns it to the retiring reader, copies compatible state and crossfades. Direct chase is approximate, especially for newly added instruments or processors without prior history. It does not replace the four-bar quick preview or the verified export path.
 
 The compiler limits expanded events to 200,000 per track and 500,000 total. It also budgets 32 million loop × note × region combinations, 32 million delay frames, 125 million stored sample frames and 500 million output frames including stems. These limits reduce resource exhaustion risk. Valid renders can still require several GB of RAM.
 
 ## Device controls
 
-Numeric parameters live in `Device.params`. Pan runs from −1 to +1. Use 0 and 1 for switches. Track lanes interpolate `gain_db` and `pan` in sample time.
+Numeric parameters live in `Device.params`. Pan runs from −1 to +1. Use 0 and 1 for switches. Track lanes support `gain_db`, `pan` and `pan_right`. The engine evaluates continuous controls every 16 frames and at intervening lane anchors, then interpolates the resulting gain matrices, filter coefficients or other continuous values in sample time. Discrete controls change at the endpoint.
+
+Version 0.2.0 changes the audio of some projects containing automation or tempo-synchronised effects. The multi-worker cutoff sweep fixture now hashes to `0ba26f104a8f48ee467b8b5017c4d4a970e821b28bcdc0710e8eaafe12cd1216` after replacing the synth's 16-frame sample-and-hold with interpolation. The test compares the master, stems and dry tracks across 1, 2, 8 and 24 workers. Keep old receipts with their matching engine when exact reproduction depends on the previous behaviour.
 
 ### Synth
 
-The [factory bank](../../crates/studio/src/engine/patches.rs) has 40 voices. The original ten are bass, lead, pad, pluck, keys, organ, bell, brass, string and flute. Legacy bright, dark and soft prefixes still work with these ten. The other 30 have their own oscillator, envelope, filter and modulation settings. Use the MCP `library` tool to discover them. Device parameters override preset defaults.
+The [factory bank](../../crates/devices/src/patches.rs) has 40 voices. The original ten are bass, lead, pad, pluck, keys, organ, bell, brass, string and flute. Legacy bright, dark and soft prefixes still work with these ten. The other 30 have their own oscillator, envelope, filter and modulation settings. Use the MCP `library` tool to discover them. Device parameters override preset defaults.
 
 - The synth supports 16 voices, `mono`, `glide_ms`, `unison` (1–7), `detune` in cents and stereo `width`.
 - Oscillator controls are `shape` (0 sine, 1 saw, 2 pulse, 3 triangle), `pulse_width`, `octave`, `semitones`, `cents` and `level`. Prefix with `osc2_` or `sub_` for additional oscillators. Use `noise` and `pink` for the noise source.
 - Set `attack_ms`, `decay_ms`, `sustain_db` and `release_ms`. Prefix with `filter_` for the second envelope. Set `cutoff` in Hz, `resonance` as Q, `mode` (0 low-pass, 1 high-pass, 2 band-pass, 3 notch), `slope` (12 or 24), `drive`, `key_follow` and `filter_depth` in octaves.
-- Prefix `hz`, `beats`, `phase`, `retrigger`, `shape` (sine, ramp, square, triangle), `depth` and `dest` with `lfo1_` or `lfo2_`. Destinations are 0 pitch in semitones, 1 cutoff in octaves and 2 amplitude. Sync uses the tempo at note onset.
+- Prefix `hz`, `beats`, `phase`, `retrigger`, `shape` (sine, ramp, square, triangle), `depth` and `dest` with `lfo1_` or `lfo2_`. Destinations are 0 pitch in semitones, 1 cutoff in octaves and 2 amplitude. Synced LFO phase follows integrated musical time through tempo steps and ramps, including changes during a held note.
 - Active voices sample automation of `cutoff`, `resonance`, `drive`, `gain_db`, `tune` (semitones), `filter_depth` and `noise` every 16 frames. Structural voice settings take effect on new notes.
 
 ### Drums and sampler
@@ -46,7 +50,7 @@ Regions replace generated pads on mapped keys. Sampler and drum regions support 
 
 ### Inserts
 
-All accept `mix` from 0 to 1. Delay and reverb default to 0.25, others to 1. Latency and reverb geometry/decay are fixed during graph compilation. Delay sync uses the opening tempo.
+All accept `mix` from 0 to 1. Delay and reverb default to 0.25, others to 1. Latency and reverb geometry/decay are fixed during graph compilation. Synced delay reads the tempo at its compensated sample position. A tempo ramp linear in musical beats evolves exponentially in seconds.
 
 | Kind | Controls |
 | --- | --- |

@@ -1,0 +1,19 @@
+[package]
+name = "alujo-store"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+alujo-model.workspace = true
+alujo-ops.workspace = true
+alujo-analysis.workspace = true
+alujo-dsp.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3 = {workspace=true, features=["rayon"]}
+
+[lints]
+workspace = true

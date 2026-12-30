@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod client;
+#[allow(unsafe_code)]
 mod levels;
 mod wire;
 pub use client::Client;
@@ -68,7 +69,7 @@ fn dispatch(
          "project":store.project,"revision":store.revision(),
          "hash":store.entries.last().unwrap().hash,
          "history":store.entries.iter().map(History::from).collect::<Vec<_>>(),
-         "warnings":store.warnings,"pid":std::process::id(),
+         "warnings":store.warnings,"pid":std::process::id(),"meters":levels.map(|p|&p.id),
         })),
         "sync" => {
             let revision = params["revision"]
@@ -85,18 +86,10 @@ fn dispatch(
                 })
                 .collect::<Vec<_>>();
             let mut status = live.status();
-            let mut frame = None;
-            if params["meter_ring"] == 1
-                && revision + deltas.len() as u64 == store.revision()
-                && let Some(publisher) = levels
-                && let Some(seq) = publisher.publish(&store.project, &status["meters"])
-            {
-                frame = Some(seq);
+            if params["meter_ring"] == 2 && levels.is_some() && store.project.tracks.len() < 4096 {
                 status["meters"] = Value::Null;
             }
-            Ok(
-                json!({"batches":deltas,"head":store.revision(),"status":status,"meter_frame":frame}),
-            )
+            Ok(json!({"batches":deltas,"head":store.revision(),"status":status}))
         }
         "apply" => store.apply(params, false),
         "mcp.tool" => {
@@ -169,8 +162,25 @@ pub fn serve(root: &Path) -> Result<()> {
     let mut active = Instant::now();
     let mut installed = store.revision();
     let mut last_update = Instant::now();
+    let mut next_frame = Instant::now();
+    let interval = Duration::from_secs_f64(1.0 / 60.0);
     loop {
-        let request = match rx.recv_timeout(Duration::from_millis(16)) {
+        if Instant::now() >= next_frame {
+            if let Some(ring) = levels.as_mut() {
+                let status = live.status();
+                ring.publish(
+                    &store.project,
+                    store.revision(),
+                    status["tick"].as_u64().unwrap_or(0),
+                    &status["meters"],
+                );
+            }
+            next_frame += interval;
+            if next_frame <= Instant::now() {
+                next_frame = Instant::now() + interval;
+            }
+        }
+        let request = match rx.recv_timeout(next_frame.saturating_duration_since(Instant::now())) {
             Ok(r) => Some(r),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -201,6 +211,13 @@ pub fn serve(root: &Path) -> Result<()> {
                 dispatch(&mut store, &mut live, levels.as_mut(), &r.method, r.params)
             };
             let _ = r.reply.send(result);
+            // The first edit after idle must not wait for the next meter tick.
+            // During bursts publish the latest revision at most once per period.
+            if installed != store.revision() && last_update.elapsed() >= interval {
+                live.update(Arc::new(store.project.clone()), root);
+                installed = store.revision();
+                last_update = Instant::now();
+            }
         }
     }
     store.checkpoint()

@@ -17,17 +17,40 @@ mod meters;
 mod output;
 #[cfg(windows)]
 pub use output::exclusive::capabilities as exclusive_capabilities;
+mod plans;
+mod priority;
+mod reports;
 mod transport;
 pub use diagnostics::diagnostics;
 use output::{Bus, DEPTH, FRAMES, Output, Packet};
+use plans::{Old, Plans};
+use reports::{Bank, Reporter};
 use transport::{Player, Preview, Transport};
 
+const AUDIT: bool = cfg!(any(feature = "rt-audit", test));
+
+/// Keep the allocator shim out of released desktop binaries.
+#[inline]
+fn audit(f: impl FnOnce()) -> u64 {
+    #[cfg(any(feature = "rt-audit", test))]
+    {
+        allocation_counter::measure(f).count_total
+    }
+    #[cfg(not(any(feature = "rt-audit", test)))]
+    {
+        f();
+        0
+    }
+}
+
 enum Request {
-    Project(Arc<Project>, PathBuf),
+    Project(Arc<Project>, PathBuf, Instant, usize),
     Command(Value),
 }
 pub struct Live {
     tx: mpsc::Sender<Request>,
+    feeder: thread::Thread,
+    revision: usize,
     reports: mpsc::Receiver<Value>,
     latest: std::cell::RefCell<Value>,
 }
@@ -40,18 +63,28 @@ impl Live {
     pub fn new() -> Self {
         let (tx, rx) = mpsc::channel();
         let (back, reports) = mpsc::sync_channel(1);
-        thread::spawn(move || Feeder::new().run(rx, back));
+        let feeder = thread::spawn(move || Feeder::new().run(rx, back));
         Self {
             tx,
+            feeder: feeder.thread().clone(),
+            revision: 0,
             reports,
             latest: std::cell::RefCell::new(json!({"playing":false,"tick":0,"volume":0.65})),
         }
     }
     pub fn update(&mut self, p: Arc<Project>, root: &Path) {
-        let _ = self.tx.send(Request::Project(p, root.into()));
+        self.revision += 1;
+        let _ = self.tx.send(Request::Project(
+            p,
+            root.into(),
+            Instant::now(),
+            self.revision,
+        ));
+        self.feeder.unpark();
     }
     pub fn command(&mut self, cmd: Value) {
         let _ = self.tx.send(Request::Command(cmd));
+        self.feeder.unpark();
     }
     pub fn status(&self) -> Value {
         let mut latest = self.latest.borrow_mut();
@@ -72,9 +105,21 @@ struct Feeder {
     settings: Transport,
     bus: Arc<Bus>,
     driver: Option<Output>,
-    choice: String,
-    devices: Vec<String>,
-    graph: Option<Player>,
+    choice: Arc<str>,
+    devices: Arc<Vec<String>>,
+    graph: Option<Box<Player>>,
+    plans: Plans,
+    fade: Option<Box<Old>>,
+    submitted: Instant,
+    revision: usize,
+    applied: usize,
+    applied_at: Option<Instant>,
+    edits: usize,
+    fast: usize,
+    transfers: usize,
+    swap_us: usize,
+    worst: usize,
+    allow_mix: bool,
     preview: Option<Preview>,
     auditions: transport::Auditions,
     tick: i64,
@@ -82,17 +127,12 @@ struct Feeder {
     finished: bool,
     dirty: bool,
     count: bool,
-    selected: String,
-    taps: meters::Taps,
-    analysis: meters::Analysis,
-    error: String,
+    selected: Arc<str>,
+    taps: Bank,
+    error: Arc<str>,
     retry: Instant,
-    epoch: Instant,
     last_callback: Instant,
     callbacks: usize,
-    recent: VecDeque<(Instant, usize, usize)>,
-    dropouts: VecDeque<Value>,
-    previous: [usize; 3],
     driver_failures: usize,
     work: Duration,
     produced: usize,
@@ -104,15 +144,26 @@ impl Feeder {
         let p = Arc::new(Project::default());
         let now = Instant::now();
         Self {
-            taps: meters::Taps::new(&p, String::new()),
-            analysis: meters::Analysis::new(),
+            taps: Bank::new(&p, ""),
+            plans: Plans::new(),
+            fade: None,
+            submitted: now,
+            revision: 0,
+            applied: 0,
+            applied_at: None,
+            edits: 0,
+            fast: 0,
+            transfers: 0,
+            swap_us: 0,
+            worst: 0,
+            allow_mix: false,
             project: p,
             root: PathBuf::new(),
             settings: Transport::default(),
             bus: Arc::default(),
             driver: None,
             choice: "System default".into(),
-            devices: output::names(),
+            devices: Arc::new(output::names()),
             graph: None,
             preview: None,
             auditions: transport::Auditions::new(),
@@ -121,15 +172,11 @@ impl Feeder {
             finished: false,
             dirty: false,
             count: false,
-            selected: String::new(),
-            error: String::new(),
+            selected: "".into(),
+            error: "".into(),
             retry: now,
-            epoch: now,
             last_callback: now,
             callbacks: 0,
-            recent: VecDeque::new(),
-            dropouts: VecDeque::new(),
-            previous: [0; 3],
             driver_failures: 0,
             work: Duration::ZERO,
             produced: 0,
@@ -138,13 +185,18 @@ impl Feeder {
         }
     }
     fn prime_depth(&self) -> usize {
-        // At least one 10 ms device period plus scheduling margin. Keep the
-        // horizon short for small sessions, allow burst headroom on large ones.
-        if self.project.tracks.len() > 16 {
-            DEPTH
+        // With a long driver pipeline, keep a single hardware period
+        // available after startup. Retain two periods plus scheduling
+        // margin on short periods and after a starvation incident.
+        let n = self.bus.buffer.load(Relaxed);
+        let n = if n == 0 { 480 } else { n };
+        if self.bus.playing.load(Acquire)
+            && self.bus.latency.load(Relaxed) >= 25_000
+            && self.bus.starved.load(Relaxed) == 0
+        {
+            n.div_ceil(FRAMES).clamp(4, DEPTH)
         } else {
-            let device = self.bus.buffer.load(Relaxed).max(480);
-            (2 * device.div_ceil(FRAMES) + 4).min(DEPTH)
+            (2 * n.div_ceil(FRAMES) + 1).clamp(4, DEPTH)
         }
     }
     fn rate(&self) -> u32 {
@@ -154,20 +206,41 @@ impl Feeder {
     }
     fn locate(&mut self, tick: i64) {
         self.tick = tick.clamp(0, self.project.end_tick().max(0));
+        self.plans.cancel();
+        if let Some(old) = self.fade.take() {
+            self.plans.dispose(old)
+        }
         self.graph = None;
         self.bus.clear();
         self.finished = false;
         self.dirty = self.playing;
+        self.allow_mix = false;
     }
     fn request(&mut self, req: Request) -> Result<(), String> {
         let cmd = match req {
-            Request::Project(p, path) => {
+            Request::Project(p, path, submitted, revision) => {
                 if p.sample_rate != self.project.sample_rate {
                     self.driver = None;
+                    self.locate(self.tick);
                     self.preview = None
                 }
-                self.project = p;
+                self.allow_mix = self
+                    .graph
+                    .as_ref()
+                    .is_some_and(|g| g.compatible_mix(&path, &self.settings));
+                self.plans.release(std::mem::replace(&mut self.project, p));
                 self.root = path;
+                self.submitted = submitted;
+                self.revision = revision;
+                if self.playing
+                    && self.project.length == 0
+                    && self.project.clips.is_empty()
+                    && self.project.sections.is_empty()
+                {
+                    self.playing = false;
+                    self.locate(0);
+                }
+
                 self.dirty = self.playing;
                 return Ok(());
             }
@@ -189,6 +262,7 @@ impl Feeder {
             }
             "locate" => self.locate(tick),
             "loop" => {
+                self.allow_mix = false;
                 self.settings.repeat = enabled;
                 self.settings.start = cmd["start"].as_i64().unwrap_or(0);
                 self.settings.end = cmd["end"].as_i64().unwrap_or(0);
@@ -209,7 +283,7 @@ impl Feeder {
                 (cmd["value"].as_f64().unwrap_or(0.65).clamp(0., 1.) as f32).to_bits(),
                 Release,
             ),
-            "select" => self.selected = cmd["track"].as_str().unwrap_or_default().to_string(),
+            "select" => self.selected = cmd["track"].as_str().unwrap_or_default().into(),
             "device" => {
                 self.choice = cmd["name"].as_str().unwrap_or("System default").into();
                 self.driver = None;
@@ -219,7 +293,7 @@ impl Feeder {
                     self.open()?;
                 }
             }
-            "devices" => self.devices = output::names(),
+            "devices" => self.devices = Arc::new(output::names()),
             "preview_stop" | "stop_preview" => {
                 self.preview = None;
                 self.auditions.cancel();
@@ -238,6 +312,10 @@ impl Feeder {
     fn open(&mut self) -> Result<(), String> {
         if self.driver.is_none() {
             self.bus.failed.store(false, Release);
+            // Do not use timestamps or a period from a disconnected driver
+            // when choosing the replacement stream's priming target.
+            self.bus.buffer.store(0, Relaxed);
+            self.bus.latency.store(0, Relaxed);
             self.retry = Instant::now() + Duration::from_secs(2);
             self.driver = Some(Output::open(
                 &self.choice,
@@ -245,16 +323,52 @@ impl Feeder {
                 &self.bus,
             )?);
             self.last_callback = Instant::now();
-            self.error.clear();
+            self.error = "".into();
         }
         Ok(())
     }
-    fn event(&mut self, reason: &str, count: usize) {
-        let slow = self.taps.worst.back().map(|x| x.2.as_str()).unwrap_or("");
-        self.dropouts.push_back(json!({"time_s":self.epoch.elapsed().as_secs_f32(),"reason":reason,"count":count,"device":slow}));
-        if self.dropouts.len() > 12 {
-            self.dropouts.pop_front();
+    fn install(&mut self, mut plan: plans::Plan) -> Result<(), String> {
+        if plan.revision != self.revision {
+            return Ok(());
         }
+        if let Some(mut prepared) = plan.new.take() {
+            if let Some(old) = &mut self.graph {
+                let Some(moved) = prepared.player.align(old) else {
+                    // A loop wrapped, or the producer got too far ahead.
+                    // Retry with a fresh cursor while playback keeps going.
+                    self.plans.dispose(prepared);
+                    return Plans::submit(self, false);
+                };
+                self.transfers += moved;
+                self.edits += 1;
+                std::mem::swap(old, &mut prepared.player);
+                std::mem::swap(&mut self.taps, &mut prepared.taps);
+                self.taps.active.dsp_allocations = prepared.taps.active.dsp_allocations;
+                prepared.remaining = (self.rate() as usize + 50) / 100;
+                self.fade = Some(prepared);
+            } else {
+                self.bus.frame.store(prepared.player.frame(), Release);
+                self.graph = Some(prepared.player);
+                let allocations = self.taps.active.dsp_allocations;
+                self.taps = prepared.taps;
+                self.taps.active.dsp_allocations = allocations;
+            }
+        } else {
+            let Some(graph) = self.graph.as_mut() else {
+                return Plans::submit(self, false);
+            };
+            let previous = graph.project().clone();
+            if !graph.patch(plan.project) {
+                return Plans::submit(self, false);
+            }
+            self.plans.release(previous);
+            self.fast += 1;
+        }
+        self.swap_us = plan.submitted.elapsed().as_micros() as usize;
+        self.applied = plan.revision;
+        self.applied_at = AUDIT.then_some(plan.submitted);
+        self.error = "".into();
+        Ok(())
     }
     fn check_driver(&mut self) {
         let count = self.bus.callbacks.load(Acquire);
@@ -266,7 +380,6 @@ impl Feeder {
             && (self.bus.failed.load(Acquire)
                 || self.last_callback.elapsed() > Duration::from_secs(2))
         {
-            self.event("Output disconnected or stalled", 1);
             self.driver_failures += 1;
             self.driver = None;
             self.error = "Output interrupted. Retrying…".into();
@@ -292,7 +405,7 @@ impl Feeder {
                 self.preview = Some(preview);
                 self.finished = false;
             }
-            Err(msg) => self.error = msg,
+            Err(msg) => self.error = msg.into(),
             _ => (),
         }
         if !self.playing && self.preview.is_none() {
@@ -308,34 +421,63 @@ impl Feeder {
             self.open()?;
         }
         if self.dirty {
-            self.locate(self.tick);
-            let graph = Player::new(
-                self.project.clone(),
-                &self.root,
-                self.tick,
-                &self.settings,
-                self.count,
-            )?;
-            self.bus.frame.store(graph.frame(), Release);
-            let allocations = self.taps.dsp_allocations;
-            self.taps = meters::Taps::new(&self.project, self.selected.clone());
-            self.taps.dsp_allocations = allocations;
-            self.graph = Some(graph);
-            self.count = false;
             self.dirty = false;
-            self.error.clear();
+            Plans::submit(self, self.allow_mix)?;
+            self.count = false;
         }
-        if self.finished || self.bus.queue.len() >= self.prime_depth() {
+        if self.fade.is_none() {
+            match self.plans.poll() {
+                Ok(Some(plan)) => self.install(plan)?,
+                Err(e) if self.graph.is_some() => self.error = e.into(),
+                Err(e) => return Err(e),
+                _ => {}
+            }
+        }
+        if self.graph.is_none() && self.preview.is_none() {
+            return Ok(());
+        }
+        if self.finished {
+            return Ok(());
+        }
+        if self.bus.queue.len() >= self.prime_depth() {
+            // The first hardware callback can shrink the target while
+            // priming. Do not park forever with a full, stopped queue.
+            self.bus.playing.store(true, Release);
             return Ok(());
         }
         let mut packet = Packet {
             generation: self.bus.generation.load(Acquire),
+            revision: self.applied,
+            submitted: self.applied_at,
+            rate: self.rate(),
             ..Default::default()
         };
         let rate = self.rate();
         if let Some(graph) = &mut self.graph {
             let now = Instant::now();
-            graph.fill(&mut packet, rate, self.settings.metro, &mut self.taps)?;
+            graph.fill(
+                &mut packet,
+                rate,
+                self.settings.metro,
+                &mut self.taps.active,
+            )?;
+            self.plans.cursor.store(graph.frame(), Release);
+            if let Some(old) = &mut self.fade {
+                let mut prior = Packet::default();
+                let allocations = old.taps.active.dsp_allocations;
+                old.player
+                    .fill(&mut prior, rate, self.settings.metro, &mut old.taps.active)?;
+                self.taps.active.dsp_allocations += old.taps.active.dsp_allocations - allocations;
+                plans::crossfade(
+                    &mut packet,
+                    &prior,
+                    &mut old.remaining,
+                    (rate as usize + 50) / 100,
+                );
+                if old.remaining == 0 || packet.last {
+                    self.plans.dispose(self.fade.take().unwrap())
+                }
+            }
             let elapsed = now.elapsed();
             if elapsed.as_secs_f64() * rate as f64 > FRAMES as f64 {
                 self.render_overruns += 1;
@@ -345,14 +487,7 @@ impl Feeder {
             if packet.last {
                 self.graph = None
             }
-            let us = elapsed.as_micros() as usize;
-            if let Some((t, worst, _)) = self.recent.back_mut()
-                && t.elapsed().as_secs() == 0
-            {
-                *worst = (*worst).max(us)
-            } else {
-                self.recent.push_back((now, us, 0));
-            }
+            self.worst = self.worst.max(elapsed.as_micros() as usize);
         }
         if let Some(voice) = &mut self.preview
             && !voice.overlay(&mut packet)
@@ -362,127 +497,34 @@ impl Feeder {
         packet.last = self.preview.is_none() && self.graph.is_none();
         self.finished = packet.last;
         let _ = self.bus.queue.push(packet);
-        if self.finished || self.bus.queue.len() >= self.prime_depth() * 3 / 4 {
+        // WASAPI can request 1,056 frames before settling on 480. The
+        // initial nine packets cover that request in full. Priming just
+        // three quarters of them can expose 288 unfilled startup frames.
+        if self.finished || self.bus.queue.len() >= self.prime_depth() {
             self.bus.playing.store(true, Release)
         }
         Ok(())
     }
-    fn report(&mut self) -> Value {
-        self.check_driver();
-        if let Some(graph) = &self.graph {
-            self.tick = graph.tick(self.bus.frame.load(Acquire))
-        }
-        self.taps
-            .publish(&self.project, &self.selected, &mut self.analysis);
-        let cb_peak = self.bus.max_time.swap(0, AcqRel) / 1000;
-        let now = Instant::now();
-        if let Some((t, _, worst)) = self.recent.back_mut()
-            && t.elapsed().as_secs() == 0
-        {
-            *worst = (*worst).max(cb_peak)
-        } else {
-            self.recent.push_back((now, 0, cb_peak));
-        }
-        while self
-            .recent
-            .front()
-            .is_some_and(|x| x.0.elapsed().as_secs() >= 60)
-        {
-            self.recent.pop_front();
-        }
-        let peak = self.recent.iter().map(|x| x.1).max().unwrap_or_default();
-        let peak_cb = self.recent.iter().map(|x| x.2).max().unwrap_or_default();
-        let totals = [
-            self.bus.starved.load(Relaxed),
-            self.bus.deadlines.load(Relaxed),
-            self.driver_failures,
-        ];
-        for (i, reason) in ["Render queue starved", "Callback exceeded its deadline"]
-            .iter()
-            .enumerate()
-        {
-            if totals[i] > self.previous[i] {
-                self.event(reason, totals[i] - self.previous[i]);
-            }
-        }
-        self.previous = totals;
-        let bus = &self.bus;
-        let rate = self.rate();
-        let load = 100. * self.work.as_secs_f64() * rate as f64 / self.produced.max(1) as f64;
-        self.work = Duration::ZERO;
-        self.produced = 0;
-        let buffer = bus.buffer.load(Relaxed);
-        let device_ms = if bus.latency.load(Relaxed) > 0 {
-            bus.latency.load(Relaxed) as f64 / 1000.
-        } else {
-            1000. * buffer as f64 / rate as f64
-        };
-        let queue_ms = 1000. * (bus.queue.len() * FRAMES) as f64 / rate as f64;
-        let graph_ms = 1000. * self.graph.as_ref().map_or(0, |p| p.latency) as f64
-            / self.project.sample_rate as f64;
-        let t = &self.settings;
-        let meters = if self.playing {
-            &self.taps.levels_json
-        } else {
-            &Value::Null
-        };
-        json!({
-            "tick":self.tick,"playing":self.playing,"preview":self.preview.is_some(),"loop":t.repeat,"start":t.start,"end":t.end,
-            "metronome":t.metro,"count_in":t.beats,"volume":bus.gain(),"load":load,"rate":rate,"latency_ms":device_ms+queue_ms+graph_ms,
-            "device_ms":device_ms,"queue_ms":queue_ms,"graph_ms":graph_ms,
-            "error":self.error,"device":self.driver.as_ref().map_or(self.choice.as_str(),|d|&d.label),"choice":self.choice,"devices":self.devices,
-            "meters":meters,"analysis":self.analysis.value,"inserts":self.taps.devices_json,
-            "frames":bus.frames.load(Relaxed),"callbacks":self.callbacks,"buffer":buffer,
-            "min_buffer":bus.min_buffer.load(Relaxed),"max_buffer":bus.max_buffer.load(Relaxed),
-            "dsp_allocations":self.taps.dsp_allocations,"render_overruns":self.render_overruns,"priority":self.priority,
-            "dropouts":totals.iter().sum::<usize>(),"underruns":totals[0],"missed":totals[1],"driver_errors":totals[2],
-            "incidents":self.dropouts,"allocations":bus.allocations.load(Relaxed),"peak_us":peak,"callback_us":peak_cb
-        })
-    }
     fn run(mut self, rx: mpsc::Receiver<Request>, tx: mpsc::SyncSender<Value>) {
-        // Prefer the feeder over background compiles and analysis, without
-        // changing the entire app's priority or requesting real-time privileges.
-        #[cfg(windows)]
-        {
-            use thread_priority::{
-                ThreadPriority, WinAPIThreadPriority, set_current_thread_priority,
-            };
-            self.priority = set_current_thread_priority(ThreadPriority::Os(
-                WinAPIThreadPriority::AboveNormal.into(),
-            ))
-            .is_ok();
-        }
+        let reporter = Reporter::start(self.bus.clone(), tx);
+        let _ = self.bus.feeder.set(thread::current());
+        self.priority = priority::promote();
+        let period = Duration::from_secs_f64(1. / 60.);
         let mut next = Instant::now();
         loop {
-            let wait = if self.finished || self.bus.queue.len() >= self.prime_depth() {
-                1
-            } else if !self.playing && self.preview.is_none()
-                || self.driver.is_none() && self.retry > Instant::now()
-            {
-                16
-            } else {
-                0
-            };
-            let req = if wait == 0 {
+            for _ in 0..64 {
                 match rx.try_recv() {
-                    Ok(v) => Some(v),
-                    Err(mpsc::TryRecvError::Empty) => None,
-                    Err(_) => return,
-                }
-            } else {
-                match rx.recv_timeout(Duration::from_millis(wait)) {
-                    Ok(v) => Some(v),
-                    Err(mpsc::RecvTimeoutError::Timeout) => None,
-                    Err(_) => return,
-                }
-            };
-            for event in req.into_iter().chain(rx.try_iter().take(63)) {
-                if let Err(err) = self.request(event) {
-                    self.error = err
+                    Ok(req) => {
+                        if let Err(e) = self.request(req) {
+                            self.error = e.into()
+                        }
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
+                    Err(mpsc::TryRecvError::Disconnected) => return,
                 }
             }
-            if let Err(err) = self.produce() {
-                self.error = err;
+            if let Err(e) = self.produce() {
+                self.error = e.into();
                 if self.driver.is_some() {
                     self.playing = false;
                     self.preview = None;
@@ -490,16 +532,23 @@ impl Feeder {
                     self.locate(self.tick)
                 }
             }
-            // Serialize diagnostics when enough audio is queued. During
-            // overload, keep device recovery responsive on a 100ms bound.
             let now = Instant::now();
-            if now >= next
-                && (!self.playing
-                    || self.bus.queue.len() >= self.prime_depth() / 2
-                    || now.duration_since(next) >= Duration::from_millis(100))
+            if now >= next {
+                self.check_driver();
+                if let Some(graph) = &self.graph {
+                    self.tick = graph.tick(self.bus.frame.load(Acquire))
+                }
+                reporter.send(&mut self);
+                next = now + period;
+            }
+            // Signals from CPAL packet consumption, UI requests and the plan
+            // compiler interrupt this wait. The timeout is only for telemetry.
+            if self.finished
+                || self.bus.queue.len() >= self.prime_depth()
+                || (self.graph.is_none() && (self.plans.waiting() || self.preview.is_none()))
+                || (self.driver.is_none() && self.retry > Instant::now())
             {
-                let _ = tx.try_send(self.report());
-                next = now + Duration::from_secs_f64(1.0 / 60.0);
+                thread::park_timeout(next.saturating_duration_since(Instant::now()));
             }
         }
     }

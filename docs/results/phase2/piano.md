@@ -11,6 +11,14 @@
 5. Open **Lanes** to show multiple rows. Drag at a note onset to set its attack velocity, release velocity or chance. Select a note first to distinguish voices in a chord. Add a MIDI CC lane by controller number. The editor saves any CC. Native sampler velocity and CC1 have the [Phase 1 mappings](../../spec/phase-01-engine.md#drums-and-sampler).
 6. Open **Scale** to highlight or snap pitches. Scale changes follow the key at the note onset. **Follow chord track** limits choices to the current chord when present. Choose a stamp and its inversion to insert several notes in one edit. **Draw → Ghost notes** toggles an overlay of other clips playing at this position.
 
+### Edit several notes
+
+Choose **Draw → Select**, then drag a box from empty space. Shift-click toggles individual notes. Shift-drag from empty space adds another box. The **Edit** menu shows the selection count. Click an empty step with **Select** to clear the selection and move the cursor without inserting a note.
+
+Drag any selected note to move the group. Drag its right edge to change all selected durations together. The group stops at the pitch and pattern limits. **Edit** includes transpose, move, mute, delete, cut, copy, paste and duplicate. Quantise applies to the selection when one exists and otherwise to the pattern.
+
+Use **Ctrl+C**, **Ctrl+X** and **Ctrl+V** on Windows and Linux, or **Cmd** on macOS. Alujo keeps the notes locally across clips in this project. The system clipboard carries only the note count. Choose a destination step in **Select** mode, then paste. The new notes retain their relative timing, velocity and expression and receive new IDs. If the selection will not fit, move the cursor earlier or choose a longer pattern.
+
 ### Timing
 
 **Quantise** moves note starts toward the selected grid. Strength controls how far they move. Range limits the original distance from the nearest grid point, as a percentage of half a grid step. Note ends are optional. Set strength to zero to preserve the original positions.
@@ -21,7 +29,9 @@ The engine compiles the first values of the `timing` and `humanise` note express
 
 ### MPE
 
-Connect an MPE controller. Open **MPE → Scan MIDI inputs** and choose the port. Use one member channel per note. Match the bend range to the controller, either ±48 or ±2 semitones. The first key press starts the take at the beginning of this pattern. The tempo map converts MIDI timestamps to ticks. Release keys and choose **Finish** to add the take as one batch. **Discard** and Escape discard it. Finish before selecting another clip or closing the app.
+Connect an MPE controller. Use one member channel per note. Open **MPE**, match the bend range to the controller (±48 or ±2 semitones), then **Scan MIDI inputs** and choose the port. Start playback or arm during playback. Only notes played inside the selected clip enter the take. The playhead position, clip offset, pattern loop and tempo map determine where the notes land. Held notes close at a pattern wrap. For an independent take starting at the first key press, enable **Free take** before choosing the input.
+
+Choose **Finish** to add the take as one batch. **Discard** and Escape discard it. Finish before selecting another clip or closing the app. The recorder uses the same monotonic clock for MIDI callback arrival, transport observations and Finish. The observed playhead can lag the engine by a status update and device latency is uncalibrated.
 
 The native synth reads per-note `pitch` in semitones, `pressure` from 0 to 1 and `timbre` from 0 to 1. Channel bend controls pitch, pressure raises amplitude up to 50%, and CC74 moves cutoff up or down by up to two octaves. Polyphonic key pressure also maps to the corresponding note. The curve points are relative to note onset and interpolate in sample time. The synth updates modulation every 16 frames in both live playback and export. The drum generator and sampler do not interpret these three synth modulations.
 
@@ -44,12 +54,13 @@ Run from the repository root with the desktop toolchain and native audio depende
 ```sh
 cargo test --release --manifest-path desktop/Cargo.toml --lib piano -- --nocapture
 cargo test --release --manifest-path desktop/Cargo.toml --bin alujo-desktop devices
-cargo test --release -p alujo-studio --lib expression_tests
+cargo test --release --manifest-path desktop/Cargo.toml --bin alujo-desktop timeline
+cargo test --release -p alujo-kernel --features project --lib expression_tests
 cargo test --release --manifest-path desktop/Cargo.toml --lib gpu::unchanged_geometry -- --ignored --nocapture
 cargo test --release --manifest-path desktop/Cargo.toml --test piano_gpu -- --ignored --nocapture
 ```
 
-The Windows release run passed 10 piano tests, 3 device tests and 2 synth expression tests. The checks cover all 40 factory synth presets, 128 pads in each kit, parameter operations and reset, named controls on the initial piano and parameter surfaces, pointer and keyboard entry of eight distinct notes, seeded timing, sliced expression and key changes within a clip.
+The Windows release runs passed 15 piano tests, 3 device tests and 2 synth expression tests. The checks cover selection and group commands, native clipboard events, atomic edits to 100 notes, transport offsets and pattern wrap, all 40 factory synth presets, 128 pads in each kit, parameter operations and reset, named controls on the initial piano and parameter surfaces, pointer and keyboard entry of eight distinct notes, seeded timing, sliced expression and key changes within a clip.
 
 The MIDI test injects synthetic events from two member channels into the parser, writes them through the studio operations, edits a pitch curve and checks the 128-frame live output against the offline render. Separate tests exercise individual synth voices, offset attacks and changing expression. These checks leave physical MIDI timing, controller compatibility, sustained use of assistive technology and the two-minute human entry task open.
 
@@ -65,4 +76,6 @@ The [GPU test](../../../desktop/tests/piano_gpu.rs) requires integrated graphics
 
 The revised five-minute run met the 8 ms p99 budget on this laptop. Another audio and scrolling graphics test was running concurrently. Builds and other activity varied between runs, so these measurements cannot isolate the improvement from the renderer changes. The 8-core, 16 GB reference laptop check is deferred.
 
-The renderer reuses GPU buffers when the instance bytes match and combines overlapping bars in dense expression lanes. The initial frames before and after these changes produced byte-identical PNGs. The GPU cache test checked reuse, changed geometry and eviction while retaining a reference to an earlier buffer. Moving the playhead leaves most notes unchanged in this benchmark. Zooming, panning and large simultaneous edits can require fresh geometry.
+The table predates the change to persistent world coordinates. The original comparison held the viewport still and moved only the playhead. For the current renderer set `ALUJO_PIANO_SCROLL=1` to exercise zoom and horizontal scrolling too. A 15-second diagnostic with both enabled during concurrent builds on the same Intel adapter measured 900 frames, 2.984 ms median, 5.459 ms p99 and 6.521 ms maximum. A full five-minute run of the moving viewport is still open.
+
+Piano notes, dense velocity columns, Playlist note previews and waveforms retain GPU buffers across viewport changes. A small transform uniform positions each layer. The GPU test checked that 119 different transforms reused the original 10,000-note buffer and that new geometry received a new buffer. CPU preparation alone measured 0.124 ms p99 over 307 frames with the stationary viewport. The Playlist waveform preview uses clip offsets, content start and end frames, reverse, transposition, loop boundaries and the tempo map. Its finest peak buckets span 64 audio frames.

@@ -27,6 +27,7 @@ impl Transport {
         [lo, hi]
     }
 }
+#[derive(Clone)]
 struct Click {
     age: usize,
     frequency: f64,
@@ -83,10 +84,13 @@ impl Click {
 type Prepared = Result<engine::Live, String>;
 pub struct Player {
     project: Arc<Project>,
+    root: PathBuf,
     graph: engine::Live,
+    mix_changed: bool,
     gestures: std::collections::BTreeMap<(String, String), (Instant, f64)>,
     map: TempoMap,
     bounds: [i64; 2],
+    loop_request: [i64; 2],
     frame: usize,
     end_frame: usize,
     click: Click,
@@ -99,15 +103,29 @@ pub struct Player {
     offset: usize,
     valid: usize,
     phase: u64,
+    // Lookahead is persistent across both DSP and driver packet boundaries.
+    current: Option<Stereo>,
+    next: Option<Stereo>,
     pub latency: usize,
 }
 impl Player {
-    pub fn new(
+    #[cfg(test)]
+    fn new(
         project: Arc<Project>,
         root: &Path,
         pos: i64,
         t: &Transport,
         count_in: bool,
+    ) -> Result<Self, String> {
+        Self::prepare(project, root, pos, t, count_in, None)
+    }
+    pub fn prepare(
+        project: Arc<Project>,
+        root: &Path,
+        pos: i64,
+        t: &Transport,
+        count_in: bool,
+        cursor: Option<usize>,
     ) -> Result<Self, String> {
         let bounds = t.bounds(&project);
         if bounds[1] <= 0 {
@@ -118,12 +136,30 @@ impl Player {
         } else {
             pos
         };
-        let graph =
-            engine::Live::window(&project, root, [pos, bounds[1]]).map_err(|e| e.to_string())?;
         let map = project.tempo_map().map_err(|e| e.to_string())?;
-        let click = Click::new(&project, &map, pos);
-        let frame = map.frame_at(Tick(pos)).0 as usize;
         let end_frame = map.frame_at(Tick(bounds[1])).0 as usize;
+        let lo = map.frame_at(Tick(bounds[0])).0 as usize;
+        let frame = cursor.map_or_else(
+            || map.frame_at(Tick(pos)).0 as usize,
+            |v| if (lo..end_frame).contains(&v) { v } else { lo },
+        );
+        let pos = map.tick_at(Frame(frame as i64)).0;
+        let click = Click::new(&project, &map, pos);
+        let mut graph = if cursor.is_some() {
+            engine::Live::window_at(&project, root, frame, bounds[1])
+        } else {
+            engine::Live::window(&project, root, [pos, bounds[1]])
+        }
+        .map_err(|e| e.to_string())?;
+        graph.start_workers::<meters::Taps>();
+        #[cfg(feature = "rt-audit")]
+        let workers = std::env::var("ALUJO_AUDIT_WORKERS")
+            .ok()
+            .and_then(|s| s.parse::<usize>().ok());
+        #[cfg(feature = "rt-audit")]
+        if let Some(n) = workers {
+            graph.set_workers(n.clamp(1, 64));
+        }
         let count_step = (map.frame_at(Tick(pos + click.step)).0 as usize)
             .saturating_sub(frame)
             .max(1);
@@ -138,7 +174,15 @@ impl Player {
             let path = root.to_path_buf();
             thread::spawn(move || {
                 loop {
-                    let next = engine::Live::window(&p, &path, bounds).map_err(|e| e.to_string());
+                    let mut next =
+                        engine::Live::window(&p, &path, bounds).map_err(|e| e.to_string());
+                    if let Ok(g) = &mut next {
+                        g.start_workers::<meters::Taps>();
+                        #[cfg(feature = "rt-audit")]
+                        if let Some(n) = workers {
+                            g.set_workers(n.clamp(1, 64));
+                        }
+                    }
                     let fail = next.is_err();
                     if tx.send(next).is_err() || fail {
                         break;
@@ -151,11 +195,14 @@ impl Player {
         };
         Ok(Self {
             gestures: Default::default(),
+            mix_changed: false,
             latency: graph.latency(),
+            root: root.into(),
             project,
             graph,
             map,
             bounds,
+            loop_request: [t.start, t.end],
             frame,
             end_frame,
             click,
@@ -166,7 +213,67 @@ impl Player {
             offset: 0,
             valid: 0,
             phase: 0,
+            current: None,
+            next: None,
         })
+    }
+    pub fn compatible_mix(&self, root: &Path, t: &Transport) -> bool {
+        self.root == root
+            && t.repeat == self.prepare.is_some()
+            && (!t.repeat || [t.start, t.end] == self.loop_request)
+    }
+    pub fn project(&self) -> &Arc<Project> {
+        &self.project
+    }
+    pub fn patch(&mut self, p: Arc<Project>) -> bool {
+        if !self.graph.patch_mix(&p) {
+            return false;
+        }
+        self.mix_changed = true;
+        self.gestures.clear();
+        self.project = p;
+        true
+    }
+    pub fn chase(&mut self, frame: usize) -> bool {
+        if !self.graph.align_to(frame) {
+            return false;
+        }
+        self.frame = frame;
+        self.click = Click::new(
+            &self.project,
+            &self.map,
+            self.map.tick_at(Frame(frame as i64)).0,
+        );
+        true
+    }
+    pub fn align(&mut self, previous: &mut Self) -> Option<usize> {
+        // An SRC packet can leave native samples in the lookahead or
+        // partially consumed buffer. Align to the actual graph cursor and
+        // carry those already-rendered frames through the handover.
+        let frame = previous.frame();
+        if frame < self.end_frame && frame >= self.map.frame_at(Tick(self.bounds[0])).0 as usize {
+            // Handovers never run an unbounded catch-up on the producer.
+            if frame < self.frame || frame - self.frame > FRAMES * 4 || !self.chase(frame) {
+                return None;
+            }
+        }
+        if frame == self.frame
+            && self.project.tempo == previous.project.tempo
+            && self.project.meter == previous.project.meter
+        {
+            self.click = previous.click.clone();
+            self.count = previous.count;
+            self.count_step = previous.count_step;
+        }
+        if frame == self.frame {
+            self.phase = previous.phase;
+            self.current = previous.current;
+            self.next = previous.next;
+            self.offset = previous.offset;
+            self.valid = previous.valid;
+            self.buffer = previous.buffer;
+        }
+        Some(self.graph.transfer_state(&mut previous.graph))
     }
     pub fn gesture(&mut self, track: &str, param: &str, value: f64) {
         if self.project.tracks.contains_key(track)
@@ -198,6 +305,16 @@ impl Player {
     pub fn tick(&self, frame: usize) -> i64 {
         self.map.tick_at(Frame(frame as i64)).0
     }
+    pub fn position(&self) -> usize {
+        if self.count > 0 {
+            return self.frame;
+        }
+        self.frame.saturating_sub(
+            self.valid - self.offset
+                + usize::from(self.current.is_some())
+                + usize::from(self.next.is_some()),
+        )
+    }
     pub fn frame(&self) -> usize {
         self.frame
     }
@@ -207,6 +324,10 @@ impl Player {
                 return Ok(false);
             };
             self.graph = rx.recv().map_err(|_| "Loop preparation stopped")??;
+            // The prebuilt next loop can predate a fast fader update.
+            if self.mix_changed {
+                self.graph.patch_mix(&self.project);
+            }
             for ((track, param), (_, value)) in &self.gestures {
                 self.graph.gesture(track, param, *value)
             }
@@ -225,10 +346,10 @@ impl Player {
             }
         } else {
             taps.range(self.frame, self.end_frame);
-            let allocations = allocation_counter::measure(|| {
+            let allocations = audit(|| {
                 self.valid = self.graph.pull_monitored(&mut self.buffer, taps);
             });
-            taps.dsp_allocations += allocations.count_total;
+            taps.dsp_allocations += allocations;
             if self.graph.fault_frame().is_some() {
                 return Err("Non-finite output. Check device settings.".into());
             }
@@ -243,6 +364,14 @@ impl Player {
         }
         Ok(self.valid > 0)
     }
+    fn native(&mut self, metro: bool, taps: &mut meters::Taps) -> Result<Option<Stereo>, String> {
+        if self.offset >= self.valid && !self.refill(metro, taps)? {
+            return Ok(None);
+        }
+        let v = self.buffer[self.offset];
+        self.offset += 1;
+        Ok(Some(v))
+    }
     pub fn fill(
         &mut self,
         packet: &mut Packet,
@@ -254,32 +383,43 @@ impl Player {
             self.expire(Instant::now());
         }
         packet.count = 0;
-        while packet.count < FRAMES {
-            if self.offset >= self.valid && !self.refill(metro, taps)? {
-                packet.last = true;
-                break;
-            }
-            if rate == self.project.sample_rate {
+        if rate == self.project.sample_rate {
+            while packet.count < FRAMES {
+                if self.offset >= self.valid && !self.refill(metro, taps)? {
+                    break;
+                }
                 let n = (FRAMES - packet.count).min(self.valid - self.offset);
                 packet.audio[packet.count..packet.count + n]
                     .copy_from_slice(&self.buffer[self.offset..self.offset + n]);
                 self.offset += n;
                 packet.count += n;
-            } else {
-                let frac = self.phase as f32 / rate as f32;
-                let a = self.buffer[self.offset];
-                let b = self.buffer[(self.offset + 1).min(self.valid - 1)];
-                packet.audio[packet.count] =
-                    [a[0] + (b[0] - a[0]) * frac, a[1] + (b[1] - a[1]) * frac];
+            }
+            packet.last =
+                self.graph.remaining() == 0 && self.offset >= self.valid && self.prepare.is_none();
+        } else {
+            if self.current.is_none() {
+                self.current = self.native(metro, taps)?;
+                self.next = self.native(metro, taps)?;
+            }
+            while packet.count < FRAMES {
+                let Some(a) = self.current else { break };
+                let b = self.next.unwrap_or(a); // Only clamp at true EOF.
+                let fraction = self.phase as f32 / rate as f32;
+                packet.audio[packet.count] = [
+                    a[0] + (b[0] - a[0]) * fraction,
+                    a[1] + (b[1] - a[1]) * fraction,
+                ];
                 packet.count += 1;
                 self.phase += self.project.sample_rate as u64;
-                self.offset += (self.phase / rate as u64) as usize;
-                self.phase %= rate as u64;
+                while self.phase >= rate as u64 {
+                    self.phase -= rate as u64;
+                    self.current = self.next;
+                    self.next = self.native(metro, taps)?;
+                }
             }
+            packet.last = self.current.is_none();
         }
-        packet.end_frame = self.frame;
-        packet.last |=
-            self.graph.remaining() == 0 && self.offset >= self.valid && self.prepare.is_none();
+        packet.end_frame = self.position();
         Ok(())
     }
 }
@@ -528,6 +668,43 @@ mod tests {
             )
             .unwrap();
             assert!(audio.iter().flatten().any(|x| x.abs() > 0.001));
+        }
+    }
+    #[test]
+    fn src_is_continuous_in_both_directions() {
+        for (source, rate) in [(44100, 48000), (48000, 44100), (96000, 44100)] {
+            let p = Arc::new(alujo_studio::song::generate(12, 2, 1, source).unwrap());
+            let expected = engine::render(&p, Path::new("."), false).unwrap().master;
+            let mut taps = meters::Taps::new(&p, String::new());
+            let mut player =
+                Player::new(p, Path::new("."), 0, &Transport::default(), false).unwrap();
+            let mut frame = 0usize;
+            loop {
+                let mut packet = Packet::default();
+                player.fill(&mut packet, rate, false, &mut taps).unwrap();
+                for v in &packet.audio[..packet.count] {
+                    let n = frame * source as usize;
+                    let i = n / rate as usize;
+                    let fraction = (n % rate as usize) as f32 / rate as f32;
+                    let a = expected[i];
+                    let b = expected[(i + 1).min(expected.len() - 1)];
+                    assert_eq!(
+                        *v,
+                        [
+                            a[0] + (b[0] - a[0]) * fraction,
+                            a[1] + (b[1] - a[1]) * fraction
+                        ]
+                    );
+                    frame += 1;
+                }
+                if packet.last {
+                    break;
+                }
+            }
+            assert_eq!(
+                frame,
+                (expected.len() * rate as usize).div_ceil(source as usize)
+            );
         }
     }
     #[test]

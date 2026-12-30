@@ -45,7 +45,7 @@ The three human listener reports for Phase 5 are still outstanding.
 
 ## Playback and other checks
 
-The [live adapter](../../../crates/studio/src/engine/graph/live.rs) and export share the project graph and its 64-frame processor. Variable-size pulls matched offline rendering at 44.1, 48 and 96 kHz. The tests include a reverb return, automation and delay compensation. Two [Windows device tests](../../../crates/cli/src/playback.rs) used `play DIR --silent --check --json` with the default output. Capture happens before muting and any device conversion.
+The [live adapter](../../../crates/kernel/src/engine/graph/live.rs) and export share the project graph and its 64-frame processor. Variable-size pulls matched offline rendering at 44.1, 48 and 96 kHz. The tests include a reverb return, automation and delay compensation. Two [Windows device tests](../../../crates/cli/src/playback.rs) used `play DIR --silent --check --json` with the default output. Capture happens before muting and any device conversion.
 
 | Input | Rate | Frames | Callbacks | Max callback time | Budget overruns | Exact offline PCM |
 | --- | ---: | ---: | ---: | ---: | ---: | --- |

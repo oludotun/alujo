@@ -40,6 +40,27 @@ matching also affects tempo. For example, previewing a 100 BPM loop at
 not analyse the source to infer a key or BPM. Import keeps the source
 timing. Independent stretching and pitch shifting belong to Phase 3.
 
+## Export a song
+
+Choose **Export song** from the project menu or press **Ctrl+E**. Choose
+WAV or AIFF at 16, 24 or 32 bits, or FLAC at 16 or 24 bits. Set the optional
+loudness target and peak ceiling, then choose a file. The worker renders
+a snapshot of the committed stereo mix at the project rate. Edits made
+during rendering belong to the next export. Use the CLI for stems and
+a verification receipt.
+
+## Edit tracks and draw a filter sweep
+
+Select a Playlist row and open **Track** to move or delete it. Deleting
+a track asks for confirmation. Undo restores its clips and routing.
+For a sweep, select a synth track, press **A**, choose the synth cutoff
+in the parameter list and click to add points. Right-click removes a
+point. Use **Automation value at playhead** for a precise value.
+Select Master in the mixer to target an inserted master effect.
+Touch, Latch and Write still record mixer gestures. Device curves are
+drawn or entered manually. A change to an existing curve sends only
+the affected range of points to the engine.
+
 ## Pan and routing
 
 Open the Mixer with **F9**. New desktop projects use the constant-power
@@ -93,7 +114,7 @@ For playback evidence, compare the counters in the [audio monitor](AUDIO.md)
 before and after the scan.
 
 ```powershell
-cargo test --locked --release -p alujo-studio --lib engine::
+cargo test --locked --release -p alujo-kernel --features project --lib engine::
 $env:ALUJO_INDEX_100K = '1'
 cargo test --manifest-path desktop/Cargo.toml --locked --release --bin alujo-desktop browser:: -- --nocapture
 Remove-Item Env:ALUJO_INDEX_100K

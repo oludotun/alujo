@@ -10,6 +10,15 @@ pub struct Frame(pub i64);
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct MicroBpm(pub i64);
 
+impl MicroBpm {
+    pub fn from_bpm(value: f64) -> Self {
+        Self((value * 1_000_000.0 + 0.5) as i64)
+    }
+    pub fn as_bpm(self) -> f64 {
+        self.0 as f64 / 1_000_000.0
+    }
+}
+
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum Curve {
     Step,

@@ -1,0 +1,18 @@
+[package]
+name = "alujo-model"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+alujo-dsp.workspace = true
+alujo-time.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+schemars = {version="1.2", default-features=false, features=["derive","std"]}
+
+[lints]
+workspace = true

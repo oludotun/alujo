@@ -14,6 +14,68 @@ pub(super) fn note_name(k: u8) -> String {
     ][(k % 12) as usize];
     format!("{note}{}", i32::from(k / 12) - 1)
 }
+pub(super) struct Layers {
+    project: usize,
+    color: Color32,
+    ghosts: bool,
+    lanes: Vec<Lane>,
+    notes: crate::gpu::Layer,
+    columns: Vec<crate::gpu::Layer>,
+}
+fn world_note(at: i64, len: i64, key: i32) -> Rect {
+    Rect::from_min_size(pos2(at as f32, (127 - key) as f32), vec2(len as f32, 1.))
+}
+impl Layers {
+    fn new(s: &Piano, p: &Project, c: &Clip, color: Color32, selection: bool) -> Self {
+        let data = &p.contents[&c.content];
+        let mut notes = Vec::with_capacity(data.notes.len());
+        if s.ghosts && !selection {
+            View::ghosts(p, c, &mut notes);
+        }
+        let mut bars = vec![vec![]; s.lanes.len()];
+        let mut dense = vec![std::collections::BTreeMap::<i64, f32>::new(); s.lanes.len()];
+        for (id, n) in &data.notes {
+            if selection && !s.selection.contains(id) {
+                continue;
+            }
+            let tint = if n.mute && !selection {
+                Color32::from_rgb(87, 90, 100)
+            } else {
+                color
+            };
+            notes.push((world_note(n.at, n.length, n.key.into()), tint));
+            for (i, lane) in s.lanes.iter().enumerate() {
+                if let Some(value) = lane.value(n) {
+                    if data.notes.len() > 512 && (!n.mute || selection) {
+                        let peak = dense[i].entry(n.at).or_default();
+                        *peak = peak.max(value as f32);
+                    } else {
+                        bars[i].push((column(n.at, value as f32), tint));
+                    }
+                }
+            }
+        }
+        let columns = bars
+            .into_iter()
+            .zip(dense)
+            .map(|(mut bars, dense)| {
+                bars.extend(dense.into_iter().map(|(tick, h)| (column(tick, h), color)));
+                crate::gpu::Layer::new(bars)
+            })
+            .collect();
+        Self {
+            project: std::ptr::from_ref(p).addr(),
+            color,
+            ghosts: s.ghosts,
+            lanes: s.lanes.clone(),
+            notes: crate::gpu::Layer::new(notes),
+            columns,
+        }
+    }
+}
+fn column(tick: i64, height: f32) -> Rect {
+    Rect::from_min_max(pos2(tick as f32, 1. - height), pos2(tick as f32, 1.))
+}
 pub(super) struct View {
     area: Rect,
     pub grid: Rect,
@@ -207,11 +269,12 @@ impl View {
             }
         }
     }
-    fn ghosts(&self, p: &Project, c: &Clip, out: &mut Vec<(Rect, Color32)>) {
+    fn ghosts(p: &Project, c: &Clip, out: &mut Vec<(Rect, Color32)>) {
         let mut work = 250_000_usize;
         let first = origin(c);
-        let left = first + self.start;
-        let right = left + self.span;
+        let (start, end) = bounds(c);
+        let left = first + start;
+        let right = first + end;
         for other in p
             .clips
             .values()
@@ -245,14 +308,9 @@ impl View {
                     let start = (base + n.at).max(other.at);
                     let end = (base + n.at + n.length).min(until);
                     let key = i32::from(n.key) + other.transpose - c.transpose;
-                    if start < right
-                        && end > left
-                        && end > start
-                        && key <= self.top
-                        && key > self.top - self.rows
-                    {
+                    if start < right && end > left && end > start && (0..=127).contains(&key) {
                         out.push((
-                            self.bar(start - first, end - start, key),
+                            world_note(start - first, end - start, key),
                             Color32::from_rgb(56, 63, 75),
                         ));
                         if out.len() >= 16000 {
@@ -293,10 +351,29 @@ impl View {
             }
         }
     }
+    fn world(&self, ui: &Ui, layers: &Layers) {
+        let scale = self.grid.width() / self.span as f32;
+        layers.notes.draw(
+            ui,
+            self.grid,
+            pos2(self.x(0), self.y(127) + 0.6),
+            vec2(scale, self.h()),
+            [-1., -1.3, 1., 1.],
+        );
+        for ((_, rect), columns) in self.lanes.iter().zip(&layers.columns) {
+            columns.draw(
+                ui,
+                *rect,
+                pos2(self.x(0), rect.top() + 3.),
+                vec2(scale, (rect.height() - 3.).max(0.)),
+                [0., 0., 3., 1.],
+            );
+        }
+    }
     pub fn draw(
         &self,
         ui: &Ui,
-        s: &Piano,
+        s: &mut Piano,
         p: &Project,
         c: &Clip,
         color: Color32,
@@ -304,89 +381,94 @@ impl View {
     ) {
         self.background(ui, s, p, c);
         let data = &p.contents[&c.content];
-        let mut out = vec![];
-        if s.ghosts {
-            self.ghosts(p, c, &mut out);
+        // Only the transform depends on zoom, panning or viewport size.
+        // Revision invalidation happens in Piano::sync. Keyboard and drag
+        // feedback are separate transient overlays.
+        if self.grid.is_positive() {
+            if s.cache.as_ref().is_none_or(|l| {
+                l.color != color
+                    || l.project != std::ptr::from_ref(p).addr()
+                    || l.ghosts != s.ghosts
+                    || l.lanes != s.lanes
+            }) {
+                s.cache = Some(Layers::new(s, p, c, color, false));
+                s.highlight = None;
+            }
+            self.world(ui, s.cache.as_ref().unwrap());
         }
-        let mut lanes = vec![];
-        // Dense chords repeatedly paint exactly the same attack column.
-        // Retain the maximum for identical attack ticks and draw selection last.
-        let mut columns = std::collections::BTreeMap::<(usize, i64), (Rect, Color32)>::new();
-        let mut selected_bars = vec![];
-        let mut labels = vec![];
-        let mut selected = None;
+        let grid = ui.painter_at(self.grid);
         let mut cc = &data.cc;
-        let mut preview = None;
-        if let Some(d) = &s.drag {
-            match &d.kind {
-                Gesture::Insert(notes) => {
-                    for n in notes {
-                        out.push((self.note(n), Color32::WHITE))
+        let mut selected = data.notes.get(&s.selected);
+        let mut overlay = vec![];
+        let mut bars = vec![];
+        let mut highlight = |n: &Note| {
+            let rect = self.note(n);
+            if rect.intersects(self.grid) {
+                overlay.push((rect, Color32::WHITE));
+            }
+            for (lane, r) in &self.lanes {
+                if let Some(level) = lane.value(n) {
+                    let height = (level as f32 * (r.height() - 3.)).max(1.);
+                    let x = self.x(n.at);
+                    let rect = Rect::from_min_size(pos2(x, r.bottom() - height), vec2(3., height))
+                        .intersect(*r);
+                    if rect.is_positive() {
+                        bars.push((rect, Color32::WHITE));
                     }
                 }
-                Gesture::Adjust { id, note, .. } | Gesture::Move { id, note, .. } => {
-                    preview = Some((id, note))
+            }
+        };
+        if !matches!(
+            s.drag.as_ref().map(|d| &d.kind),
+            Some(Gesture::Move { .. } | Gesture::Adjust { .. })
+        ) {
+            if s.selection.len() > 128 {
+                if s.highlight.is_none() {
+                    s.highlight = Some(Layers::new(s, p, c, Color32::WHITE, true));
+                }
+                self.world(ui, s.highlight.as_ref().unwrap());
+            } else {
+                for key in &s.selection {
+                    if let Some(n) = data.notes.get(key) {
+                        highlight(n);
+                    }
+                }
+            }
+        }
+        if let Some(d) = &s.drag {
+            match &d.kind {
+                Gesture::Marquee { current, .. } => {
+                    let rect = Rect::from_two_pos(d.anchor, *current);
+                    grid.rect_filled(rect, 0., color.linear_multiply(0.14));
+                    grid.rect_stroke(rect, 0., (1., color), egui::StrokeKind::Inside);
+                }
+                Gesture::Insert(notes) => notes.iter().for_each(&mut highlight),
+                Gesture::Move { notes, .. } => {
+                    selected = notes.get(&s.selected);
+                    notes.values().for_each(&mut highlight);
+                }
+                Gesture::Adjust { note, .. } => {
+                    selected = Some(note);
+                    highlight(note);
                 }
                 Gesture::Cc { lanes, .. } => cc = lanes,
             }
         }
-        for (id, n) in &data.notes {
-            let n = preview.filter(|(key, _)| *key == id).map_or(n, |(_, n)| n);
-            if n.at >= self.start + self.span || n.at + n.length <= self.start {
-                continue;
-            }
-            let muted = Color32::from_rgb(87, 90, 100);
-            let col = if n.mute {
-                muted
-            } else if id == &s.selected {
-                Color32::WHITE
-            } else {
-                color
-            };
-            if id == &s.selected {
-                selected = Some(n)
-            }
-            if i32::from(n.key) <= self.top && i32::from(n.key) > self.top - self.rows {
+        crate::gpu::rects(ui, self.grid, overlay);
+        crate::gpu::rects(ui, self.area, bars);
+        if data.notes.len() < 512 && s.inline.is_none() {
+            for n in data.notes.values() {
                 let rect = self.note(n);
-                out.push((rect, col));
-                if rect.width() > 25. && data.notes.len() < 512 && s.inline.is_none() {
-                    labels.push((rect, n.key));
+                if rect.width() > 25. && rect.intersects(self.grid) {
+                    grid.text(
+                        rect.left_center() + vec2(3., 0.),
+                        Align2::LEFT_CENTER,
+                        note_name(n.key),
+                        FontId::proportional(10.),
+                        INK,
+                    );
                 }
             }
-            for (index, &(lane, rect)) in self.lanes.iter().enumerate() {
-                if let Some(level) = lane.value(n) {
-                    let h = (level as f32 * (rect.height() - 3.)).max(1.);
-                    let x = self.x(n.at);
-                    let bar = Rect::from_min_size(pos2(x, rect.bottom() - h), vec2(3., h))
-                        .intersect(rect);
-                    if id == &s.selected {
-                        selected_bars.push((bar, col));
-                    } else if data.notes.len() > 512 && !n.mute {
-                        let column = columns.entry((index, n.at)).or_insert((bar, col));
-                        if h > column.0.height() {
-                            column.0 = bar;
-                        }
-                    } else {
-                        lanes.push((bar, col));
-                    }
-                }
-            }
-        }
-        lanes.extend(columns.into_values());
-        lanes.extend(selected_bars);
-        crate::gpu::rects(ui, self.grid, out);
-        if !lanes.is_empty() {
-            crate::gpu::rects(ui, self.area, lanes);
-        }
-        let grid = ui.painter_at(self.grid);
-        for (rect, key) in labels {
-            grid.text(
-                rect.left_center() + vec2(3., 0.),
-                Align2::LEFT_CENTER,
-                note_name(key),
-                FontId::proportional(10.),
-                INK,
-            );
         }
         for &(lane, r) in &self.lanes {
             if let Lane::Cc(index) = lane {

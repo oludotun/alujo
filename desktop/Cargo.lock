@@ -180,6 +180,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "alujo-analysis"
+version = "0.1.0"
+dependencies = [
+ "alujo-dsp",
+ "alujo-model",
+ "alujo-time",
+ "blake3",
+ "flacenc",
+ "serde_json",
+ "symphonia",
+]
+
+[[package]]
 name = "alujo-cli"
 version = "0.1.0"
 dependencies = [
@@ -191,7 +204,7 @@ dependencies = [
 
 [[package]]
 name = "alujo-desktop"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "allocation-counter",
  "alujo-cli",
@@ -220,19 +233,45 @@ dependencies = [
 ]
 
 [[package]]
+name = "alujo-devices"
+version = "0.1.0"
+dependencies = [
+ "alujo-dsp",
+ "alujo-model",
+ "alujo-time",
+]
+
+[[package]]
 name = "alujo-dsp"
 version = "0.1.0"
 dependencies = [
  "alujo-libm",
+ "blake3",
+]
+
+[[package]]
+name = "alujo-formats"
+version = "0.1.0"
+dependencies = [
+ "alujo-analysis",
+ "alujo-dsp",
+ "alujo-model",
+ "alujo-time",
+ "blake3",
+ "serde_json",
 ]
 
 [[package]]
 name = "alujo-kernel"
 version = "0.1.0"
 dependencies = [
+ "alujo-analysis",
+ "alujo-devices",
  "alujo-dsp",
+ "alujo-model",
  "alujo-time",
  "blake3",
+ "crossbeam-queue",
  "rayon",
 ]
 
@@ -241,19 +280,60 @@ name = "alujo-libm"
 version = "0.2.16"
 
 [[package]]
-name = "alujo-studio"
+name = "alujo-model"
 version = "0.1.0"
 dependencies = [
  "alujo-dsp",
- "alujo-kernel",
  "alujo-time",
  "blake3",
- "flacenc",
- "rayon",
  "schemars",
  "serde",
  "serde_json",
- "symphonia",
+]
+
+[[package]]
+name = "alujo-ops"
+version = "0.1.0"
+dependencies = [
+ "alujo-devices",
+ "alujo-dsp",
+ "alujo-formats",
+ "alujo-model",
+ "alujo-time",
+ "blake3",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "alujo-store"
+version = "0.1.0"
+dependencies = [
+ "alujo-analysis",
+ "alujo-dsp",
+ "alujo-model",
+ "alujo-ops",
+ "blake3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "alujo-studio"
+version = "0.1.0"
+dependencies = [
+ "alujo-analysis",
+ "alujo-dsp",
+ "alujo-formats",
+ "alujo-kernel",
+ "alujo-model",
+ "alujo-ops",
+ "alujo-store",
+ "alujo-time",
+ "blake3",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

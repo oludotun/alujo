@@ -29,12 +29,12 @@ The table compares overlapping frames starting at zero. FFmpeg emitted 128 fewer
 ## Reproduce
 
 ```sh
-cargo test --locked -p alujo-studio --lib audio::
-cargo test --locked -p alujo-studio --lib audio:: -- --ignored --nocapture
+cargo test --locked -p alujo-analysis --lib audio::
+cargo test --locked -p alujo-analysis --lib audio:: -- --ignored --nocapture
 cargo deny --locked --all-features check
 ```
 
-The second command requires FFmpeg with FLAC, libmp3lame and libvorbis. The small fixtures under `crates/studio/src/audio/fixtures` are synthetic calibration signals. To generate equivalent inputs in an empty directory, run the following commands.
+The second command requires FFmpeg with FLAC, libmp3lame and libvorbis. The small fixtures under `crates/analysis/src/audio/fixtures` are synthetic calibration signals. To generate equivalent inputs in an empty directory, run the following commands.
 
 ```sh
 ffmpeg -f lavfi -i 'sine=frequency=997:sample_rate=44100:duration=0.20' -map_metadata -1 -c:a libmp3lame -b:a 96k -bitexact mono.mp3

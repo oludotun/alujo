@@ -48,10 +48,10 @@ fn paint_drag_cancel_slice_glue_mute_resize() {
     roll.motion(&v, &p, c, drag_to, false);
     assert!(roll.editing());
     roll.cancel();
-    assert!(roll.finish(c).is_empty());
+    assert!(roll.finish(c, data).is_empty());
     assert!(roll.begin(&v, &p, c, data, pos, false).is_empty());
     roll.motion(&v, &p, c, drag_to, false);
-    p = run(&p, roll.finish(c), 0);
+    p = run(&p, roll.finish(c, data), 0);
     assert_eq!(p.contents["cnt_a"].notes.len(), 5);
     let at = pos2(v.x(PPQ / 8), pos.y);
     for (i, tool) in [Tool::Glue, Tool::Slice, Tool::Mute]
@@ -71,7 +71,7 @@ fn paint_drag_cancel_slice_glue_mute_resize() {
     let (id, n) = v.hit(data, edge).unwrap();
     assert!(roll.begin(&v, &p, c, data, edge, false).is_empty());
     roll.motion(&v, &p, c, edge + vec2(v.x(PPQ) - v.x(0), 0.), false);
-    let modified = run(&p, roll.finish(c), 4);
+    let modified = run(&p, roll.finish(c, data), 4);
     assert_eq!(modified.contents["cnt_a"].notes[id].length, n.length + PPQ);
     let cleared = run(&p, vec![remove(&c.content, id)], 5);
     assert_eq!(cleared.contents["cnt_a"].notes.len(), 4);
@@ -212,7 +212,7 @@ fn lanes_and_expression_remain_per_note_when_sliced() {
     let c = &p.clips["clp_a"];
     roll.begin(&v, &p, c, &p.contents["cnt_a"], pos, false);
     roll.motion(&v, &p, c, pos, false);
-    let q = run(&p, roll.finish(c), 3);
+    let q = run(&p, roll.finish(c, &p.contents["cnt_a"]), 3);
     assert_eq!(q.contents["cnt_a"].cc["74"][0].value, 0.5);
 }
 fn frame(
@@ -380,4 +380,134 @@ fn seed_survives_reopen_and_step_navigation_wraps() {
         reopened.inspect_note(&q.contents["cnt_a"], &q.clips["clp_a"], next);
         assert_eq!(reopened.pitch, key);
     }
+}
+
+#[test]
+fn marquee_command_copy_paste_group_move_and_delete() {
+    let mut p = song();
+    for (i, key) in [60, 64, 67].into_iter().enumerate() {
+        let note = Note {
+            key,
+            at: PPQ * (1 + i as i64),
+            length: PPQ / 2,
+            expr: Map::from([("pressure".into(), vec![Point { at: 2, value: 0.7 }])]),
+            ..Default::default()
+        };
+        p.contents
+            .get_mut("cnt_a")
+            .unwrap()
+            .notes
+            .insert(format!("not_{i}"), note);
+    }
+    let mut s = Piano::default();
+    let view = viewport(&mut s, &p);
+    let c = &p.clips["clp_a"];
+    let data = &p.contents["cnt_a"];
+    assert!(s.command(&p, "clp_a", "notes_all").is_empty());
+    assert_eq!(s.selection.len(), 3);
+    let a = view.note(&data.notes["not_0"]).left_bottom() - vec2(4., -2.);
+    let b = view.note(&data.notes["not_1"]).right_top() + vec2(4., -2.);
+    s.select_at(&view, data, a, false);
+    s.motion(&view, &p, c, b, false);
+    s.marquee(&view, data);
+    assert!(s.finish(c, data).is_empty());
+    assert_eq!(s.selection.len(), 2);
+    assert!(!s.selection.contains("not_2"));
+    let extra = view.note(&data.notes["not_2"]).center();
+    s.select_at(&view, data, extra, true);
+    assert_eq!(s.selection.len(), 3);
+    s.select_at(&view, data, extra, true);
+    assert_eq!(s.selection.len(), 2);
+    let pos = view.note(&data.notes["not_0"]).center();
+    s.begin(&view, &p, c, data, pos, false);
+    s.motion(&view, &p, c, pos + vec2(view.x(PPQ) - view.x(0), 0.), false);
+    let edits = s.finish(c, data);
+    assert_eq!(edits.len(), 2);
+    let moved = run(&p, edits, 1);
+    assert_eq!(moved.contents["cnt_a"].notes["not_0"].at, 2 * PPQ);
+    assert_eq!(moved.contents["cnt_a"].notes["not_1"].at, 3 * PPQ);
+    assert_eq!(moved.contents["cnt_a"].notes["not_2"].at, 3 * PPQ);
+    assert!(s.command(&p, "clp_a", "notes_copy").is_empty());
+    s.cursor = 5 * PPQ;
+    let q = run(&p, s.command(&p, "clp_a", "notes_paste"), 2);
+    let added: Vec<_> = q.contents["cnt_a"]
+        .notes
+        .values()
+        .filter(|n| n.at >= 5 * PPQ)
+        .collect();
+    assert_eq!(added.len(), 2);
+    assert!(added.iter().all(|n| n.expr["pressure"][0].value == 0.7));
+    let r = run(&q, s.command(&q, "clp_a", "notes_up"), 3);
+    assert_eq!(r.contents["cnt_a"].notes["not_0"].key, 61);
+    assert_eq!(r.contents["cnt_a"].notes["not_2"].key, 67);
+    let t = run(&r, s.command(&r, "clp_a", "notes_cut"), 4);
+    assert_eq!(t.contents["cnt_a"].notes.len(), 3);
+    let u = run(&t, s.command(&t, "clp_a", "notes_paste"), 5);
+    assert_eq!(u.contents["cnt_a"].notes.len(), 5);
+    s.command(&u, "clp_a", "notes_all");
+    let v = run(&u, s.command(&u, "clp_a", "notes_delete"), 6);
+    assert!(v.contents["cnt_a"].notes.is_empty());
+}
+
+#[test]
+fn larger_selection_uses_one_atomic_edit() {
+    let mut p = song();
+    for i in 0..100 {
+        p.contents.get_mut("cnt_a").unwrap().notes.insert(
+            format!("not_{i}"),
+            Note {
+                at: i * 64,
+                length: 64,
+                ..Default::default()
+            },
+        );
+    }
+    let mut s = Piano::default();
+    s.command(&p, "clp_a", "notes_all");
+    let edit = s.command(&p, "clp_a", "notes_mute");
+    assert_eq!(edit.len(), 1);
+    let q = run(&p, edit, 1);
+    assert!(q.contents["cnt_a"].notes.values().all(|n| n.mute));
+    let r = run(&q, s.command(&q, "clp_a", "notes_delete"), 2);
+    assert!(r.contents["cnt_a"].notes.is_empty());
+}
+
+#[test]
+fn native_clipboard_events_paste_once_and_ignore_unrelated_text() {
+    use egui::{Event, Key, Modifiers};
+    let p = song();
+    let mut s = Piano::default();
+    let ctx = egui::Context::default();
+    frame(&ctx, &mut s, &p, vec![]);
+    let id = s.focus.unwrap();
+    ctx.memory_mut(|m| m.request_focus(id));
+    let entered = s.step(&p, "clp_a", 60);
+    let p = run(&p, entered, 1);
+    s.sync(1, 0, false);
+    s.command(&p, "clp_a", "notes_all");
+    assert!(frame(&ctx, &mut s, &p, vec![Event::Copy]).is_empty());
+    assert!(s.grid_focused(&ctx));
+    assert_eq!(s.clipboard.len(), 1);
+    assert!(
+        frame(
+            &ctx,
+            &mut s,
+            &p,
+            vec![Event::Paste("some other text".into())]
+        )
+        .is_empty()
+    );
+    let text = s.clipboard_label();
+    let action = Event::Key {
+        key: Key::V,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    assert!(frame(&ctx, &mut s, &p, vec![action, Event::Paste(text.clone())]).is_empty());
+    let ops = frame(&ctx, &mut s, &p, vec![Event::Paste(text)]);
+    assert_eq!(ops.len(), 1);
+    let after = run(&p, ops, 2);
+    assert_eq!(after.contents["cnt_a"].notes.len(), 2);
 }

@@ -33,6 +33,7 @@ pub struct Mix {
     mode: Mode,
     curve: Curve,
     pan: bool,
+    target: Option<(String, String)>,
     paint: Option<Gesture>,
     cancelled: bool,
     refresh: Option<Instant>,
@@ -45,7 +46,7 @@ impl Mix {
         self.cancelled = true
     }
 }
-fn val(points: &[Point], at: i64) -> f64 {
+pub(super) fn val(points: &[Point], at: i64) -> f64 {
     let i = points.partition_point(|p| p.at <= at);
     let a = &points[i.saturating_sub(1)];
     if i == 0 || i == points.len() {
@@ -176,7 +177,7 @@ fn recorded(g: &Gesture) -> Vec<Value> {
     lane_ops(
         &existing.map_or_else(|| fresh("lan"), |(s, _)| s.clone()),
         &l,
-        existing.is_some(),
+        existing.map(|(_, lane)| lane),
     )
 }
 fn db(v: f64) -> f64 {
@@ -241,7 +242,7 @@ impl App {
         if let Some(g) = self.mix.gesture.take() {
             let ops = recorded(&g);
             if !ops.is_empty() {
-                self.client.edit_at(g.base, ops)
+                self.submit_at("lane_edit", g.base, ops)
             }
         }
     }
@@ -463,20 +464,19 @@ impl App {
                                                 ui.horizontal(|ui| {
                                                     ui.label(&p.tracks[&s.to].name);
                                                     if let Some(g) = number(ui, "Send level", s.gain_db, -144.0..=48., " dB") {
-                                                        self.client.edit(vec![json!({"op":"send.update","id":k,"value":{"gain_db":g}})])
+                                                        self.submit_command("routing",vec![json!({"op":"send.update","id":k,"value":{"gain_db":g}})])
                                                     }
                                                     if ui.button(if s.pre { "Pre" } else { "Post" }).clicked() {
-                                                        self.client.edit(vec![json!({"op":"send.update","id":k,"value":{"pre":!s.pre}})])
+                                                        self.submit_command("routing",vec![json!({"op":"send.update","id":k,"value":{"pre":!s.pre}})])
                                                     }
                                                     if ui.button("Remove").clicked() {
-                                                        self.client.edit(vec![json!({"op":"send.delete","id":k})])
+                                                        self.submit_command("routing",vec![json!({"op":"send.delete","id":k})])
                                                     }
                                                 });
                                             }
                                             for (dest, v) in &p.tracks {
                                                 if dest != id && ui.button(format!("Send to {}", v.name)).clicked() {
-                                                    self.client
-                                                        .edit(vec![json!({"op":"send.create","value":{"from":id,"to":dest,"gain_db":-12.}})]);
+                                                    self.submit_command("routing",vec![json!({"op":"send.create","value":{"from":id,"to":dest,"gain_db":-12.}})]);
                                                     ui.close()
                                                 }
                                             }
@@ -565,8 +565,10 @@ impl App {
                     ("constant_power", "Constant power · −3 dB"),
                 ] {
                     if ui.button(title).clicked() {
-                        self.client
-                            .edit(vec![json!({"op":"project.set","value":{"pan_law":key}})]);
+                        self.submit_command(
+                            "routing",
+                            vec![json!({"op":"project.set","value":{"pan_law":key}})],
+                        );
                         ui.close()
                     }
                 }
@@ -591,14 +593,44 @@ impl App {
     pub fn automation(&mut self, ui: &mut Ui) {
         let id = self.track.clone();
         let p = self.client.project.clone();
-        let Some(t) = p.tracks.get(&id) else {
-            ui.label("Select a track.");
+        let targets = devices::automation_targets(&p, &id);
+        if targets.is_empty() {
+            ui.label("Select a track or add a master device.");
             return;
-        };
+        }
+        let mut index = targets
+            .iter()
+            .position(|t| {
+                self.mix
+                    .target
+                    .as_ref()
+                    .is_some_and(|(id, key)| t.id == *id && t.key == *key)
+            })
+            .unwrap_or(0);
+        let name = p.tracks.get(&id).map_or("Master", |t| &t.name);
         ui.horizontal_wrapped(|ui| {
-            ui.strong(&t.name);
-            ui.selectable_value(&mut self.mix.pan, false, "Volume");
-            ui.selectable_value(&mut self.mix.pan, true, "Pan");
+            ui.strong(name);
+            ComboBox::from_id_salt("automation-target")
+                .width(228.)
+                .selected_text(&targets[index].title)
+                .show_ui(ui, |ui| {
+                    for (i, t) in targets.iter().enumerate() {
+                        let active = lane(&p, &t.id, &t.key).is_some();
+                        if ui
+                            .selectable_value(
+                                &mut index,
+                                i,
+                                format!("{}{}", if active { "● " } else { "" }, t.title),
+                            )
+                            .changed()
+                        {
+                            self.mix.target = Some((t.id.clone(), t.key.clone()));
+                            self.mix.paint = None;
+                        }
+                    }
+                })
+                .response
+                .widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Automation target"));
             ui.separator();
             for m in [
                 Curve::Linear,
@@ -609,11 +641,10 @@ impl App {
                 ui.selectable_value(&mut self.mix.curve, m, format!("{m:?}"));
             }
         });
-        let (param, lo, hi, base) = if self.mix.pan {
-            ("pan", -1., 1., t.pan)
-        } else {
-            ("gain_db", -72., 12., t.gain_db)
-        };
+        let target = &targets[index];
+        let id = target.id.clone();
+        let param = target.key.as_str();
+        let (lo, hi, base) = (target.min, target.max, target.value);
         let existing = lane(&p, &id, param);
         let old = existing
             .map(|(_, l)| l.points.as_slice())
@@ -624,7 +655,11 @@ impl App {
             Sense::click_and_drag(),
         );
         r.widget_info(|| {
-            WidgetInfo::labeled(Role::Slider, true, format!("{} automation {param}", t.name))
+            WidgetInfo::labeled(
+                Role::Slider,
+                true,
+                format!("{name} automation {}", target.title),
+            )
         });
         let paint = ui.painter_at(b);
         paint.rect_filled(b, 4, WELL);
@@ -699,7 +734,27 @@ impl App {
             changed = true
         }
         ui.horizontal_wrapped(|ui| {
-            ui.label("Click to add a point. Right-click to delete.");
+            let value = if old.is_empty() {
+                base
+            } else {
+                val(old, self.tick())
+            };
+            if let Some(v) = number(
+                ui,
+                "Automation value at playhead",
+                value,
+                lo..=hi,
+                target.unit,
+            ) {
+                points.retain(|p| p.at != self.tick());
+                points.push(Point {
+                    at: self.tick(),
+                    value: v,
+                });
+                points.sort_by_key(|p| p.at);
+                changed = true;
+            }
+            ui.label("Click to add. Right-click to delete.");
             if ui.button("Clear lane").clicked() {
                 points.clear();
                 changed = true
@@ -722,10 +777,10 @@ impl App {
                     param: param.into(),
                     points,
                 },
-                existing.is_some(),
+                existing.map(|(_, lane)| lane),
             );
             if !ops.is_empty() {
-                self.client.edit_at(revision, ops)
+                self.submit_at("lane_edit", revision, ops)
             }
         }
     }
@@ -747,6 +802,34 @@ mod tests {
             for p in &src {
                 assert!((val(&dst, p.at) - p.value).abs() <= tolerance)
             }
+        }
+    }
+    #[test]
+    fn device_and_master_automation_round_trip() {
+        let p = blank();
+        let id = tracks(&p)[3].clone();
+        for (track, key) in [(&id[..], "cutoff"), ("master", "ceiling_db")] {
+            let t = devices::automation_targets(&p, track)
+                .into_iter()
+                .find(|t| t.key == key)
+                .unwrap();
+            let l = Lane {
+                target: t.id,
+                param: key.into(),
+                points: vec![
+                    Point {
+                        at: 0,
+                        value: t.min,
+                    },
+                    Point {
+                        at: BAR,
+                        value: t.max,
+                    },
+                ],
+            };
+            let mut ops = lane_ops("lan_sweep", &l, None);
+            let q = alujo_studio::ops::edit(&p, &mut ops, 1).unwrap();
+            assert_eq!(q.lanes["lan_sweep"], l);
         }
     }
     #[test]

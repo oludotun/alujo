@@ -1,12 +1,14 @@
 //! One MPE member channel per note. The MIDI callback only queues messages.
 //! The take is an uncommitted preview until the user presses Finish.
 use super::*;
+use alujo_time::{Frame, TempoMap, Tick};
 use crossbeam_queue::ArrayQueue;
 use midir::{MidiInput, MidiInputConnection};
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
 };
+use std::time::Instant;
 
 #[derive(Default)]
 struct Take {
@@ -75,22 +77,118 @@ impl Take {
             }
         }
     }
+    #[cfg(test)]
     fn finish(mut self, t: i64) -> Vec<Note> {
-        self.done.extend(self.active.into_values().map(|mut n| {
-            n.length = (t - n.at).max(1);
-            n
-        }));
+        self.release(t);
         self.done
+    }
+    fn release(&mut self, t: i64) {
+        self.done
+            .extend(std::mem::take(&mut self.active).into_values().map(|mut n| {
+                n.length = (t - n.at).max(1);
+                n
+            }));
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Anchor {
+    when: Instant,
+    tick: i64,
+    playing: bool,
+}
+impl Anchor {
+    // Playback reports and MIDI arrivals share one monotonic clock.
+    // Never subtract a platform MIDI driver timestamp from a UI timestamp.
+    fn position(self, map: &TempoMap, rate: u32, when: Instant) -> i64 {
+        if !self.playing {
+            return self.tick;
+        }
+        let seconds = when.saturating_duration_since(self.when).as_secs_f64();
+        let frame = map.frame_at(Tick(self.tick)).0 + (seconds * rate as f64).round() as i64;
+        map.tick_at(Frame(frame)).0
+    }
+}
+#[derive(Default)]
+struct Recording {
+    anchor: Option<Anchor>,
+    last: Option<(i64, i64)>,
+    take: Take,
+    free: bool,
+}
+impl Recording {
+    fn observe(
+        &mut self,
+        map: &TempoMap,
+        rate: u32,
+        c: &Clip,
+        when: Instant,
+        bytes: Option<[u8; 3]>,
+        bend: f64,
+    ) {
+        let on = bytes.is_some_and(|b| b[0] >> 4 == 9 && b[2] > 0);
+        if self.free && self.anchor.is_none() && on {
+            self.anchor = Some(Anchor {
+                when,
+                tick: c.at,
+                playing: true,
+            });
+        }
+        let Some(clock) = self.anchor.filter(|a| a.playing && when >= a.when) else {
+            return;
+        };
+        let mut tick = clock.position(map, rate, when);
+        // A fresh transport snapshot can trail our interpolation by one
+        // report interval. Do not release held notes on ordinary clock jitter.
+        if let Some((last, _)) = self.last
+            && tick < last
+            && map.frame_at(Tick(last)).0 - map.frame_at(Tick(tick)).0 < i64::from(rate) / 20
+        {
+            tick = last;
+        }
+        let (_, end) = bounds(c);
+        let at = position(c, tick);
+        let inside = (c.at..c.at + c.length).contains(&tick);
+        if let Some((last_tick, last_pos)) = self.last
+            && (tick < last_tick
+                || at < last_pos
+                || !inside
+                || c.loop_ticks.is_some_and(|len| tick - last_tick >= len))
+        {
+            // Close held notes at a loop boundary. Do not extend an
+            // earlier note backwards through a locate or transport stop.
+            self.take
+                .release(if tick < last_tick { last_pos } else { end });
+        }
+        self.last = inside.then_some((tick, at));
+        if inside && let Some(bytes) = bytes {
+            self.take.event(at, bytes, bend);
+        }
+    }
+    fn reanchor(&mut self, clock: Option<Anchor>) {
+        if self.free {
+            return;
+        }
+        if let Some(clock) = clock {
+            if !clock.playing
+                && let Some((_, at)) = self.last.take()
+            {
+                self.take.release(at);
+            }
+            self.anchor = Some(clock);
+        }
+    }
+    fn finish(mut self) -> Vec<Note> {
+        self.take.release(self.last.map_or(0, |(_, at)| at));
+        self.take.done
     }
 }
 
 struct Capture {
     socket: Option<MidiInputConnection<()>>,
-    queue: Arc<ArrayQueue<(u64, [u8; 3])>>,
+    queue: Arc<ArrayQueue<(Instant, [u8; 3])>>,
     lost: Arc<AtomicBool>,
-    first: Option<u64>,
-    started: Option<std::time::Instant>,
-    take: Take,
+    recording: Recording,
     bend: f64,
 }
 #[derive(Default)]
@@ -99,8 +197,22 @@ pub(super) struct Midi {
     ports: Vec<String>,
     error: String,
     two: bool,
+    clock: Option<Anchor>,
+    free: bool,
 }
 impl Midi {
+    pub(super) fn sync(&mut self, tick: i64, playing: bool) {
+        if self
+            .clock
+            .is_none_or(|a| a.tick != tick || a.playing != playing)
+        {
+            self.clock = Some(Anchor {
+                tick,
+                playing,
+                when: Instant::now(),
+            });
+        }
+    }
     pub fn active(&self) -> bool {
         self.capture.is_some()
     }
@@ -125,12 +237,12 @@ impl Midi {
             .connect(
                 &port,
                 "Alujo MPE",
-                move |stamp, bytes, _| {
+                move |_, bytes, _| {
                     if bytes.len() >= 2
                         && bytes[0] < 240
                         && writer
                             .push((
-                                stamp,
+                                Instant::now(),
                                 [bytes[0], bytes[1], bytes.get(2).copied().unwrap_or(0)],
                             ))
                             .is_err()
@@ -145,9 +257,11 @@ impl Midi {
             socket: Some(socket),
             queue,
             lost,
-            first: None,
-            started: None,
-            take: Take::default(),
+            recording: Recording {
+                free: self.free,
+                anchor: if self.free { None } else { self.clock },
+                ..Default::default()
+            },
             bend: if self.two { 2. } else { 48. },
         });
         Ok(())
@@ -161,7 +275,10 @@ impl Midi {
     ) -> Vec<Value> {
         if !self.active() {
             ui.menu_button("MPE", |ui| {
-                ui.label("One take from the first key press");
+                ui.checkbox(&mut self.free, "Free take from first key press");
+                if !self.free {
+                    ui.label("Arm, then play. Records only inside the selected clip.");
+                }
                 ui.checkbox(&mut self.two, "±2 semitones instead of ±48");
                 if ui.button("Scan MIDI inputs").clicked() {
                     self.error.clear();
@@ -202,40 +319,39 @@ impl Midi {
         let Ok(map) = p.tempo_map() else {
             return vec![];
         };
-        let (start, end) = bounds(c);
-        let base = map.frame_at(alujo_time::Tick(c.at)).0;
-        let pos = |us: u64| {
-            let frame =
-                base + (us.min(86_400_000_000) * u64::from(p.sample_rate) / 1_000_000) as i64;
-            (map.tick_at(alujo_time::Frame(frame)).0 - c.at + start).clamp(start, end)
-        };
+        if !capture.recording.free && !self.clock.is_some_and(|a| a.playing) {
+            ui.label("Armed · waiting for playback");
+        }
         if capture.lost.load(Ordering::Acquire) {
             ui.colored_label(egui::Color32::LIGHT_RED, "MIDI queue overflow");
         }
         let finish = ui
-            .button(format!("Finish • {}", capture.take.done.len()))
+            .button(format!("Finish • {}", capture.recording.take.done.len()))
             .clicked();
         let mut capture = self.capture.take().unwrap();
+        let finished_at = Instant::now();
         if finish {
             capture.socket.take().unwrap().close();
         }
         while let Some((stamp, bytes)) = capture.queue.pop() {
-            let on = bytes[0] >> 4 == 9 && bytes[2] > 0;
-            if on {
-                capture.first.get_or_insert(stamp);
-                capture.started.get_or_insert_with(std::time::Instant::now);
+            if bytes[0] >> 4 == 9 && bytes[2] > 0 {
                 *audition = Some((bytes[1], f64::from(bytes[2]) / 127.));
             }
-            let t = pos(stamp.saturating_sub(capture.first.unwrap_or(stamp)));
-            if t < end {
-                capture.take.event(t, bytes, capture.bend);
+            if let Some(clock) = self.clock
+                && stamp >= clock.when
+            {
+                capture.recording.reanchor(Some(clock));
             }
+            capture
+                .recording
+                .observe(&map, p.sample_rate, c, stamp, Some(bytes), capture.bend);
         }
+        capture.recording.reanchor(self.clock);
+        capture
+            .recording
+            .observe(&map, p.sample_rate, c, finished_at, None, capture.bend);
         if finish {
-            let now = capture
-                .started
-                .map_or(0, |at| at.elapsed().as_micros() as u64);
-            let notes = capture.take.finish(pos(now));
+            let notes = capture.recording.finish();
             if !notes.is_empty() {
                 return vec![add(&c.content, &notes)];
             }
@@ -315,4 +431,83 @@ fn two_member_recording_round_trips_through_live_playback() {
         live.pull(block);
     }
     assert!(output == after);
+}
+
+#[test]
+fn transport_take_keeps_playhead_offset_and_held_note_end() {
+    use std::time::Duration;
+    let p = Project::default();
+    let map = p.tempo_map().unwrap();
+    let c = Clip {
+        at: 4 * PPQ,
+        offset: PPQ,
+        length: 6 * PPQ,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let stamp = |ms| now + Duration::from_millis(ms);
+    let mut take = Recording::default();
+    let press = Some([0x91, 65, 90]);
+    take.reanchor(Some(Anchor {
+        when: now,
+        tick: 5 * PPQ,
+        playing: false,
+    }));
+    take.observe(&map, p.sample_rate, &c, stamp(20), press, 48.);
+    assert!(take.take.active.is_empty());
+    take.reanchor(Some(Anchor {
+        when: stamp(100),
+        tick: 5 * PPQ,
+        playing: true,
+    }));
+    take.observe(&map, p.sample_rate, &c, stamp(350), press, 48.);
+    // A 10 ms stale clock report should not be mistaken for loop-back.
+    take.reanchor(Some(Anchor {
+        when: stamp(360),
+        tick: 5 * PPQ + PPQ / 2 - PPQ / 50,
+        playing: true,
+    }));
+    take.observe(&map, p.sample_rate, &c, stamp(360), None, 48.);
+    assert_eq!(take.take.active.len(), 1);
+    take.reanchor(Some(Anchor {
+        when: stamp(600),
+        tick: 6 * PPQ,
+        playing: true,
+    }));
+    take.observe(&map, p.sample_rate, &c, stamp(850), None, 48.);
+    let notes = take.finish();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].at, 2 * PPQ + PPQ / 2);
+    assert_eq!(notes[0].length, PPQ);
+}
+
+#[test]
+fn transport_closes_held_notes_at_pattern_wrap() {
+    let p = Project::default();
+    let map = p.tempo_map().unwrap();
+    let c = Clip {
+        at: 4 * PPQ,
+        loop_ticks: Some(2 * PPQ),
+        length: 8 * PPQ,
+        ..Default::default()
+    };
+    let now = Instant::now();
+    let mut r = Recording::default();
+    r.reanchor(Some(Anchor {
+        tick: 6 * PPQ - PPQ / 2,
+        when: now,
+        playing: true,
+    }));
+    r.observe(&map, p.sample_rate, &c, now, Some([0x91, 67, 100]), 48.);
+    r.observe(
+        &map,
+        p.sample_rate,
+        &c,
+        now + std::time::Duration::from_millis(300),
+        Some([0x81, 67, 0]),
+        48.,
+    );
+    let notes = r.finish();
+    assert_eq!(notes[0].at, PPQ + PPQ / 2);
+    assert_eq!(notes[0].length, PPQ / 2);
 }

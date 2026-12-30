@@ -53,10 +53,7 @@ pub fn tick(project: &Project, s: &str) -> Result<i64> {
     match nums.as_slice() {
         [t] if (0..=2_000_000_000).contains(t) => Ok(*t),
         [bar, beat, sub] if (1..=100000).contains(bar) && (1..=255).contains(beat) && *sub >= 0 => {
-            let mut start = 0;
-            for _ in 1..*bar {
-                start += project.bar_ticks(start);
-            }
+            let start = project.bar_tick((*bar - 1) as f64);
             let meter = project
                 .meter
                 .iter()
@@ -64,7 +61,10 @@ pub fn tick(project: &Project, s: &str) -> Result<i64> {
                 .find(|m| m.at <= start)
                 .ok_or_else(bad)?;
             let unit = PPQ * 4 / i64::from(meter.denominator);
-            if *beat > meter.numerator as i64 || *sub >= unit {
+            if *beat > meter.numerator as i64
+                || *sub >= unit
+                || (beat - 1) * unit + sub >= project.bar_at(start).2
+            {
                 return Err(bad());
             }
             Ok(start + (beat - 1) * unit + sub)
@@ -81,9 +81,9 @@ fn hash(rate: u32, x: &[Stereo]) -> String {
 }
 
 fn mix(s: &Store, opt: &Settings) -> Result<engine::Render> {
-    render_selection(s, &s.project, opt)
+    render_selection(&s.root, &s.project, opt)
 }
-fn render_selection(s: &Store, project: &Project, opt: &Settings) -> Result<engine::Render> {
+pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Result<engine::Render> {
     let mut p = project.clone();
     if !opt.tracks.is_empty() {
         for id in &opt.tracks {
@@ -161,9 +161,9 @@ fn render_selection(s: &Store, project: &Project, opt: &Settings) -> Result<engi
         ));
     }
     let mut mix = if opt.quick {
-        engine::render_quick(&p, &s.root, opt.stems || opt.dry, range)?
+        engine::render_quick(&p, root, opt.stems || opt.dry, range)?
     } else {
-        engine::render(&p, &s.root, opt.stems || opt.dry)?
+        engine::render(&p, root, opt.stems || opt.dry)?
     };
     if opt.through_master && opt.stems {
         for (id, pcm) in &mut mix.stems {
@@ -178,7 +178,7 @@ fn render_selection(s: &Store, project: &Project, opt: &Settings) -> Result<engi
             };
             // Solo from the already filtered project so excluded tracks
             // cannot reappear in a bus stem.
-            *pcm = render_selection(s, &p, &solo)?.master;
+            *pcm = render_selection(root, &p, &solo)?.master;
         }
     }
     if let Some([a, b]) = opt.range.filter(|_| !opt.quick) {
@@ -310,7 +310,7 @@ fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result
         }
     }
     Ok(
-        json!({"format":1,"engine":env!("CARGO_PKG_VERSION"),"project_hash":s.project.hash(),
+        json!({"format":1,"engine":"0.2.0","project_hash":s.project.hash(),
         "log_head":s.revision(),"log_checksum":s.entries.last().unwrap().checksum,"rate":rate,
         "settings":opt,"outputs":outputs,"stored_inputs":s.project.assets.keys().collect::<Vec<_>>(),
         "normalization":normalization,"unverified":[],"models":[],"original_recordings":s.project.origins,
@@ -332,11 +332,25 @@ pub fn export(s: &Store, opt: &Settings, output: Option<&Path>) -> Result<Value>
     reply["outputs"] = receipt["outputs"].clone();
     reply["stem_sum_max_error"] = receipt["stem_sum_max_error"].clone();
     if opt.verified {
-        atomic(
-            &s.root.join("receipt.json"),
-            &serde_json::to_vec_pretty(&receipt)?,
-        )?;
-        reply["receipt"] = json!("receipt.json");
+        let dir = s.root.join("receipts");
+        fs::create_dir_all(&dir)?;
+        if dir.is_symlink() || !dir.canonicalize()?.starts_with(s.root.canonicalize()?) {
+            return Err(Error::new(
+                "E_PERMISSION",
+                "receipts",
+                "Expected a local receipt directory",
+            ));
+        }
+        let data = serde_json::to_vec_pretty(&receipt)?;
+        let name = format!("r{}-{}.json", s.revision(), blake3::hash(&data));
+        let archived = dir.join(&name);
+        if !archived.exists() {
+            atomic(&archived, &data)?;
+        } else if archived.is_symlink() || fs::read(&archived)? != data {
+            return Err(verify_err("Conflicting receipt archive"));
+        }
+        atomic(&s.root.join("receipt.json"), &data)?;
+        reply["receipt"] = json!(format!("receipts/{name}"));
     }
     Ok(reply)
 }
@@ -347,8 +361,20 @@ pub fn verify(receipt: &Path) -> Result<Value> {
     if !settings.verified || settings.quick {
         return Err(verify_err("Unverified settings"));
     }
-    let s = Store::open(receipt.parent().unwrap_or(Path::new(".")), true)?;
-    let fresh = run(&s, &settings, true, None)?;
+    let dir = receipt.parent().unwrap_or(Path::new("."));
+    let root = if dir.file_name().is_some_and(|name| name == "receipts")
+        && !dir.join("ops.jsonl").exists()
+    {
+        dir.parent().unwrap_or(dir)
+    } else {
+        dir
+    };
+    let s = Store::open(root, true)?;
+    let mut fresh = run(&s, &settings, true, None)?;
+    // Legacy exports must still pass full PCM and journal verification.
+    if expected["engine"] == "0.1.0" {
+        fresh["engine"] = expected["engine"].clone();
+    }
     if fresh != expected {
         return Err(verify_err("Replay, settings or receipt metadata differs"));
     }

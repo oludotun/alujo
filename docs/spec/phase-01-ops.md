@@ -47,7 +47,7 @@ Examples are independent. Replace sample IDs with IDs from the target project an
 
 ## Maintain the reference
 
-In `crates/studio/src/schema.rs`, the `operations!` macro defines each envelope and its description. Payload records derive `JsonSchema` alongside their serde implementation. A shared traversal annotates fields and supplies both the reference and CLI help. Add domain-specific units and bounds in `annotate` when introducing a new quantity.
+In `crates/ops/src/schema.rs`, the `operations!` macro defines each envelope and its description. Payload records derive `JsonSchema` alongside their serde implementation. A shared traversal annotates fields and supplies both the reference and CLI help. Add domain-specific units and bounds in `annotate` when introducing a new quantity.
 
 `schema::generate(name, seed)` returns a JSON operation. Seed zero yields the reference example. Other seeds vary independent values and keep fixture references stable. IDs and project-dependent values can therefore be identical across seeds. The tests apply every operation to a matching project, exercise undo and redo through the journal and check the generated manual for drift.
 
@@ -55,7 +55,7 @@ After changing a record or envelope, regenerate the checked-in reference with th
 
 ```powershell
 $env:ALUJO_UPDATE_OPS = '1'
-cargo test --locked -p alujo-studio --lib schema::tests::reference_is_current
+cargo test --locked -p alujo-ops --lib schema::tests::reference_is_current
 Remove-Item Env:ALUJO_UPDATE_OPS
-cargo test --locked -p alujo-studio --lib schema
+cargo test --locked -p alujo-ops --lib schema
 ```

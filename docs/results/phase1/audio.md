@@ -1,9 +1,9 @@
 # Phase 1 audio validation
 
-On 30 December 2026 the Windows release build passed 15 audio tests, including three optional FFmpeg tests. [Tests](../../../crates/studio/src/audio/checks.rs) and [resampler checks](../../../crates/studio/src/audio.rs) run from the repository root.
+On 30 December 2026 the Windows release build passed 15 audio tests, including three optional FFmpeg tests. [Tests](../../../crates/analysis/src/audio/checks.rs) and [resampler checks](../../../crates/analysis/src/audio.rs) run from the repository root.
 
 ```sh
-cargo test --locked --release -p alujo-studio --lib audio:: -- --include-ignored
+cargo test --locked --release -p alujo-analysis --lib audio:: -- --include-ignored
 cargo run --locked --release --manifest-path tests/audio-reference/Cargo.toml
 ```
 
@@ -17,7 +17,7 @@ The [test-only runner](../../../tests/audio-reference/src/main.rs) compares inte
 - A separate short gating stress signal produced different loudness ranges. At 48 kHz, Alujo measured 8.74605 LU and the reference measured 4.76939 LU. Alujo samples three-second windows every 100 ms per [Tech 3342 §3.1](https://tech.ebu.ch/docs/tech/tech3342.pdf). [The reference implementation](https://docs.rs/ebur128/0.1.11/src/ebur128/ebur128.rs.html) advances one second between these windows. Integrated loudness agreed on that stimulus.
 - **P1-06 remains open for the official test files.** Access to the [EBU archive](https://tech.ebu.ch/publications/ebu_loudness_test_set) returned HTTP 403 in this environment. The synthetic tests establish no official compliance. To compare locally available mono or stereo files, append `-- path/to/first.wav path/to/second.wav` to the runner command. It checks the integrated delta against 0.1 LU and prints the separate range values. Mono input is duplicated into stereo.
 
-The [meter](../../../crates/studio/src/audio/meter.rs) applies stereo K weighting and integrated gating per [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). Reports include the maximum 400 ms and 3 s readings, loudness range, sample peak and a four-phase interpolated peak estimate. A tapered quarter-rate test signal had a sample peak near −3.01 dBFS and an interpolated peak within 0.1 dB of 0 dBTP. A signal without any accepted 400 ms block reports `gated_blocks=0` and a finite display floor of −160 LUFS.
+The [meter](../../../crates/analysis/src/audio/meter.rs) applies stereo K weighting and integrated gating per [ITU-R BS.1770](https://www.itu.int/rec/R-REC-BS.1770/en). Reports include the maximum 400 ms and 3 s readings, loudness range, sample peak and a four-phase interpolated peak estimate. A tapered quarter-rate test signal had a sample peak near −3.01 dBFS and an interpolated peak within 0.1 dB of 0 dBTP. A signal without any accepted 400 ms block reports `gated_blocks=0` and a finite display floor of −160 LUFS.
 
 The loudness loop matched a −14 LUFS target within 0.2 LU on a generated alignment tone. It allows four correction passes, limits gain above the original peak headroom to 6 dB and reports `target_met=false` for an unattainable target. The true-peak check applies before quantization. Check the separate decoded-output measurements on the export receipt for final values.
 

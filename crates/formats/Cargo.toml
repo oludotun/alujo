@@ -1,0 +1,21 @@
+[package]
+name = "alujo-formats"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+alujo-analysis.workspace = true
+alujo-model.workspace = true
+alujo-dsp.workspace = true
+alujo-time.workspace = true
+serde_json.workspace = true
+blake3.workspace = true
+
+[dev-dependencies]
+alujo-kernel = {workspace=true,features=["project"]}
+
+[lints]
+workspace = true

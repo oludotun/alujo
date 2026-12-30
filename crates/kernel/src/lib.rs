@@ -1,4 +1,13 @@
-//! Phase 0 scalar render probe and canonical PCM hashing.
+//! Shared live and offline project graph. The original probe remains
+//! available for historical Phase 0 reproducibility checks.
+#[cfg(feature = "project")]
+pub mod engine;
+#[cfg(feature = "project")]
+use alujo_analysis::audio;
+#[cfg(all(test, feature = "project"))]
+use alujo_model::song;
+#[cfg(feature = "project")]
+use alujo_model::{Error, Result, model};
 mod devices;
 mod graph;
 pub mod phase0;
@@ -10,21 +19,7 @@ use alujo_time::{Curve, MicroBpm, PPQ, TempoMap, TempoPoint, Tick};
 use std::f64::consts::TAU;
 
 pub const BLOCK: usize = 64;
-pub type Stereo = [f32; 2];
-
-/// F3 specifies the byte stream independently of any audio container.
-pub fn pcm_hash<const CHANNELS: usize>(rate: u32, frames: &[[f32; CHANNELS]]) -> blake3::Hash {
-    let mut h = blake3::Hasher::new();
-    h.update(&rate.to_le_bytes());
-    h.update(&(CHANNELS as u32).to_le_bytes());
-    h.update(&(frames.len() as u64).to_le_bytes());
-    for &s in frames.iter().flatten() {
-        let value = if s == 0.0 { 0.0 } else { s };
-        h.update(&value.to_le_bytes());
-    }
-    h.finalize()
-}
-
+pub use alujo_dsp::{Stereo, pcm_hash};
 struct Tone {
     rate: u32,
     release: usize,

@@ -23,6 +23,10 @@ You can also pass a project folder after `--`. On first launch the app creates *
 
 | Control | Action |
 |---|---|
+| Ctrl+E | Export the saved mix as WAV, FLAC or AIFF |
+| Ctrl+Alt+↑ / ↓ | Move the selected track up or down |
+| Ctrl+Shift+Delete | Confirm deletion of the selected track and dependants |
+| Ctrl+A / Ctrl+C / Ctrl+X / Ctrl+V | In the piano roll, select all, copy, cut and paste at the cursor |
 | F5 / F6 / F7 / F9 | Playlist / Channel rack / Piano roll / Mixer |
 | Ctrl+K / F10 | Find commands / save layouts and change shortcuts |
 | Alt+B / Alt+I | Toggle Browser / Inspector |

@@ -25,6 +25,7 @@ mod shell;
 use mixer::Mix;
 mod checks;
 mod commands;
+mod delivery;
 
 const BAR: i64 = 4 * PPQ;
 const BACK: Color32 = Color32::from_rgb(14, 16, 19);
@@ -101,6 +102,7 @@ fn style(ctx: &Context) {
     });
 }
 struct App {
+    delivery: delivery::Delivery,
     prefs: Prefs,
     last_saved: Prefs,
     client: shared::Client,
@@ -141,6 +143,7 @@ impl App {
         prefs.remember(root.clone());
         Self {
             prefs,
+            delivery: Default::default(),
             last_saved,
             client,
             root,
@@ -190,7 +193,7 @@ impl App {
         }
     }
     fn switch(&mut self, path: PathBuf, create: bool) {
-        if self.client.pending > 0 {
+        if self.client.pending > 0 || self.delivery.busy() {
             self.message = "Finishing edits. Please try again shortly.".into();
             return;
         }
@@ -208,6 +211,7 @@ impl App {
     }
     fn poll(&mut self, ctx: &Context) {
         self.client.poll();
+        self.delivery.poll(&mut self.message);
         self.latch();
         if !self.client.connected {
             self.connected_once = false
@@ -250,13 +254,13 @@ impl App {
             self.message = e
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && self.client.pending > 0
+            && (self.client.pending > 0 || self.delivery.busy())
             && self.closing.is_none()
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.closing = Some(Instant::now());
         }
-        if self.closing.is_some() && self.client.pending == 0 {
+        if self.closing.is_some() && self.client.pending == 0 && !self.delivery.busy() {
             ctx.send_viewport_cmd(ViewportCommand::Close)
         }
         if !ctx.input(|i| i.pointer.any_down()) {

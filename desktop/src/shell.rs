@@ -26,7 +26,15 @@ impl App {
                 .take(if compact { 10 } else { 23 })
                 .collect::<String>();
             ui.menu_button(format!("{project}   ⌄"), |ui| {
-                for id in ["new", "open", "save", "version", "layout", "diagnostics"] {
+                for id in [
+                    "new",
+                    "open",
+                    "save",
+                    "export",
+                    "version",
+                    "layout",
+                    "diagnostics",
+                ] {
                     let c = COMMANDS.iter().find(|c| c.id == id).unwrap();
                     if ui
                         .button(format!("{}    {}", c.title, label(self.prefs.binding(c))))
@@ -130,33 +138,30 @@ impl App {
             }
             self.button(ui, "stop", "Stop", false);
             self.button(ui, "loop", "Loop", status["loop"] == true);
-            let bar = p.bar_ticks(tick);
+            let (measure, beat, sub) = p.musical_position(tick);
             let meter = p.meter.iter().rev().find(|m| m.at <= tick).unwrap();
             let key = p.keys.iter().rev().find(|k| k.at <= tick).unwrap();
             let tempo = p.tempo.iter().rposition(|t| t.at <= tick).unwrap_or(0);
-            let bpm = p.tempo.first().map_or(120., |_| p.tempo[tempo].bpm);
+            let bpm = p.bpm_at(tick);
             Frame::new()
                 .fill(WELL)
                 .inner_margin(Margin::symmetric(11, 5))
                 .corner_radius(5)
                 .show(ui, |ui| {
                     ui.label(
-                        RichText::new(format!(
-                            "{:03}:{:02}:{:02}",
-                            1 + tick / bar,
-                            1 + tick % bar / PPQ,
-                            tick % PPQ * 96 / PPQ
-                        ))
-                        .monospace()
-                        .size(19.)
-                        .color(MINT),
+                        RichText::new(format!("{:03}:{:02}:{:02}", measure, beat, sub))
+                            .monospace()
+                            .size(19.)
+                            .color(MINT),
                     );
                     ui.separator();
                     if let Some(b) = controls::number(ui, "Tempo", bpm, 10.0..=999., " bpm") {
                         let mut map = p.tempo.clone();
-                        map[tempo].bpm = b;
-                        self.client
-                            .edit(vec![json!({"op":"tempo.write","value":map})])
+                        map[tempo].bpm = alujo_time::MicroBpm::from_bpm(b);
+                        self.submit_command(
+                            "tempo_edit",
+                            vec![json!({"op":"tempo.write","value":map})],
+                        )
                     }
                     if !compact {
                         ui.label(format!(
@@ -495,6 +500,11 @@ impl App {
                         .position(|k| k == &self.track)
                         .unwrap_or(0),
                 );
+                self.piano.sync(
+                    self.client.revision,
+                    self.tick(),
+                    self.client.status["playing"] == true,
+                );
                 let ops = self.piano.show(ui, &p, &self.clip, col, self.tick());
                 if self.piano.editing() {
                     self.piano_base.get_or_insert(self.client.revision);
@@ -505,8 +515,10 @@ impl App {
                     )
                 }
                 if !ops.is_empty() {
-                    self.client
-                        .edit_at(self.piano_base.take().unwrap_or(self.client.revision), ops)
+                    {
+                        let base = self.piano_base.take().unwrap_or(self.client.revision);
+                        self.submit_at("edit_notes", base, ops)
+                    }
                 }
                 if !self.piano.editing() {
                     self.piano_base = None;
@@ -530,6 +542,7 @@ impl App {
 }
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
+        self.delivery_dialogs(ctx);
         if self.palette {
             let mut open = true;
             Window::new("Commands")

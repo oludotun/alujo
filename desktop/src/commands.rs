@@ -40,12 +40,15 @@ impl App {
         self.client
             .command(json!({"op":"select","track":self.track}))
     }
-    fn submit_command(&mut self, id: &str, ops: Vec<Value>) {
+    pub fn submit_command(&mut self, id: &str, ops: Vec<Value>) {
+        self.submit_at(id, self.client.revision, ops)
+    }
+    pub fn submit_at(&mut self, id: &str, base: u64, ops: Vec<Value>) {
         if !declared_edit(id, &ops) {
             self.message = format!("Blocked undeclared edit for {id}");
             return;
         }
-        self.client.edit(ops)
+        self.client.edit_at(base, ops)
     }
     fn after_create(&mut self, command: &str, id: String, ops: Vec<Value>) {
         self.clip = id;
@@ -69,8 +72,10 @@ impl App {
         self.after_create("add", clip, ops)
     }
     pub fn update_track(&mut self, id: &str, value: Value) {
-        self.client
-            .edit(vec![json!({"op":"track.update","id":id,"value":value})]);
+        self.submit_command(
+            "track_properties",
+            vec![json!({"op":"track.update","id":id,"value":value})],
+        );
     }
     pub fn split(&mut self, id: &str, at: i64) {
         if self
@@ -118,10 +123,30 @@ impl App {
         }
     }
     pub fn enabled(&self, id: &str) -> bool {
+        if id == "export" {
+            return self.client.connected && self.client.pending == 0 && !self.delivery.busy();
+        }
+        if id.starts_with("notes_") {
+            return self.client.project.clips.contains_key(&self.clip);
+        }
+        if matches!(
+            id,
+            "track_delete" | "track_properties" | "track_up" | "track_down"
+        ) {
+            let rows = tracks(&self.client.project);
+            return rows
+                .iter()
+                .position(|k| k == &self.track)
+                .is_some_and(|i| match id {
+                    "track_up" => i > 0,
+                    "track_down" => i + 1 < rows.len(),
+                    _ => true,
+                });
+        }
         if matches!(id, "clip" | "add" | "save" | "undo" | "redo" | "version") {
             return self.client.connected;
         }
-        if matches!(id, "mute" | "solo") {
+        if matches!(id, "mute" | "solo" | "gain_up" | "gain_down") {
             return self.client.project.tracks.contains_key(&self.track);
         }
         if matches!(
@@ -180,6 +205,38 @@ impl App {
                 }
             }
             "save" => self.client.checkpoint(),
+            "export" => self.delivery.open = true,
+            "track_delete" => {
+                self.delivery.delete = Some((self.track.clone(), self.client.revision))
+            }
+            "track_properties" | "clip_settings" => self.prefs.layout.inspector = true,
+            "gain_up" | "gain_down" => {
+                if let Some(t) = p.tracks.get(&self.track) {
+                    let gain =
+                        (t.gain_db + if id == "gain_up" { 1. } else { -1. }).clamp(-144., 48.);
+                    self.update_track(&self.track.clone(), json!({"gain_db":gain}));
+                }
+            }
+            "tempo_up" | "tempo_down" => {
+                let mut map = p.tempo.clone();
+                if let Some(t) = map.iter_mut().rev().find(|t| t.at <= tick) {
+                    t.bpm = alujo_time::MicroBpm::from_bpm(
+                        (t.bpm.as_bpm() + if id == "tempo_up" { 1. } else { -1. }).clamp(10., 999.),
+                    );
+                    ops.push(json!({"op":"tempo.write","value":map}));
+                }
+            }
+            "device_settings" => self.editor(Editor::Devices),
+            "lane_edit" => self.editor(Editor::Automation),
+            "edit_notes" => self.editor(Editor::Piano),
+            "song_map" => self.editor(Editor::Structure),
+            "routing" => self.editor(Editor::Mix),
+            "tempo_edit" => self.editor(Editor::Structure),
+            "track_up" | "track_down" => ops = reorder(&p, &self.track, id == "track_down"),
+            cmd if cmd.starts_with("notes_") => {
+                self.editor(Editor::Piano);
+                ops = self.piano.command(&p, &self.clip, id);
+            }
             "layout" => self.settings = true,
             "browser" => self.prefs.layout.browser ^= true,
             "inspector" => self.prefs.layout.inspector ^= true,
@@ -287,8 +344,8 @@ impl App {
                     .map(|(_, c)| c);
                 let start = clips.clone().map(|c| c.at).min().unwrap_or(0);
                 let end = clips.map(|c| c.at + c.length).max().unwrap_or(p.end_tick());
-                self.time.offset = start as f32 / p.bar_ticks(0) as f32;
-                self.time.span = ((end - start) as f32 / p.bar_ticks(0) as f32).clamp(1., 512.)
+                self.time.offset = start as f32 / BAR as f32;
+                self.time.span = ((end - start) as f32 / BAR as f32).clamp(1., 512.)
             }
             _ => self.navigate(id),
         }
@@ -311,6 +368,7 @@ impl App {
             if key == Key::Escape {
                 self.palette = false;
                 self.settings = false;
+                self.delivery.cancel();
                 self.remap = None;
                 self.time.drag = None;
                 self.time.marquee = None;
@@ -332,10 +390,22 @@ impl App {
                 }
                 return;
             }
-            if self.palette || self.settings {
+            if self.palette || self.settings || self.delivery.modal() {
                 continue;
             }
-            if ctx.egui_wants_keyboard_input()
+            let grid = self.prefs.layout.editor == Editor::Piano && self.piano.grid_focused(ctx);
+            if grid
+                && !modifiers.alt
+                && !modifiers.command
+                && matches!(
+                    key,
+                    Key::ArrowUp | Key::ArrowDown | Key::ArrowLeft | Key::ArrowRight | Key::Enter
+                )
+            {
+                continue;
+            }
+            if !grid
+                && ctx.egui_wants_keyboard_input()
                 && !modifiers.alt
                 && !matches!(
                     key,
@@ -354,7 +424,21 @@ impl App {
                 continue;
             }
             if let Some(c) = COMMANDS.iter().find(|c| self.prefs.binding(c) == s) {
-                self.run(c.id)
+                let action = if self.prefs.layout.editor == Editor::Piano {
+                    match c.id {
+                        "delete" => "notes_delete",
+                        "copy" => "notes_duplicate",
+                        "all" => "notes_all",
+                        "earlier" => "notes_earlier",
+                        "later" => "notes_later",
+                        "above" => "notes_up",
+                        "below" => "notes_down",
+                        _ => c.id,
+                    }
+                } else {
+                    c.id
+                };
+                self.run(action)
             }
         }
     }

@@ -1128,6 +1128,25 @@ Create a track or device lane with strictly increasing point ticks.
 {"id":"lan_new","op":"param.automate","value":{"param":"gain_db","points":[{"at":0,"value":0.0}],"target":"trk_a"},"version":1}
 ```
 
+## automation.splice
+
+Replace a range of lane points starting at a zero-based index. Use remove=0 to insert.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^lan_[a-z0-9_]{1,24}$" | required | `"lan_a"` |
+| `index` | integer | zero-based position | 0…∞ | required | `0` |
+| `op` | constant | — | "automation.splice" | required | `"automation.splice"` |
+| `points` | array | — | — | required | `[{"at":0,"value":0.25}]` |
+| `points[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `points[].value` | number | — | -1000000…1000000 | 0.0 | `0.25` |
+| `remove` | integer | — | — | required | `1` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"lan_a","index":0,"op":"automation.splice","points":[{"at":0,"value":0.25}],"remove":1,"version":1}
+```
+
 ## automation.clear
 
 Delete a lane.

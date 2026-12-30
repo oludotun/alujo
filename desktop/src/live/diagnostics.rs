@@ -29,14 +29,19 @@ pub fn report(s: &Value) -> String {
         number(s, "graph_ms"),
         s["callbacks"],
         s["frames"],
-        s["allocations"],
+        s["allocations"]
+            .as_u64()
+            .map_or_else(|| "audit off".to_owned(), |x| x.to_string()),
         s["underruns"],
         s["missed"],
         s["driver_errors"]
     );
     text += &format!(
         "DSP allocations {} · late render packets {}\n",
-        s["dsp_allocations"], s["render_overruns"]
+        s["dsp_allocations"]
+            .as_u64()
+            .map_or_else(|| "audit off".to_owned(), |x| x.to_string()),
+        s["render_overruns"]
     );
     for row in s["incidents"].as_array().into_iter().flatten() {
         text += &format!(

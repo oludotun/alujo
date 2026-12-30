@@ -5,5 +5,11 @@
 /crates/cli/ @oludotun
 /lab/host/ @oludotun
 /lab/ui/ @oludotun
+/crates/model/ @oludotun
+/crates/ops/ @oludotun
+/crates/store/ @oludotun
+/crates/analysis/ @oludotun
+/crates/devices/ @oludotun
+/crates/formats/ @oludotun
 /crates/studio/ @oludotun
 /desktop/ @oludotun

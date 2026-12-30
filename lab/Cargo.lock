@@ -194,6 +194,7 @@ name = "alujo-dsp"
 version = "0.1.0"
 dependencies = [
  "alujo-libm",
+ "blake3",
 ]
 
 [[package]]

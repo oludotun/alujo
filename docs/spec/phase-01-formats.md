@@ -55,7 +55,7 @@ Supported generator IDs are 0–4, 8, 12, 17, 34, 36–38, 41, 43–45, 48, 50�
 
 ## Test coverage
 
-Run `cargo test --locked -p alujo-studio --lib formats`. The [generated fixtures](../../crates/studio/src/formats/fixtures.rs) cover both MIDI formats, malformed inputs, deduplication, resampling and sampler playback at key and velocity boundaries. The SFZ test checks relative level across round-robin positions and sustain release. The SF2 test uses opposite-polarity sample data to identify which velocity layer actually played. These checks use synthetic fixtures and do not establish compatibility with arbitrary third-party banks.
+Run `cargo test --locked -p alujo-formats --lib formats`. The [generated fixtures](../../crates/formats/src/formats/fixtures.rs) cover both MIDI formats, malformed inputs, deduplication, resampling and sampler playback at key and velocity boundaries. The SFZ test checks relative level across round-robin positions and sustain release. The SF2 test uses opposite-polarity sample data to identify which velocity layer actually played. These checks use synthetic fixtures and do not establish compatibility with arbitrary third-party banks.
 
 
 The cache tests inject private scratch directories. They check sharing between two projects, independent storage after collection, recovery from a missing WAV, refusal to replace changed data, fallback when the cache is unavailable, and rendering after relocation without the source or cache. The Windows release CLI also replayed two temporary projects at the same revision and project hash after collection, recovery of a deleted fixture WAV, removal of the source and cache, and relocation of one project.

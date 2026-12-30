@@ -132,6 +132,133 @@ commands![
     ("new", "New beat project", "Cmd+N"),
     ("open", "Open project", "Cmd+O"),
     ("save", "Save checkpoint", "Cmd+S"),
+    ("export", "Export song", "Cmd+E"),
+    ("track_up", "Move track up", "Cmd+Alt+Up", "track.move"),
+    (
+        "track_down",
+        "Move track down",
+        "Cmd+Alt+Down",
+        "track.move"
+    ),
+    (
+        "track_delete",
+        "Delete track",
+        "Cmd+Shift+Delete",
+        "track.delete"
+    ),
+    (
+        "track_properties",
+        "Track settings and routing",
+        "Alt+T",
+        "track.update"
+    ),
+    (
+        "tempo_edit",
+        "Edit tempo and signature",
+        "Shift+T",
+        "tempo.write"
+    ),
+    (
+        "gain_up",
+        "Raise track fader 1 dB",
+        "Alt+Plus",
+        "track.update"
+    ),
+    (
+        "gain_down",
+        "Lower track fader 1 dB",
+        "Alt+Minus",
+        "track.update"
+    ),
+    (
+        "tempo_up",
+        "Increase tempo 1 BPM",
+        "Cmd+Plus",
+        "tempo.write"
+    ),
+    (
+        "tempo_down",
+        "Decrease tempo 1 BPM",
+        "Cmd+Minus",
+        "tempo.write"
+    ),
+    (
+        "device_settings",
+        "Edit device parameters and chain",
+        "Shift+F8",
+        "param.set"
+    ),
+    (
+        "lane_edit",
+        "Edit automation points",
+        "Shift+A",
+        "param.automate"
+    ),
+    (
+        "routing",
+        "Edit sends and routing",
+        "Shift+F9",
+        "send.create"
+    ),
+    (
+        "song_map",
+        "Edit markers, meter, keys and sections",
+        "Shift+F4",
+        "section.create"
+    ),
+    (
+        "clip_settings",
+        "Edit clip length and pattern",
+        "Shift+I",
+        "clip.update"
+    ),
+    (
+        "edit_notes",
+        "Edit note properties",
+        "Shift+F7",
+        "content.update"
+    ),
+    ("notes_all", "Select all piano notes", "Cmd+Alt+A"),
+    ("notes_copy", "Copy selected notes", "Cmd+C"),
+    ("notes_cut", "Cut selected notes", "Cmd+X", "notes.delete"),
+    ("notes_paste", "Paste notes at cursor", "Cmd+V", "notes.add"),
+    (
+        "notes_delete",
+        "Delete selected notes",
+        "Shift+Delete",
+        "notes.delete"
+    ),
+    (
+        "notes_duplicate",
+        "Duplicate selected notes",
+        "Alt+D",
+        "notes.add"
+    ),
+    (
+        "notes_mute",
+        "Mute selected notes",
+        "Shift+M",
+        "notes.update"
+    ),
+    (
+        "notes_earlier",
+        "Move notes earlier",
+        "Cmd+Left",
+        "notes.update"
+    ),
+    (
+        "notes_later",
+        "Move notes later",
+        "Cmd+Right",
+        "notes.update"
+    ),
+    ("notes_up", "Transpose notes up", "Cmd+Up", "notes.update"),
+    (
+        "notes_down",
+        "Transpose notes down",
+        "Cmd+Down",
+        "notes.update"
+    ),
     ("browser", "Toggle browser", "Alt+B"),
     ("inspector", "Toggle Inspector", "Alt+I"),
     ("layout", "Workspace and shortcuts", "F10"),
@@ -217,9 +344,91 @@ pub fn label(s: &str) -> String {
         s.replace("Cmd+", "Ctrl+")
     }
 }
+// Commands opening a parameter editor accept the same edits from its
+// pointer controls, keyboard entry and contextual shortcuts.
+pub fn editor_operations(id: &str) -> Option<&'static [&'static str]> {
+    Some(match id {
+        "track_properties" => &["track.update"],
+        "clip_settings" => &["clip.update"],
+        "tempo_edit" => &["tempo.write"],
+        "edit_notes" => &[
+            "notes.add",
+            "notes.delete",
+            "notes.update",
+            "content.update",
+        ],
+        "routing" => &[
+            "send.create",
+            "send.update",
+            "send.delete",
+            "project.set",
+            "track.update",
+        ],
+        "device_settings" => &[
+            "device.insert",
+            "device.update",
+            "device.move",
+            "device.remove",
+            "param.set",
+        ],
+        "lane_edit" => &[
+            "param.automate",
+            "automation.splice",
+            "automation.clear",
+            "track.update",
+        ],
+        "song_map" => &[
+            "section.create",
+            "section.update",
+            "section.delete",
+            "marker.create",
+            "marker.update",
+            "marker.delete",
+            "clip.create",
+            "clip.update",
+            "key.write",
+            "tempo.write",
+            "meter.write",
+            "chord.write",
+            "automation.splice",
+            "automation.clear",
+            "param.automate",
+        ],
+        _ => return None,
+    })
+}
 // A compound command can prepare content or devices, but must include
 // its declared song operation before it can enter the engine queue.
 pub fn declared_edit(id: &str, ops: &[Value]) -> bool {
+    if ops.is_empty()
+        || !ops.iter().all(|v| {
+            v["op"]
+                .as_str()
+                .is_some_and(|op| alujo_studio::ops::OPS.contains(&op))
+        })
+    {
+        return false;
+    }
+    if let Some(allowed) = editor_operations(id) {
+        return ops
+            .iter()
+            .all(|v| allowed.contains(&v["op"].as_str().unwrap_or_default()));
+    }
+    if matches!(
+        id,
+        "notes_cut"
+            | "notes_delete"
+            | "notes_earlier"
+            | "notes_later"
+            | "notes_up"
+            | "notes_down"
+            | "notes_mute"
+    ) && ops.len() == 1
+        && ops[0]["op"] == "content.update"
+        && ops[0]["value"]["notes"].is_object()
+    {
+        return true;
+    }
     COMMANDS
         .iter()
         .find(|c| c.id == id)
@@ -230,6 +439,29 @@ pub fn declared_edit(id: &str, ops: &[Value]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn all_editor_submissions_use_the_command_guard() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut sinks = 0;
+        for file in std::fs::read_dir(dir).unwrap().flatten() {
+            let path = file.path();
+            if path.extension().is_none_or(|e| e != "rs") {
+                continue;
+            }
+            let src = std::fs::read_to_string(&path).unwrap();
+            let compact = src.split_whitespace().collect::<String>();
+            let calls = compact.matches(&["client", ".edit_at("].concat()).count()
+                + compact.matches(&["client", ".edit("].concat()).count();
+            if calls > 0 {
+                assert!(
+                    path.ends_with("commands.rs"),
+                    "undeclared submission in {path:?}"
+                );
+            }
+            sinks += calls;
+        }
+        assert_eq!(sinks, 1);
+    }
     #[test]
     fn view_commands_cannot_submit_song_edits() {
         let (_, _, batch) = add_track("keys", "instrument", 0);

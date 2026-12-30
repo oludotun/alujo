@@ -186,6 +186,86 @@ fn parameters(dev: &Device, pad: u8) -> Vec<Parameter> {
     out
 }
 
+pub(super) struct Target {
+    pub id: String,
+    pub key: String,
+    pub title: String,
+    pub min: f64,
+    pub max: f64,
+    pub value: f64,
+    pub unit: &'static str,
+}
+pub(super) fn automation_targets(p: &Project, track: &str) -> Vec<Target> {
+    let mut targets = vec![];
+    let chain = if track == "master" {
+        &p.master
+    } else if let Some(t) = p.tracks.get(track) {
+        for (key, title, min, max, value, unit) in [
+            ("gain_db", "Volume", -72., 12., t.gain_db, " dB"),
+            ("pan", "Pan", -1., 1., t.pan, ""),
+        ] {
+            targets.push(Target {
+                id: track.into(),
+                key: key.into(),
+                title: title.into(),
+                min,
+                max,
+                value,
+                unit,
+            });
+        }
+        &t.chain
+    } else {
+        return targets;
+    };
+    for (index, id) in chain.iter().enumerate() {
+        let Some(d) = p.devices.get(id) else { continue };
+        for param in parameters(d, 36) {
+            let key = param.key.as_str();
+            // Only controls with per-voice modulation or a continuous insert path.
+            if d.kind == "synth" {
+                if !matches!(
+                    key,
+                    "gain_db"
+                        | "drive"
+                        | "noise"
+                        | "filter_depth"
+                        | "cutoff"
+                        | "resonance"
+                        | "tune"
+                ) {
+                    continue;
+                }
+            } else if !INSERTS.contains(&d.kind.as_str())
+                || key.ends_with("_type")
+                || matches!(
+                    key,
+                    "mode"
+                        | "slope"
+                        | "lookahead_ms"
+                        | "rms"
+                        | "polarity"
+                        | "invert_l"
+                        | "invert_r"
+                        | "ping_pong"
+                        | "curve"
+                )
+            {
+                continue;
+            }
+            targets.push(Target {
+                id: id.clone(),
+                key: key.into(),
+                title: format!("{} · {} · {}", index + 1, d.kind, name(key)),
+                min: *param.limits.start(),
+                max: *param.limits.end(),
+                value: d.params.get(key).copied().unwrap_or(param.init),
+                unit: param.unit,
+            });
+        }
+    }
+    targets
+}
 fn reset(id: &str, d: &Device, k: &str) -> Value {
     let mut params = d.params.clone();
     params.remove(k);
@@ -709,7 +789,7 @@ impl App {
             self.device = chain.first().cloned().unwrap_or_default();
         }
         if let Some(op) = chain_controls(ui, &p, track, chain, &mut self.device) {
-            self.client.edit(vec![op]);
+            self.submit_command("device_settings", vec![op]);
             return;
         }
         let id = &self.device;
@@ -747,7 +827,7 @@ impl App {
             None
         });
         if let Some((base, op)) = item.inner {
-            self.client.edit_at(base, vec![op]);
+            self.submit_at("device_settings", base, vec![op]);
         }
     }
 }

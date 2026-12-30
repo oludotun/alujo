@@ -42,6 +42,7 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --release --all-targets -- -D warnings
       - run: cargo test --locked --release --all-targets
+      - run: cargo check --locked --release --features rt-audit --examples
       - name: Build unsigned portable package
         run: python package.py
       - name: Check keyboard editing, workspace state and accessibility names

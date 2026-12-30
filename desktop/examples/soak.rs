@@ -66,6 +66,12 @@ fn main() {
         .parse::<u64>()
         .expect("Supply test duration in seconds")
         .max(1);
+    if !cfg!(feature = "rt-audit") {
+        eprintln!(
+            "Build the timed playback test with --features rt-audit so allocation counts are measured."
+        );
+        std::process::exit(3);
+    }
     let mut live = Live::new();
     live.update(p, Path::new("."));
     live.command(json!({"op":"volume","value":0.0}));

@@ -50,7 +50,7 @@ inspect history before retrying. The first attempt may have succeeded.
 | Bridge method | Parameters | Result |
 |---|---|---|
 | summary | none | revision, project_hash and warnings |
-| subscribe | none | project, revision, hash, history, warnings and engine pid |
+| subscribe | none | project, revision, hash, history, warnings, engine pid and optional meter mapping nonce |
 | sync | revision | up to 128 ordered batches since that revision, head revision and live status |
 | history | optional author, after revision and limit | chronological history after the cursor, filtered by exact author, up to 1,000 items |
 | apply | a batch object | same as a bare batch, with Store's default local author when omitted |
@@ -73,29 +73,33 @@ The engine acquires the journal lock before creating the listener. On
 Windows it creates an owner-only named pipe with a fresh name, publishes
 the endpoint under the user's local app data and the client checks the
 server PID. On Unix it uses a filesystem socket under a mode 0700
-directory owned by the effective user. All clients with access to that
+directory owned by the effective user. Linux prefers a private XDG_RUNTIME_DIR and checks ownership and mode before using it. All clients with access to that
 user session are trusted to edit the song. There is no TCP server.
 
 The bridge wraps requests in JSON-RPC 2.0 with integer IDs. Each message
 starts with the UTF-8 payload length as a little-endian u32. The maximum
-is 128 MiB per message. The initial hello call negotiates version 1.
+is 128 MiB per message. The receiver grows its buffer as payload bytes arrive. The initial hello call negotiates version 1.
 Subscriptions use a revision cursor. Apply each batch's ordered changes
 and verify its before values. Compare the Project hash at least every 100
 batches. On missing batches, wrong preconditions or a mismatched hash,
 discard the mirror and subscribe again. The initial snapshot is checked
 too.
 
-The desktop polls on its own thread at 16 ms intervals and immediately
-after edits. The engine targets 60 reports per second, deferring reports
-when the audio queue needs attention. The desktop requests meter ring
-version 1. The engine publishes the left and right peaks, maximum, RMS
-and load in a three-frame shared mapping beside the private endpoint.
-Each frame has a slot per track in sorted ID order, then the master. The
-sync reply identifies a frame for that revision. The reader checks the
-sequence before and after copying atomic words, discards overwritten
-frames and queues only the latest sample. The journal never uses this
-lossy path. Socket replies still include meters for scripts, unavailable
-mappings, incomplete frames and projects exceeding 4,096 slots.
+The engine publishes up to 60 reports per second independently of client requests.
+Subscribe returns a fresh mapping nonce per engine instance. An old Windows
+reader can keep its mapping open during restart without blocking a new writer.
+Ring version 2 stores the revision, playhead tick, per-channel peaks, maximum,
+RMS and load in three rotating frames. Tracks follow sorted ID order with
+Master last. The reader checks the sequence on both sides of the atomic
+loads and drops incomplete or obsolete frames. Changes to the journal and
+transport still use reliable RPC.
+
+With a mapping the desktop reads locally every 16 ms and syncs over the
+socket every 80 ms or immediately after an action. Scripts can omit
+`meter_ring` for complete replies. Without a mapping the desktop uses
+socket reports. Projects with more than 4,096 slots get inline meters.
+Array changes use decimal indices and structural edits can carry an
+`@splice` operation. Apply them in order and verify the replaced values.
 
 If the engine exits, the desktop reconnects or starts it again and
 re-subscribes. The engine checkpoints and exits once the last client

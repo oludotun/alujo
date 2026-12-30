@@ -18,6 +18,8 @@ pub struct Timeline {
     pub grid: i64,
     pub marquee: Option<Pos2>,
     pub peaks: Peaks,
+    pub previews: BTreeMap<String, (Color32, gpu::Layer)>,
+    pub preview_revision: u64,
 }
 type Pair = (f32, f32);
 type Levels = [Vec<Pair>; 3];
@@ -73,6 +75,81 @@ impl Peaks {
         self.ready.get(key)
     }
 }
+// Match studio::engine::events. Clip trims are timeline ticks converted
+// through the tempo map before applying the transposed playback rate.
+fn source_window(
+    map: &alujo_time::TempoMap,
+    c: &Clip,
+    d: &Content,
+    frames: usize,
+    tick: i64,
+    until: i64,
+) -> std::ops::Range<usize> {
+    let frame = |t| map.frame_at(alujo_time::Tick(t)).0;
+    let mut base = c.at - c.offset;
+    let mut stop = until.min(c.at + c.length);
+    if let Some(period) = c.loop_ticks {
+        base += (tick - base).div_euclid(period) * period;
+        stop = stop.min(base + period);
+    }
+    let begin = base.max(c.at);
+    let shift = (frame(begin) - frame(base)) as usize;
+    let rate = 2f64.powf(c.transpose as f64 / 12.);
+    let offset = |t| shift.saturating_add(((frame(t) - frame(begin)) as f64 * rate) as usize);
+    let a = offset(tick);
+    let b = offset(stop).max(a.saturating_add(1));
+    let start = d.start_frame;
+    let end = d.end_frame.unwrap_or(frames).min(frames);
+    if d.reverse {
+        end.saturating_sub(b).max(start)..end.saturating_sub(a).max(start)
+    } else {
+        start.saturating_add(a).min(end)..start.saturating_add(b).min(end)
+    }
+}
+
+fn waveform(
+    map: &alujo_time::TempoMap,
+    c: &Clip,
+    d: &Content,
+    frames: usize,
+    peaks: &Levels,
+    shade: Color32,
+) -> gpu::Layer {
+    // Bounded per clip, independent of current zoom and scroll. The coarser
+    // levels cover broad windows without skipping transients between columns.
+    let mut out = Vec::new();
+    let count = peaks[0].len().clamp(1, 8192) as i64;
+    let step = (c.length + count - 1) / count;
+    let mut x = 0;
+    while x < c.length {
+        let mut x1 = (x + step).min(c.length);
+        if let Some(period) = c.loop_ticks.filter(|&len| len >= step) {
+            x1 = x1.min(x + period - (x + c.offset) % period);
+        }
+        let window = source_window(map, c, d, frames, c.at + x, c.at + x1);
+        let (layer, size) = match window.len() {
+            0..=4095 => (0, 64),
+            4096..=32767 => (1, 512),
+            _ => (2, 4096),
+        };
+        if !window.is_empty() {
+            let (lo, hi) = peaks[layer]
+                .get(window.start / size..window.end.div_ceil(size))
+                .unwrap_or_default()
+                .iter()
+                .fold((0f32, 0f32), |(a, b), &(l, h)| (a.min(l), b.max(h)));
+            out.push((
+                Rect::from_min_max(
+                    pos2(x as f32, (1. - hi) * 0.5),
+                    pos2(x1 as f32, (1. - lo) * 0.5),
+                ),
+                shade,
+            ));
+        }
+        x = x1;
+    }
+    gpu::Layer::new(out)
+}
 pub fn draw_pattern(
     out: &mut Vec<(Rect, Color32)>,
     r: Rect,
@@ -99,7 +176,12 @@ pub fn draw_pattern(
     } else {
         0
     };
+    let mut budget = 250_000usize;
     for i in first..=last {
+        let Some(left) = budget.checked_sub(content.notes.len()) else {
+            break;
+        };
+        budget = left;
         let origin = r.left() + (period * i - c.offset) as f32 * unit;
         if origin > view.right() {
             break;
@@ -161,6 +243,18 @@ impl App {
                     }
                 }
             });
+            ui.menu_button("Track", |ui| {
+                for id in ["track_properties", "track_up", "track_down", "track_delete"] {
+                    let c = COMMANDS.iter().find(|c| c.id == id).unwrap();
+                    if ui
+                        .add_enabled(self.enabled(id), Button::new(c.title))
+                        .clicked()
+                    {
+                        self.run(id);
+                        ui.close();
+                    }
+                }
+            });
             ComboBox::from_id_salt("snap")
                 .selected_text(format!("Snap  1/{}", BAR / self.time.grid))
                 .show_ui(ui, |ui| {
@@ -204,7 +298,8 @@ impl App {
             );
             self.time.offset = (self.time.offset - dx / width * self.time.span).max(0.);
         }
-        let bar = p.bar_ticks(0);
+        // Viewport units are whole notes. Meter determines the grid, not the time scale.
+        let bar = BAR;
         let scale = width / self.time.span / bar as f32;
         if self.time.follow && self.client.status["playing"] == true {
             self.time.offset = (tick as f32 / bar as f32 - self.time.span * 0.35).max(0.);
@@ -241,17 +336,24 @@ impl App {
                 );
             }
         }
-        let step = (self.time.span * 42. / width).ceil().max(1.) as i64;
-        for n in self.time.offset as i64..=(self.time.offset + self.time.span) as i64 {
-            if n % step == 0 {
+        let mut lines = Vec::new();
+        let (mut n, mut at, _) = p.bar_at(start as i64);
+        let mut label_x = ruler.left() - 42.;
+        while at <= to_tick(ruler.right()) as i64 {
+            let x = to_x(at);
+            lines.push((n, x));
+            if x >= label_x + 41. && x >= ruler.left() - 0.5 {
                 rp.text(
-                    pos2(to_x(n * bar) + 3., r.top() + 24.),
+                    pos2(x + 3., r.top() + 24.),
                     Align2::LEFT_TOP,
                     (n + 1).to_string(),
                     FontId::monospace(11.),
                     DIM,
                 );
+                label_x = x;
             }
+            n += 1;
+            at += p.bar_at(at).2.max(1);
         }
         for m in p.markers.values() {
             rp.text(
@@ -273,6 +375,11 @@ impl App {
         let mods = ui.input(|i| i.modifiers);
         let avail = ui.available_height();
         let mut boxes = vec![];
+        if self.time.preview_revision != self.client.revision {
+            self.time.previews.clear();
+            self.time.preview_revision = self.client.revision;
+        }
+        let mut tempo = None;
         ScrollArea::vertical()
             .id_salt("lanes")
             .max_height((avail - 21.).max(35.))
@@ -363,8 +470,8 @@ impl App {
                     pen.rect_filled(row, 0, if selected { PANEL } else { WELL });
                     let mut instances = vec![];
                     let mut labels = vec![];
-                    for x in self.time.offset as i64..=(self.time.offset + self.time.span) as i64 {
-                        let bx = to_x(x * bar);
+                    let mut previews = vec![];
+                    for &(x, bx) in &lines {
                         instances.push((
                             Rect::from_min_size(pos2(bx, y), vec2(1., h)),
                             if x % 4 == 0 { EDGE } else { DARK },
@@ -413,37 +520,62 @@ impl App {
                         let cr = full.shrink2(vec2(2., 3.)).with_min_y(full.top() + 17.);
                         let content = &p.contents[&c.content];
                         if cr.is_positive() {
-                            if let Some(asset) = &content.asset {
-                                if let Some(levels) = self.time.peaks.samples(&self.root, asset) {
-                                    let stride = levels[0].len() as f32 / cr.width();
-                                    let level = if stride > 64. {
-                                        2
-                                    } else if stride > 8. {
-                                        1
-                                    } else {
-                                        0
-                                    };
-                                    let peaks = &levels[level];
-                                    for x in b.left() as i32..b.right() as i32 {
-                                        let index = ((x as f32 - cr.left()) / cr.width()
-                                            * peaks.len() as f32)
-                                            as usize;
-                                        if let Some(&(lo, hi)) = peaks.get(index) {
-                                            let mid = cr.center().y;
-                                            let f = cr.height() * 0.5;
-                                            instances.push((
-                                                Rect::from_min_max(
-                                                    pos2(x as f32, mid - hi * f),
-                                                    pos2(x as f32 + 1., mid - lo * f + 1.),
-                                                )
-                                                .intersect(cr),
+                            let wave = content.asset.is_some();
+                            let cache = &mut self.time.previews;
+                            if cache.get(cid).is_none_or(|(tint, _)| *tint != shade) {
+                                let layer = if let Some(asset) = &content.asset {
+                                    self.time
+                                        .peaks
+                                        .samples(&self.root, asset)
+                                        .and_then(|peaks| {
+                                            let map = tempo
+                                                .get_or_insert_with(|| p.tempo_map().ok())
+                                                .as_ref()?;
+                                            Some(waveform(
+                                                map,
+                                                c,
+                                                content,
+                                                p.assets.get(asset)?.frames,
+                                                peaks,
                                                 shade,
-                                            ));
-                                        }
+                                            ))
+                                        })
+                                } else {
+                                    let mut notes = vec![];
+                                    let world =
+                                        Rect::from_min_size(Pos2::ZERO, vec2(c.length as f32, 48.));
+                                    draw_pattern(&mut notes, world, world, c, content, shade);
+                                    Some(gpu::Layer::new(notes))
+                                };
+                                if let Some(layer) = layer {
+                                    // A viewport can scroll past thousands of clips.
+                                    // Discard off-screen geometry before retaining more.
+                                    if cache.len() >= 512 {
+                                        cache.retain(|k, _| {
+                                            p.clips.get(k).is_some_and(|v| {
+                                                to_x(v.at + v.length) >= view_left
+                                                    && to_x(v.at) <= view_left + width
+                                            })
+                                        });
                                     }
+                                    cache.insert(cid.clone(), (shade, layer));
                                 }
-                            } else {
-                                draw_pattern(&mut instances, cr, row, c, content, shade)
+                            }
+                            if let Some((_, layer)) = cache.get(cid) {
+                                let scale = vec2(
+                                    cr.width() / c.length as f32,
+                                    if wave {
+                                        cr.height()
+                                    } else {
+                                        (cr.height() - 2.) / 46.
+                                    },
+                                );
+                                let style = if wave {
+                                    [0., 1., 0., 1.]
+                                } else {
+                                    [-0.6, 0., 1., 2.]
+                                };
+                                previews.push((layer.clone(), cr, scale, style));
                             }
                         }
                         if b.width() > 18. {
@@ -475,6 +607,9 @@ impl App {
                         }
                     }
                     gpu::rects(ui, row, instances);
+                    for (layer, cr, scale, style) in previews {
+                        layer.draw(ui, row.intersect(cr), cr.min, scale, style);
+                    }
                     for (b, s, c) in labels {
                         pen.with_clip_rect(b.intersect(ui.clip_rect())).text(
                             b.min + vec2(4., 1.),
@@ -621,7 +756,16 @@ impl App {
             if let Some(d) = self.time.drag.take() {
                 let (ops, sel) = transform(&d.source, &d.ids, d.action, d.dt, d.dy);
                 if !ops.is_empty() {
-                    self.client.edit_at(d.base, ops);
+                    self.submit_at(
+                        match d.action {
+                            Action::Copy => "copy",
+                            Action::Move => "later",
+                            Action::Link => "linked",
+                            Action::Resize | Action::Loop => "longer",
+                        },
+                        d.base,
+                        ops,
+                    );
                     self.selected = sel;
                     self.clip = self.selected.first().cloned().unwrap_or_default();
                 }
@@ -658,6 +802,33 @@ mod tests {
         };
         zoom(&mut t, 2., 0.25);
         assert_eq!((t.span, t.offset), (8., 4.));
+    }
+    #[test]
+    fn trimmed_waveforms_use_audio_engine_offsets() {
+        let p = Project::default();
+        let map = p.tempo_map().unwrap();
+        let beat = map.frame_at(alujo_time::Tick(PPQ)).0 as usize;
+        let mut c = Clip {
+            at: PPQ,
+            offset: PPQ,
+            length: 3 * PPQ,
+            ..Default::default()
+        };
+        let mut data = Content {
+            start_frame: 128,
+            end_frame: Some(128 + beat * 3),
+            ..Default::default()
+        };
+        let at = |c: &Clip, d: &Content, t| source_window(&map, c, d, 128 + beat * 5, t, t + PPQ);
+        assert_eq!(at(&c, &data, PPQ), 128 + beat..128 + beat * 2);
+        assert!(at(&c, &data, 3 * PPQ).is_empty());
+        data.reverse = true;
+        assert_eq!(at(&c, &data, 2 * PPQ), 128..128 + beat);
+        c.loop_ticks = Some(2 * PPQ);
+        assert_eq!(at(&c, &data, 2 * PPQ), 128 + beat * 2..128 + beat * 3);
+        data.reverse = false;
+        c.transpose = 12;
+        assert_eq!(at(&c, &data, PPQ), 128 + beat..128 + beat * 3);
     }
     #[test]
     fn minmax() {

@@ -9,9 +9,9 @@ use std::{
 
 const CAPACITY: usize = 4096; // including master
 const FIELDS: [&str; 5] = ["left", "right", "peak", "rms", "load"];
-const WORDS: usize = 2 + CAPACITY * FIELDS.len();
+const WORDS: usize = 4 + CAPACITY * FIELDS.len();
 const FRAMES: usize = 3;
-const BYTES: usize = WORDS * FRAMES * 8;
+const BYTES: usize = (WORDS * FRAMES + 1) * 8;
 
 pub(super) struct Ring(MmapRaw);
 impl Ring {
@@ -22,13 +22,49 @@ impl Ring {
         let raw = MmapRaw::map_raw(file).ok()?;
         (raw.len() == BYTES && raw.as_ptr().cast::<AtomicU64>().is_aligned()).then_some(Self(raw))
     }
-    pub fn open(root: &Path) -> Option<Self> {
-        let path = wire::endpoint(root).ok()?.with_extension("meters-v1");
-        let file = OpenOptions::new().read(true).write(true).open(path).ok()?;
-        Self::map(&file)
+    pub fn open(root: &Path, id: &str) -> Option<Self> {
+        if id.len() != 32 || !id.bytes().all(|x| x.is_ascii_hexdigit()) {
+            return None;
+        }
+        let path = wire::endpoint(root)
+            .ok()?
+            .with_extension(format!("meters-{id}"));
+        let file = fs::File::open(path).ok()?;
+        if file.metadata().ok()?.len() != BYTES as u64 {
+            return None;
+        }
+        let raw = memmap2::MmapOptions::new().map_raw_read_only(&file).ok()?;
+        (raw.len() == BYTES && raw.as_ptr().cast::<AtomicU64>().is_aligned()).then_some(Self(raw))
     }
-    fn word(&self, index: usize) -> &AtomicU64 {
-        assert!(index < FRAMES * WORDS);
+    fn load(&self, index: usize) -> u64 {
+        assert!(index <= FRAMES * WORDS);
+        // SAFETY: only native aligned 64-bit loads on our x64/arm64 targets.
+        // No mutable reference or read-modify-write on the read-only view.
+        // The private mapping is always full sized and never truncated.
+        unsafe { (&*self.0.as_ptr().cast::<AtomicU64>().add(index)).load(SeqCst) }
+    }
+    pub fn latest(&self, revision: u64, doc: &Value, status: &mut Value) -> bool {
+        let seq = self.load(FRAMES * WORDS);
+        if seq == 0 {
+            return false;
+        }
+        let base = seq as usize % FRAMES * WORDS;
+        if self.load(base + 2) != revision {
+            return false;
+        }
+        let tick = self.load(base + 3);
+        let Some(tracks) = doc["tracks"].as_object() else {
+            return false;
+        };
+        let Some(levels) = self.read(seq, tracks) else {
+            return false;
+        };
+        status["tick"] = tick.into();
+        status["meters"] = levels;
+        true
+    }
+    fn word(&mut self, index: usize) -> &AtomicU64 {
+        assert!(index <= FRAMES * WORDS);
         // SAFETY: the page-aligned mapping outlives the returned reference.
         // Each in-bounds word starts at a multiple of eight and is accessed
         // exclusively through atomics. Never truncate a published mapping,
@@ -39,8 +75,8 @@ impl Ring {
         let offset = seq as usize % FRAMES * WORDS;
         if seq == 0
             || tracks.len() >= CAPACITY
-            || self.word(offset).load(SeqCst) != seq
-            || self.word(offset + 1).load(SeqCst) != (tracks.len() + 1) as u64
+            || self.load(offset) != seq
+            || self.load(offset + 1) != (tracks.len() + 1) as u64
         {
             return None;
         }
@@ -50,9 +86,7 @@ impl Ring {
         for (row, id) in ids.into_iter().chain(["master"]).enumerate() {
             let mut record = json!({});
             for (field, key) in FIELDS.iter().enumerate() {
-                let bits = self
-                    .word(offset + 2 + row * FIELDS.len() + field)
-                    .load(SeqCst);
+                let bits = self.load(offset + 4 + row * FIELDS.len() + field);
                 let value = f64::from_bits(bits);
                 if !value.is_finite() {
                     return None;
@@ -62,21 +96,37 @@ impl Ring {
             out[id] = record;
         }
         // A writer wrapping during the copy invalidates this entire sample.
-        (self.word(offset).load(SeqCst) == seq).then_some(out)
+        (self.load(offset) == seq).then_some(out)
     }
 }
 
 pub(super) struct Publisher {
     ring: Ring,
     path: PathBuf,
+    pub id: String,
     seq: u64,
 }
 impl Publisher {
     pub fn create(root: &Path) -> Option<Self> {
-        let path = wire::endpoint(root).ok()?.with_extension("meters-v1");
-        // The caller holds the exclusive project lock. Unlink any leftover
-        // name without altering pages still mapped by a reconnecting UI.
-        let _ = fs::remove_file(&path);
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).ok()?;
+        let id = format!("{:032x}", u128::from_le_bytes(nonce));
+        let endpoint = wire::endpoint(root).ok()?;
+        let path = endpoint.with_extension(format!("meters-{id}"));
+        // The project lock excludes another publisher. Clear only stale
+        // mappings for this endpoint. A surviving UI may still map one.
+        let prefix = format!("{}.meters-", endpoint.file_name()?.to_str()?);
+        for entry in fs::read_dir(endpoint.parent()?).ok()?.flatten() {
+            if let Some(tag) = entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(&prefix))
+                && tag.len() == 32
+                && tag.bytes().all(|c| c.is_ascii_hexdigit())
+            {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -87,10 +137,17 @@ impl Publisher {
         Some(Self {
             ring: Ring::map(&file)?,
             path,
+            id,
             seq: 0,
         })
     }
-    pub fn publish(&mut self, project: &Project, meters: &Value) -> Option<u64> {
+    pub fn publish(
+        &mut self,
+        project: &Project,
+        revision: u64,
+        tick: u64,
+        meters: &Value,
+    ) -> Option<u64> {
         let len = project.tracks.len() + 1;
         if len > CAPACITY || meters.as_object()?.len() != len {
             return None;
@@ -98,6 +155,8 @@ impl Publisher {
         self.seq = self.seq.wrapping_add(1).max(1);
         let offset = self.seq as usize % FRAMES * WORDS;
         self.ring.word(offset).store(0, SeqCst);
+        self.ring.word(offset + 2).store(revision, SeqCst);
+        self.ring.word(offset + 3).store(tick, SeqCst);
         self.ring.word(offset + 1).store(len as u64, SeqCst);
         for (row, id) in project
             .tracks
@@ -110,11 +169,12 @@ impl Publisher {
             for (field, key) in FIELDS.iter().enumerate() {
                 let bits = record[*key].as_f64()?.to_bits();
                 self.ring
-                    .word(offset + 2 + row * FIELDS.len() + field)
+                    .word(offset + 4 + row * FIELDS.len() + field)
                     .store(bits, SeqCst);
             }
         }
         self.ring.word(offset).store(self.seq, SeqCst);
+        self.ring.word(FRAMES * WORDS).store(self.seq, SeqCst);
         Some(self.seq)
     }
 }
@@ -137,24 +197,34 @@ mod tests {
         let doc = json!(p);
         let tracks = doc["tracks"].as_object().unwrap();
         let mut writer = Publisher::create(&root).unwrap();
-        let reader = Ring::open(&root).unwrap();
+        let reader = Ring::open(&root, &writer.id).unwrap();
         let level = json!({"left":0.5,"right":0.4,"peak":0.5,"load":15.1,"rms":0.3});
         let mut meters = json!({"master":level,"trk_b":level,"trk_a":level});
         meters["trk_a"]["left"] = json!(0.125);
-        assert_eq!(writer.publish(&p, &Value::Null), None);
-        let first = writer.publish(&p, &meters).unwrap();
+        assert_eq!(writer.publish(&p, 7, 123, &Value::Null), None);
+        let first = writer.publish(&p, 7, 123, &meters).unwrap();
         assert_eq!(reader.read(first, tracks).unwrap(), meters);
         for i in 1..=FRAMES {
             meters["master"]["load"] = json!(i as f64);
-            let seq = writer.publish(&p, &meters).unwrap();
+            let seq = writer.publish(&p, 7, 123, &meters).unwrap();
             assert_eq!(reader.read(seq, tracks).unwrap(), meters);
         }
         assert!(reader.read(first, tracks).is_none());
         meters["trk_b"]["peak"] = Value::Null;
-        assert_eq!(writer.publish(&p, &meters), None);
+        assert_eq!(writer.publish(&p, 7, 123, &meters), None);
         assert!(reader.read(writer.seq, tracks).is_none());
+        let mut status = json!({});
+        assert!(reader.latest(7, &doc, &mut status));
+        assert_eq!(status["tick"], 123);
+        assert!(!reader.latest(8, &doc, &mut status));
+        let old = writer.id.clone();
         drop(writer);
-        assert!(Ring::open(&root).is_none());
+        let second = Publisher::create(&root).unwrap();
+        assert_ne!(old, second.id);
+        assert!(Ring::open(&root, &second.id).is_some());
+        assert!(Ring::open(&root, "../bad").is_none());
+        drop(reader);
+        drop(second);
         fs::remove_dir(&root).unwrap();
     }
 }

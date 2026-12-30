@@ -13,6 +13,9 @@ pub struct Packet {
     pub audio: [Stereo; FRAMES],
     pub count: usize,
     pub end_frame: usize,
+    pub revision: usize,
+    pub submitted: Option<Instant>,
+    pub rate: u32,
     pub generation: usize,
     pub last: bool,
 }
@@ -22,6 +25,9 @@ impl Default for Packet {
             audio: [[0.; 2]; FRAMES],
             count: 0,
             end_frame: 0,
+            revision: 0,
+            submitted: None,
+            rate: 48000,
             generation: 0,
             last: false,
         }
@@ -29,6 +35,12 @@ impl Default for Packet {
 }
 pub struct Bus {
     pub queue: ArrayQueue<Packet>,
+    pub feeder: std::sync::OnceLock<thread::Thread>,
+    pub applied: AtomicUsize,
+    pub edit_callback_us: AtomicUsize,
+    pub estimated_output_us: AtomicUsize,
+    pub gap_frames: AtomicUsize,
+    pub silence: AtomicUsize,
     pub generation: AtomicUsize,
     pub playing: AtomicBool,
     pub done: AtomicBool,
@@ -50,6 +62,12 @@ impl Default for Bus {
     fn default() -> Self {
         Self {
             queue: ArrayQueue::new(DEPTH),
+            feeder: Default::default(),
+            applied: AtomicUsize::new(0),
+            edit_callback_us: AtomicUsize::new(0),
+            estimated_output_us: AtomicUsize::new(0),
+            gap_frames: AtomicUsize::new(0),
+            silence: AtomicUsize::new(0),
             generation: AtomicUsize::new(1),
             playing: AtomicBool::new(false),
             done: AtomicBool::new(false),
@@ -86,6 +104,7 @@ impl Bus {
 struct Reader {
     packet: Packet,
     index: usize,
+    zeros: usize,
 }
 impl Reader {
     fn read<T: cpal::Sample + cpal::FromSample<f32>>(
@@ -101,7 +120,9 @@ impl Reader {
             return;
         }
         let mut rendered = 0;
+        let mut longest = 0;
         let gain = bus.gain();
+        let out_size = out.len() / channels;
         for dst in out.chunks_exact_mut(channels) {
             if self.packet.generation != generation || self.index == self.packet.count {
                 if bus.generation.load(Acquire) != generation {
@@ -110,6 +131,7 @@ impl Reader {
                 let Some(packet) = bus.queue.pop() else {
                     if bus.playing.load(Acquire) {
                         bus.starved.fetch_add(1, Relaxed);
+                        bus.gap_frames.fetch_add(out_size - rendered, Relaxed);
                     }
                     break;
                 };
@@ -123,7 +145,30 @@ impl Reader {
                 bus.done.store(true, Release);
                 break;
             }
+            if self.index == 0 && self.packet.revision != bus.applied.load(Relaxed) {
+                if AUDIT && let Some(at) = self.packet.submitted {
+                    let delay = at.elapsed().as_micros() as usize;
+                    bus.edit_callback_us.store(delay, Relaxed);
+                    let driver = bus.latency.load(Relaxed);
+                    let offset = rendered * 1_000_000 / self.packet.rate as usize;
+                    let estimate = if driver == 0 {
+                        0
+                    } else {
+                        delay + driver + offset
+                    };
+                    bus.estimated_output_us.store(estimate, Relaxed);
+                }
+                bus.applied.store(self.packet.revision, Release);
+            }
             let frame = self.packet.audio[self.index];
+            if AUDIT {
+                if frame == [0.; 2] {
+                    self.zeros = self.zeros.saturating_add(1);
+                    longest = longest.max(self.zeros);
+                } else {
+                    self.zeros = 0;
+                }
+            }
             if channels == 1 {
                 dst[0] = T::from_sample(((frame[0] + frame[1]) * 0.5 * gain).clamp(-1., 1.))
             } else {
@@ -141,7 +186,13 @@ impl Reader {
                 }
             }
         }
+        if AUDIT {
+            bus.silence.fetch_max(longest, Relaxed);
+        }
         bus.frames.fetch_add(rendered, Relaxed);
+        if let Some(feeder) = bus.feeder.get() {
+            feeder.unpark()
+        }
     }
     fn callback<T: cpal::Sample + cpal::FromSample<f32>>(
         &mut self,
@@ -151,8 +202,8 @@ impl Reader {
         rate: u32,
     ) {
         let start = Instant::now();
-        let allocation = allocation_counter::measure(|| self.read(bus, out, channels));
-        bus.observe(start, allocation.count_total, out.len() / channels, rate);
+        let allocation = audit(|| self.read(bus, out, channels));
+        bus.observe(start, allocation, out.len() / channels, rate);
     }
 }
 impl Bus {
@@ -228,7 +279,7 @@ pub struct Output {
     _stream: Option<cpal::Stream>,
     #[cfg(windows)]
     _exclusive: Option<exclusive::Driver>,
-    pub label: String,
+    pub label: Arc<str>,
     pub rate: u32,
 }
 impl Output {
@@ -282,7 +333,7 @@ impl Output {
             _stream: Some(stream),
             #[cfg(windows)]
             _exclusive: None,
-            label,
+            label: label.into(),
             rate: cfg.sample_rate,
         })
     }
@@ -332,6 +383,33 @@ mod tests {
         assert_eq!(bus.allocations.load(Relaxed), 0);
         assert_eq!(bus.min_buffer.load(Relaxed), 16);
         assert_eq!(bus.max_buffer.load(Relaxed), 512);
+    }
+    #[test]
+    fn muted_probe_counts_pre_gain_silence_across_callbacks_and_queue_gaps_separately() {
+        let bus = Bus::default();
+        bus.volume.store(0f32.to_bits(), Relaxed);
+        bus.playing.store(true, Release);
+        let mut reader = Reader::default();
+        let mut packet = Packet {
+            submitted: Some(Instant::now()),
+            revision: 7,
+            generation: bus.generation.load(Acquire),
+            count: FRAMES,
+            audio: [[0.2; 2]; FRAMES],
+            ..Default::default()
+        };
+        packet.audio[23..99].fill([0.; 2]);
+        assert!(bus.queue.push(packet).is_ok());
+        let mut output = [1f32; 300];
+        reader.callback(&bus, &mut output[..100], 2, 48000);
+        assert_eq!(bus.applied.load(Acquire), 7);
+        assert_eq!(bus.silence.load(Relaxed), 27);
+        reader.callback(&bus, &mut output[100..], 2, 48000);
+        assert_eq!(bus.silence.load(Relaxed), 76);
+        assert_eq!(bus.starved.load(Relaxed), 1);
+        assert_eq!(bus.gap_frames.load(Relaxed), 22);
+        assert!(output.iter().all(|v| *v == 0.));
+        assert_eq!(bus.allocations.load(Relaxed), 0);
     }
     #[test]
     fn callback_source_rejects_waits_and_standard_locks() {

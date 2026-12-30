@@ -33,8 +33,63 @@ impl Backend {
         }
         out
     }
+    /// Vectorize across frames. Never reorder contributors or fuse multiply and add.
+    pub fn accumulate_stereo<const N: usize>(
+        self,
+        dst: &mut [[f64; 2]; N],
+        src: &[[f32; 2]; N],
+        gain: f64,
+    ) {
+        #[cfg(target_arch = "x86_64")]
+        if self.0 == Kind::Avx2 {
+            // SAFETY: only supported() can construct the Avx2 backend after detection.
+            unsafe { accumulate_avx(dst, src, gain) };
+            return;
+        }
+        for (d, s) in dst.iter_mut().zip(src) {
+            d[0] += f64::from(s[0]) * gain;
+            d[1] += f64::from(s[1]) * gain;
+        }
+    }
     pub fn native() -> Self {
         *Self::supported().last().unwrap()
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn accumulate_avx<const N: usize>(dst: &mut [[f64; 2]; N], src: &[[f32; 2]; N], gain: f64) {
+    let scale = _mm256_set1_pd(gain);
+    for (d, s) in dst.chunks_exact_mut(2).zip(src.chunks_exact(2)) {
+        // SAFETY: each chunk contains four contiguous values with no padding.
+        // The chunks do not alias. Loads and stores accept unaligned addresses.
+        unsafe {
+            let ptr = d.as_mut_ptr().cast::<f64>();
+            let input = _mm256_cvtps_pd(_mm_loadu_ps(s.as_ptr().cast::<f32>()));
+            let sum = _mm256_add_pd(_mm256_loadu_pd(ptr), _mm256_mul_pd(input, scale));
+            _mm256_storeu_pd(ptr, sum);
+        }
+    }
+    if N % 2 == 1 {
+        for (d, s) in dst[N - 1].iter_mut().zip(src[N - 1]) {
+            *d += f64::from(s) * gain;
+        }
+    }
+}
+
+#[test]
+fn stereo_mix_retains_scalar_rounding_and_tail() {
+    let src: [[f32; 2]; 65] =
+        std::array::from_fn(|i| [i as f32 * 0.023 - 0.7, -0.221 / (i + 1) as f32]);
+    let mix = |backend: Backend| {
+        let mut out = [[0.023, -0.934]; 65];
+        for gain in [0.923457891, -0.672182, 0.711] {
+            backend.accumulate_stereo(&mut out, &src, gain);
+        }
+        out.map(|p| p.map(f64::to_bits))
+    };
+    for b in Backend::supported() {
+        assert_eq!(mix(b), mix(Backend::SCALAR));
     }
 }
 

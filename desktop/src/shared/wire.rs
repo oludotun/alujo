@@ -23,7 +23,20 @@ pub(super) fn endpoint(root: &Path) -> Result<PathBuf> {
     {
         use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         let uid = rustix::process::geteuid().as_raw();
-        let dir = PathBuf::from(format!("/tmp/alujo-{uid}"));
+        let dir = if let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").filter(|d| !d.is_empty()) {
+            let runtime = PathBuf::from(dir);
+            let meta = runtime.symlink_metadata()?;
+            if !runtime.is_absolute()
+                || !meta.is_dir()
+                || meta.uid() != uid
+                || meta.mode() & 0o077 != 0
+            {
+                return Err(error("Expected a private XDG runtime directory"));
+            }
+            runtime.join("alujo")
+        } else {
+            PathBuf::from(format!("/tmp/alujo-{uid}"))
+        };
         match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
             Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
             _ => {}
@@ -106,8 +119,11 @@ fn read(input: &mut impl Read) -> Result<Value> {
     if n > MAX {
         return Err(error("Frame too large"));
     }
-    let mut buf = vec![0; n];
-    input.read_exact(&mut buf)?;
+    let mut buf = Vec::with_capacity(n.min(16384));
+    input.take(n as u64).read_to_end(&mut buf)?;
+    if buf.len() != n {
+        return Err(error("Truncated RPC payload"));
+    }
     Ok(serde_json::from_slice(&buf)?)
 }
 
@@ -224,6 +240,7 @@ mod tests {
         write(&mut buf, &msg).unwrap();
         assert_eq!(read(&mut buf.as_slice()).unwrap(), msg);
         assert!(read(&mut &buf[..buf.len() - 1]).is_err());
+        assert!(read(&mut (MAX as u32).to_le_bytes().as_slice()).is_err());
         assert!(read(&mut u32::MAX.to_le_bytes().as_slice()).is_err());
     }
 }

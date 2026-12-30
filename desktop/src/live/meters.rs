@@ -85,6 +85,7 @@ impl Analysis {
 pub struct Taps {
     levels: BTreeMap<String, Level>,
     fx: BTreeMap<String, Duration>,
+    parallel: bool,
     start: Instant,
     insert: Instant,
     range: std::ops::Range<usize>,
@@ -108,6 +109,7 @@ impl Taps {
                 .keys()
                 .map(|id| (id.clone(), Duration::ZERO))
                 .collect(),
+            parallel: false,
             start: Instant::now(),
             insert: Instant::now(),
             range: 0..usize::MAX,
@@ -120,6 +122,15 @@ impl Taps {
     }
     pub fn range(&mut self, start: usize, end: usize) {
         self.range = start..end
+    }
+    pub fn drain(&mut self, spare: &mut Self, key: &str) {
+        std::mem::swap(&mut self.levels, &mut spare.levels);
+        std::mem::swap(&mut self.fx, &mut spare.fx);
+        if spare.window.key == key
+            && (self.window.key != key || self.window.master.len() >= self.window.rate as usize / 2)
+        {
+            std::mem::swap(&mut self.window, &mut spare.window)
+        }
     }
     pub fn publish(&mut self, p: &Project, key: &str, analysis: &mut Analysis) {
         let rate = p.sample_rate;
@@ -180,7 +191,27 @@ impl Taps {
     }
 }
 impl engine::Monitor for Taps {
+    fn worker_start() {
+        priority::promote();
+    }
+    fn clock() -> u64 {
+        static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        BASE.get_or_init(Instant::now).elapsed().as_nanos() as u64
+    }
+    fn timings(&mut self, id: &str, render_ns: u64, source_ns: u64) {
+        self.parallel = true;
+        if let Some(l) = self.levels.get_mut(id) {
+            l.render += Duration::from_nanos(render_ns);
+            l.source += Duration::from_nanos(source_ns);
+        }
+    }
+    fn insert_time(&mut self, id: &str, ns: u64) {
+        if let Some(v) = self.fx.get_mut(id) {
+            *v += Duration::from_nanos(ns);
+        }
+    }
     fn begin(&mut self, id: &str) {
+        self.parallel = false;
         if self.levels.contains_key(id) {
             self.start = Instant::now()
         } else {
@@ -209,7 +240,9 @@ impl engine::Monitor for Taps {
             .min(samples.len());
         let slice = &samples[lo..hi];
         if let Some(l) = self.levels.get_mut(id) {
-            l.render += self.start.elapsed();
+            if !self.parallel {
+                l.render += self.start.elapsed();
+            }
             l.read(slice)
         }
         let target = if id == "master" {

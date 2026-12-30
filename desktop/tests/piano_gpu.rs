@@ -137,17 +137,33 @@ fn notes_to_gpu_completion() {
     let view = target.create_view(&Default::default());
     let ctx = egui::Context::default();
     let mut roll = Piano::default();
+    let scroll = std::env::var_os("ALUJO_PIANO_SCROLL").is_some();
     let mut draw = |index: usize| {
-        let input = egui::RawInput {
+        let mut input = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(
                 Pos2::ZERO,
                 vec2(WIDTH as f32, HEIGHT as f32),
             )),
             ..Default::default()
         };
+        if scroll {
+            let dir = if index % 240 < 120 { 1. } else { -1. };
+            input.events.extend([
+                egui::Event::PointerMoved(egui::pos2(640., 400.)),
+                egui::Event::Zoom(1.0 + 0.008 * dir),
+                egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Trackpad,
+                    delta: vec2(-4. * dir, 0.),
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ]);
+        }
         let output = ctx.run_ui(input, |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
                 let tick = (index as i64 * PPQ / 30) % (64 * PPQ);
+                roll.sync(0, tick, true);
                 roll.show(ui, &p, "clp_keys", MINT, tick);
             });
         });

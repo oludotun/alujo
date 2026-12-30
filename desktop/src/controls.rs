@@ -91,7 +91,8 @@ impl App {
             let base = ui
                 .data(|d| d.get_temp::<u64>(revision))
                 .unwrap_or(self.client.revision);
-            self.client.edit_at(
+            self.submit_at(
+                "track_properties",
                 base,
                 vec![json!({"op":"track.update","id":track,"value":{(field):v}})],
             );
@@ -138,7 +139,7 @@ impl App {
                     |ui| {
                         for n in [1, 2, 4, 8, 16] {
                             if ui.button(if n == 1 { "1 bar".into() } else { format!("{n} bars") }).clicked() {
-                                self.client.edit(vec![
+                                self.submit_command("clip_settings",vec![
                                     json!({"op":"clip.update","id":self.clip,"value":{"loop_ticks":bar*n,"length":c.length.max(bar*n)}}),
                                 ]);
                                 ui.close()
@@ -261,7 +262,7 @@ impl App {
                                 r.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, filled, &name));
                                 if r.clicked() && at < period {
                                     self.pick(cid, false);
-                                    self.client.edit(step(&p, c, at, key));
+                                    self.submit_command("edit_notes",step(&p, c, at, key));
                                     if !filled {
                                         self.client.command(json!({"op":"audition","track":id,"key":key,"velocity":0.7}))
                                     }
@@ -334,7 +335,8 @@ impl App {
                 let base = ui
                     .data(|d| d.get_temp::<u64>(cache.with("base")))
                     .unwrap_or(self.client.revision);
-                self.client.edit_at(
+                self.submit_at(
+                    "track_properties",
                     base,
                     vec![json!({"op":"track.update","id":id,"value":{"name":name}})],
                 )
@@ -350,7 +352,8 @@ impl App {
                 ] {
                     ui.label(label);
                     if let Some(n) = number(ui, label, v, lo..=hi, unit) {
-                        self.client.edit_at(
+                        self.submit_at(
+                            "track_properties",
                             rev,
                             vec![json!({"op":"track.update","id":id,"value":{(field):n}})],
                         )
@@ -372,7 +375,7 @@ impl App {
             } else {
                 ui.colored_label(col, name);
             }
-            let bar = p.bar_ticks(c.at) as f64;
+            let origin = p.bar_position(c.at);
             Grid::new("clip fields").min_col_width(72.).show(ui, |ui| {
                 for (label, field, value, offset) in [
                     ("Start bar", "at", c.at, 1.),
@@ -383,13 +386,13 @@ impl App {
                     if let Some(v) = number(
                         ui,
                         label,
-                        value as f64 / bar + offset,
+                        if offset==1. {origin+1.} else {p.bar_position(c.at+value)-origin},
                         if offset == 0. { 0.001 } else { 1. }..=10000.,
-                        if offset == 1. { "" } else if value as f64 == bar { " bar" } else { " bars" },
+                        if offset == 1. { "" } else if value == p.bar_at(c.at).2 { " bar" } else { " bars" },
                     ) {
-                        self.client.edit_at(
+                        self.submit_at("clip_settings",
                             rev,
-                            vec![json!({"op":"clip.update","id":self.clip,"value":{(field):((v-offset)*bar).round()as i64}})],
+                            vec![json!({"op":"clip.update","id":self.clip,"value":{(field):if offset==1. {p.bar_tick(v-1.)} else {(p.bar_tick(origin+v)-c.at).max(1)}}})],
                         )
                     }
                     ui.end_row()
@@ -401,9 +404,12 @@ impl App {
                     self.button(ui, "unique", "Make unique", false);
                 }
                 if c.loop_ticks.is_some() && ui.button("Unloop").clicked() {
-                    self.client.edit(vec![
-                        json!({"op":"clip.update","id":self.clip,"value":{"loop_ticks":null}}),
-                    ])
+                    self.submit_command(
+                        "clip_settings",
+                        vec![
+                            json!({"op":"clip.update","id":self.clip,"value":{"loop_ticks":null}}),
+                        ],
+                    )
                 }
             });
         }
@@ -441,12 +447,12 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.strong("Song structure");
                 if ui.button("+ Section").clicked() {
-                    self.client.edit(vec![
-                        json!({"op":"section.create","value":{"at":tick,"length":bar*4,"name":format!("Part {}",p.sections.len()+1)}}),
+                    self.submit_command("song_map",vec![
+                        json!({"op":"section.create","value":{"at":tick,"length":p.bar_tick(p.bar_position(tick)+4.)-tick,"name":format!("Part {}",p.sections.len()+1)}}),
                     ])
                 }
                 if ui.button("+ Marker").clicked() {
-                    self.client.edit(vec![
+                    self.submit_command("song_map",vec![
                         json!({"op":"marker.create","value":{"at":tick,"name":format!("Cue {}",p.markers.len()+1)}}),
                     ])
                 }
@@ -457,11 +463,11 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 for (id, s) in sections {
                     if ui
-                        .selectable_label(&self.section_key == id, format!("{}  ·  bar {}", s.name, 1 + s.at / bar))
+                        .selectable_label(&self.section_key == id, format!("{}  ·  bar {}", s.name, 1 + p.bar_at(s.at).0))
                         .clicked()
                     {
                         self.section_key = id.clone();
-                        self.section_at = s.at / bar + 1;
+                        self.section_at = p.bar_at(s.at).0+1;
                     }
                 }
             });
@@ -470,18 +476,18 @@ impl App {
                     ui.label("Move to bar");
                     ui.add(DragValue::new(&mut self.section_at).range(1..=10000));
                     if ui.button("Move section").clicked() {
-                        let ops = section(&p, &self.section_key, (self.section_at - 1) * bar, self.move_tempo);
+                        let ops = section(&p, &self.section_key, p.bar_tick((self.section_at-1) as f64), self.move_tempo);
                         if !ops.is_empty() {
-                            self.client.edit(ops)
+                            self.submit_command("song_map",ops)
                         }
                     }
-                    if let Some(n) = number(ui, "Section length", s.length as f64 / bar as f64, 1.0..=10000., " bars") {
-                        self.client.edit(vec![
-                            json!({"op":"section.update","id":self.section_key,"value":{"length":n.round()as i64*bar}}),
+                    if let Some(n) = number(ui, "Section length", p.bar_position(s.at+s.length)-p.bar_position(s.at), 1.0..=10000., " bars") {
+                        self.submit_command("song_map",vec![
+                            json!({"op":"section.update","id":self.section_key,"value":{"length":p.bar_tick(p.bar_position(s.at)+n)-s.at}}),
                         ])
                     }
                     if ui.button("Remove label").clicked() {
-                        self.client.edit(vec![json!({"op":"section.delete","id":self.section_key})])
+                        self.submit_command("song_map",vec![json!({"op":"section.delete","id":self.section_key})])
                     }
                 });
             }
@@ -500,7 +506,7 @@ impl App {
                                     scale: scale.into(),
                                 });
                                 keys.sort_by_key(|k| k.at);
-                                self.client.edit(vec![json!({"op":"key.write","value":keys})]);
+                                self.submit_command("song_map",vec![json!({"op":"key.write","value":keys})]);
                                 ui.close()
                             }
                         }
@@ -520,7 +526,7 @@ impl App {
                                     ..Default::default()
                                 });
                                 list.sort_by_key(|c| c.at);
-                                self.client.edit(vec![json!({"op":"chord.write","value":list})]);
+                                self.submit_command("song_map",vec![json!({"op":"chord.write","value":list})]);
                                 ui.close()
                             }
                         }
@@ -537,7 +543,7 @@ impl App {
                                 denominator,
                             });
                             m.sort_by_key(|v| v.at);
-                            self.client.edit(vec![json!({"op":"meter.write","value":m})]);
+                            self.submit_command("song_map",vec![json!({"op":"meter.write","value":m})]);
                             ui.close()
                         }
                     }
@@ -550,17 +556,17 @@ impl App {
                         ..Default::default()
                     });
                     t.sort_by_key(|v| v.at);
-                    self.client.edit(vec![json!({"op":"tempo.write","value":t})])
+                    self.submit_command("song_map",vec![json!({"op":"tempo.write","value":t})])
                 }
             });
             ui.horizontal_wrapped(|ui| {
                 ui.label("Tempo");
                 for (i, t) in p.tempo.iter().enumerate() {
-                    ui.label(format!("Bar {}", 1 + t.at / bar));
-                    if let Some(v) = number(ui, "Tempo", t.bpm, 10.0..=999., " bpm") {
+                    ui.label(format!("Bar {}", p.bar_at(t.at).0 + 1));
+                    if let Some(v) = number(ui, "Tempo", t.bpm.as_bpm(), 10.0..=999., " bpm") {
                         let mut list = p.tempo.clone();
-                        list[i].bpm = v;
-                        self.client.edit(vec![json!({"op":"tempo.write","value":list})])
+                        list[i].bpm = alujo_time::MicroBpm::from_bpm(v);
+                        self.submit_command("song_map",vec![json!({"op":"tempo.write","value":list})])
                     }
                 }
             });
@@ -568,7 +574,7 @@ impl App {
                 ui.label("Chords");
                 for ch in &p.chords {
                     if ui
-                        .button(format!("{} {} · {}", NAMES[ch.root as usize], ch.quality, ch.at / bar + 1))
+                        .button(format!("{} {} · {}", NAMES[ch.root as usize], ch.quality, p.bar_at(ch.at).0+1))
                         .clicked()
                     {
                         self.client.command(json!({"op":"locate","tick":ch.at}))
@@ -582,7 +588,7 @@ impl App {
                         self.client.command(json!({"op":"locate","tick":m.at}))
                     }
                     if ui.small_button("×").clicked() {
-                        self.client.edit(vec![json!({"op":"marker.delete","id":k})])
+                        self.submit_command("song_map",vec![json!({"op":"marker.delete","id":k})])
                     }
                 }
             });
