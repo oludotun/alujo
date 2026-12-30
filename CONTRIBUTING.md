@@ -22,4 +22,6 @@ The time, DSP and kernel crates inherit the workspace Clippy rules. They ban pla
 
 The maths test reads checked-in inputs and expected results as hexadecimal IEEE 754 bit patterns. To regenerate them, install `mpmath==1.3.0` in an isolated Python environment and run `python tools/math_vectors.py`. Normal builds and tests do not require mpmath.
 
+For combined builds on Windows, run `python tools/check_math_isolation.py` and `cargo test --manifest-path lab/Cargo.toml --workspace --locked`. These check the resolved maths features and the live fixture hash with the UI selected. Keep the [vendored sources](vendor/alujo-libm/README.md) separate from application changes.
+
 Investigate a changed reference hash before updating it. Document intentional audio changes and bump the engine version. Keep the core free of GPL dependencies. Declare licences in each crate manifest, commit the lockfile and run cargo-deny for dependency changes.

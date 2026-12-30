@@ -16,9 +16,11 @@ The script checks out the [Clack gain example](https://github.com/prokopyl/clack
 
 The benchmark measures one chain per child. Each row gives backend, format, frames, instance count, median, 99th percentile and maximum microseconds for 1,000 synchronous round trips following 50 warmups. Every output block must equal the varying unity-gain input. The direct host uses a file mapping and two auto-reset events. The plughost test uses its own helper and shared transport. Both keep blocking work off the device thread.
 
-The default device must support stereo or more channels in float32. The callback reads the offline fixture from memory. It records the native stereo bus before summing an optional plugin return and before silencing the output. It counts backend errors and reports predicted playback gaps exceeding 2 ms beyond the previous buffer duration. Silence primes the device for 250 ms and startup gaps are reported separately. The optional `play` command makes the fixture audible.
+The default device must support stereo or more channels in float32. Setup prepares the event lists, six one-shot samples, delay lines and capture space. After at least 250 ms of silence the callback generates the live graph on its own thread. Unused frames carry over to the next callback. It records the native bus before adding the optional plugin return and muting the monitor. The optional `play` command makes the fixture audible.
 
-Stress alternates CLAP and VST3 helpers 100 times per backend. Each plays five processed blocks through a one-block mailbox. After submitting the last block the control thread kills the helper and checks for continued callback progress. Native PCM must match the offline reference over the capture. These tests do not measure analog output or prove live graph performance.
+After stopping the stream the lab renders the same duration offline in scalar mode and compares hashes. It reports generated blocks, minimum and maximum device sizes, peak processing time, overruns, non-finite node flags, backend errors and predicted playback gaps greater than 2 ms beyond the previous buffer duration. Startup gaps are reported separately.
+
+Stress alternates CLAP and VST3 helpers 100 times per backend. Each plays five processed blocks through a one-block mailbox. After submitting the last block the control thread kills the helper and checks for continued callback progress. Native PCM must match the offline reference over the capture. This test stops the helper after a return. [Mid-call crash testing](../docs/spec/phase-00.md#before-phase-4) remains due before Phase 4. Neither test measures analog output.
 
 ## UI
 

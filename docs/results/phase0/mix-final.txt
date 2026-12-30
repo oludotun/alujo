@@ -1,0 +1,3 @@
+Backend(Scalar) send_ns=3.54 return_ns=116.46 per_tap_return_ns=406.66
+Backend(Sse2) send_ns=3.79 return_ns=121.79 per_tap_return_ns=372.50
+Backend(Avx2) send_ns=2.55 return_ns=61.60 per_tap_return_ns=1612.61

@@ -4,7 +4,7 @@ Accepted on 30 December 2026.
 
 ## Context
 
-The [clean-build matrix](https://github.com/oludotun/alujo/actions/runs/52715394600) tests one fixed 60-second native graph on four target systems. It does not exercise every future instrument, graph or export path.
+The [clean-build matrix](https://github.com/oludotun/alujo/actions/runs/52722915529) tests one fixed 60-second native graph on four target systems. It does not exercise every future instrument, graph or export path.
 
 ## Decision
 

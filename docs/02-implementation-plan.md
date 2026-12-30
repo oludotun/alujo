@@ -41,7 +41,7 @@ A **verified export** uses only D1, D2 and stored D3–D5 material, and writes a
 
 Engine rules for D2, enforced by lint and CI:
 
-- No platform maths functions (`sin`, `exp`, `pow`) in DSP code. Use the pure-Rust `libm` crate or in-house polynomials built from add and multiply.
+- No platform maths functions (`sin`, `exp`, `pow`) in DSP code. Use the [private Rust maths package](../vendor/alujo-libm/README.md). Its Cargo identity and feature set are independent of UI libraries.
 - No implicit or explicit fused multiply-add. Rust does not fuse by default; ban `mul_add`.
 - Fixed 8-lane SIMD width on every CPU, with a scalar version that must match bit for bit.
 - Fixed internal block of 64 frames, whatever the audio device asks for.
@@ -243,7 +243,7 @@ Known limits, stated in the UI:
 
 ## 7. Phases
 
-Each phase ends in something usable and has a gate. Do not start the next phase with a failed gate. The numeric targets are proposals to confirm in phase 0.
+Each product phase has an exit test. Phase 0 checks apply at the milestone that first depends on them. Confirm the proposed F10 budgets on the reference laptop before Phase 2.
 
 ### Phase 0: Prove the risky parts
 
@@ -254,9 +254,17 @@ No catalogue features. Three experiments and the project skeleton.
 - **UI test:** the same arrangement and piano roll screen in egui and Slint, 100 tracks and 10,000 notes.
 - **Plugin test:** one CLAP and one VST3 plugin in a separate process. Compare plughost with clack plus the VST3 SDK.
 
-**Gate.** Match each rate across the four targets, 1, 2, 8 and 24 workers, both arithmetic modes and all four device sizes. Require p99 below 8 ms on the reference integrated GPU and no native dropouts during 100 helper terminations.
+#### When each Phase 0 check is due
 
-**Status on 30 December 2026.** The [results](results/phase0/README.md) establish reproducibility for the fixture. They also document the limits of the Windows experiments. Keep Phase 1 on hold pending reference hardware and remaining acceptance work. The decisions cover [arithmetic](decisions/0001-native-arithmetic.md), [UI rendering](decisions/0002-ui.md), [plugin hosting](decisions/0003-plugin-host.md) and [D2 scope](decisions/0004-reproducibility.md).
+| Before | Evidence required |
+| --- | --- |
+| **Phase 1 — headless studio** | Run a bounded graph with parallel mixing and effects. Match the saved PCM at all three rates across four targets, 1, 2, 8 and 24 workers, both arithmetic modes and all four device sizes. Measure block SIMD and full renders against scalar. Generate audio in the device callback and compare the capture with offline PCM. Keep native maths isolated in a combined UI and host build. |
+| **Phase 2 — desktop** | Select the 8-core, 16 GB reference laptop, confirm F10 and measure integrated graphics for five minutes with p99 below 8 ms. Complete screen-reader, IME, trackpad, pen, scaling and window checks. |
+| **Phase 4 — plugins** | Confirm that the child is inside plugin processing when terminated. Repeat 100 times per backend across CLAP and VST3 while native playback continues. Require matching native audio and zero detected dropouts. |
+| **Public launch** | Complete the trademark search, including the Nigerian registry and similarity review. Record the name decision before launch. Keep Alujo and the personal repository during development. |
+
+The headless entry checks passed on the Phase 0 fixture. Only the first row controls entry to Phase 1. The later checks can proceed independently. See the [test procedures](spec/phase-00.md#gate-procedure), [measurements](results/phase0/README.md) and decisions on [arithmetic](decisions/0001-native-arithmetic.md), [UI rendering](decisions/0002-ui.md), [plugin hosting](decisions/0003-plugin-host.md) and [D2 scope](decisions/0004-reproducibility.md).
+
 **If the hash gate fails:** find the offending operation first. If it cannot be fixed at acceptable speed, reduce D2 to "identical per platform" and change the public promise.
 
 ### Phase 1: Headless studio

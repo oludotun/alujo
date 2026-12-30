@@ -3,6 +3,8 @@
 **Outcome:** a producer can make a beat by hand, and see an agent's edits arrive in the same project.
 **Features:** TP-1, TP-3, TP-5, AR-1, AR-7, MI-1, MI-2, MI-3, MI-9, MX-1, MX-2, MX-5, MX-6, BR-1, UX-1, UX-2, UX-4, UX-12
 
+**[Entry checks](phase-00.md#before-phase-2)** — Select the reference laptop, confirm F10 and finish integrated GPU, accessibility and physical input checks.
+
 ## Design
 
 ### Screen layout

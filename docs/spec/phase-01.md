@@ -3,6 +3,8 @@
 **Outcome:** an agent or script can make, inspect and export a complete simple song without a UI, and anyone can replay it to the same audio.
 **Features:** TP-2, TP-4, TP-7, MX-3, IN-1, IN-2, IN-3, FX-1, IO-1, IO-2, IO-3, AI-1, AI-2, AI-3, AI-4, AI-5, AI-18, SR-1
 
+**[Entry checks](phase-00.md#before-phase-1)** — Verify native graph scheduling, measured SIMD performance, live synthesis and isolated maths.
+
 ## Design
 
 ### Command line

@@ -1,7 +1,7 @@
 # Foundations: shared by every phase
 
 This document defines what more than one phase relies on. The phase documents refer to it by section, for example "F4".
-The reasons behind the main choices are in the [plan](../02-implementation-plan.md). Numbers marked *proposed* are confirmed or changed in phase 0.
+The reasons behind the main choices are in the [plan](../02-implementation-plan.md). Confirm or update the proposed F10 budgets before Phase 2.
 
 ## F1. How the phase documents work
 
@@ -36,6 +36,8 @@ Versions read from crates.io on 30 December 2026. Pin exact versions in `Cargo.l
 | Plugin hosting | `clack-host` 0.2, `vst3` 0.3 | MIT/Apache | Outside it (level D3) |
 | Decoding | `symphonia` 0.6 | MPL-2.0 | Only at import; the decoded PCM is stored |
 | MIDI files | `midly` 0.5 | Unlicense | Yes, no floating point involved |
+| Software maths | [`alujo-libm` 0.2.16](../../vendor/alujo-libm/README.md) | MIT, [upstream notices](../../vendor/alujo-libm/LICENSE.txt) | Yes |
+| Offline workers | `rayon` 1.12 and `rayon-core` 1.13, with `either`, `crossbeam-deque`, `crossbeam-epoch` and `crossbeam-utils` | MIT/Apache | Offline only, with ordered reduction |
 | Hashing | `blake3` 1.8 | CC0/Apache | Yes |
 | Lock-free queues | `rtrb` 0.4, `crossbeam-deque` 0.8 | MIT/Apache | Yes |
 | Schemas | `serde_json` 1, `schemars` 1.2 | MIT/Apache, MIT | Yes, with the `float_roundtrip` feature |
@@ -56,7 +58,7 @@ Versions read from crates.io on 30 December 2026. Pin exact versions in `Cargo.l
 
 1. **Allowed on `f32` and `f64`:** `+ - * /`, `sqrt`, comparisons, and conversions with `as`. IEEE 754 defines these exactly.
 2. **Banned by lint in `dsp`, `kernel`, `devices`:** `mul_add`; every `std` maths method (`sin`, `exp`, `powf`, `ln`, `tanh` and so on); `f32::min`, `f32::max` and `clamp` (the sign of zero is not fixed); iteration over `HashMap` or `HashSet`; reading the clock or thread ID.
-3. **`dsp::math`** supplies `sin`, `cos`, `tan`, `exp`, `exp2`, `ln`, `log2`, `pow`, `tanh`, `atan2`, `min`, `max`, `clamp`. The `f32` versions compute in `f64` and round once. Target error: at most 1 ulp for `f32`. The `f64` versions use the `libm` crate at a pinned version with architecture-specific code disabled.
+3. **`dsp::math`** supplies `sin`, `cos`, `tan`, `exp`, `exp2`, `ln`, `log2`, `pow`, `tanh`, `atan2`, `min`, `max`, `clamp`. The `f32` versions compute in `f64` and round once. Target error: at most 1 ulp for `f32`. The double-precision versions use [alujo-libm](../../vendor/alujo-libm/README.md), a private copy of libm 0.2.16 with no selectable features. The UI can enable its own registry package’s architecture features independently.
 4. **`dsp::simd::F32x8`** exposes only add, subtract, multiply, divide, square root, compare, select, and integer conversion. Reciprocal and reciprocal-square-root estimates are never exposed, because CPU makers return different bits. Horizontal sums use one fixed tree: `((0+1)+(2+3))+((4+5)+(6+7))`.
 5. **CPU state.** Audio drivers can change rounding or subnormal flags. Every engine thread, including the device callback, sets the floating-point control register to its default on entry and restores it on exit. Debug builds check it per block.
 6. **Subnormals.** Recursive filters, envelopes and delay feedback replace values below 1e-20 with zero once per block.
@@ -286,7 +288,7 @@ Live playback from the middle of a song follows quick-mode rules. Verified expor
 
 ## F10. Performance budgets (*proposed*)
 
-Reference machine: 8-core laptop with integrated graphics and 16 GB of memory. The owner retained this target on 30 December 2026 and explicitly deferred model selection. The 16-core, 64 GB ZBook is for preliminary measurements only. Keep the budgets proposed until the reference tests are run.
+Reference machine: 8-core laptop with integrated graphics and 16 GB of memory. The owner retained this target on 30 December 2026 and explicitly deferred model selection. The 16-core, 64 GB ZBook is for preliminary measurements only. Keep the budgets proposed until the reference tests before Phase 2.
 
 | Item | Budget |
 |---|---|

@@ -68,6 +68,48 @@ def verify_callbacks(golden):
     print("Captured PCM and final crash-run counters match the report.")
 
 
+def verify_live(golden):
+    text = (RESULTS / "live-final.txt").read_text(encoding="ascii")
+    data = dict(re.findall(r"(\w+)=(\w+)", text))
+    rate, frames = int(data["rate"]), int(data["frames"])
+    require(data["hash"] == data["offline_hash"] == golden[rate], "Live PCM drift")
+    require(frames == 60 * rate and int(data["live_blocks"]) == (frames + 63) // 64,
+            "Live graph did not generate the full capture")
+    size = int(data["min_frames"])
+    require(size == int(data["max_frames"]) and frames == size * int(data["callbacks"]),
+            "Inconsistent fixed-size device capture")
+    require(all(data[key] == "0" for key in
+                ("node_faults", "overruns", "errors", "gaps_over_2ms", "plugin_blocks")),
+            "Live capture fault or plugin return")
+    require(0 < int(data["peak_callback_us"]) * rate <= size * 1_000_000,
+            "Callback exceeded its device period")
+    print("Live generation, timing and scalar reference match the golden capture.")
+
+
+def verify_speed(golden):
+    for variant in ("before", "after"):
+        path = RESULTS / f"render-{variant}.txt"
+        header, _, *rows = path.read_text(encoding="ascii").splitlines()
+        require(header.endswith(golden[48000]), "Timed render PCM drift")
+        expected = set(itertools.product([1, 2, 8, 24], ["false", "true"]))
+        for row in rows:
+            workers, mode, *times = row.split()
+            expected.remove((int(workers), mode))
+            median, multiple, low, high = map(float, times)
+            require(0 < low <= median <= high and math.isfinite(high)
+                    and abs(60000 / median - multiple) < 0.06, f"Bad timing {row}")
+        require(not expected, f"Missing timings {expected}")
+    rows = (RESULTS / "mix-final.txt").read_text(encoding="ascii").splitlines()
+    require(len(rows) == 3, "Missing block benchmark")
+    for name, row in zip(("Scalar", "Sse2", "Avx2"), rows, strict=True):
+        require(row.startswith(f"Backend({name}) "), "Unexpected backend")
+        values = dict(re.findall(r"(\w+)=([0-9.]+)", row))
+        require(set(values) == {"send_ns", "return_ns", "per_tap_return_ns"}
+                and all(math.isfinite(float(v)) and float(v) > 0 for v in values.values()),
+                f"Bad block timing {row}")
+    print("Both render benchmarks and all block timings are present.")
+
+
 def verify_ui():
     with (RESULTS / "gpu.csv").open(newline="") as src:
         rows = list(csv.DictReader(src))
@@ -88,6 +130,9 @@ def verify_ui():
 
 
 if __name__ == "__main__":
-    verify_callbacks(verify_matrix())
+    golden = verify_matrix()
+    verify_live(golden)
+    verify_speed(golden)
+    verify_callbacks(golden)
     verify_plugin_timings()
     verify_ui()
