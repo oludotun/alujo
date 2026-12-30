@@ -15,6 +15,10 @@ use std::{
 
 const EXE: &str = env!("CARGO_BIN_EXE_alujo-desktop");
 fn fixture(label: &str) -> PathBuf {
+    locked_fixture(label).0
+}
+
+fn locked_fixture(label: &str) -> (PathBuf, Store) {
     let root = std::env::temp_dir().join(format!(
         "alujo-desktop-{label}-{}-{}",
         std::process::id(),
@@ -23,8 +27,8 @@ fn fixture(label: &str) -> PathBuf {
     let mut p = Project::default();
     p.tracks.insert("trk_l".into(), Track::default());
     p.tracks.insert("trk_r".into(), Track::default());
-    drop(Store::create(&root, p).unwrap());
-    root
+    let store = Store::create(&root, p).unwrap();
+    (root, store)
 }
 
 fn wait(c: &mut Client, done: impl Fn(&Client) -> bool) {
@@ -197,8 +201,9 @@ fn conflict_resolution_and_named_versions() {
 
 #[test]
 fn engine_open_failure_displays_reason_and_retries() {
-    let root = fixture("busy");
-    let other = Store::open(&root, false).unwrap();
+    // Keep the original writer. Concurrent process launches on Unix can
+    // briefly retain a descriptor across a drop and immediate reacquire.
+    let (root, other) = locked_fixture("busy");
     let mut client = Client::with_executable(&root, Path::new(EXE));
     wait(&mut client, |c| {
         c.offline
