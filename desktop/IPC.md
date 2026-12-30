@@ -1,0 +1,109 @@
+# Desktop project sharing
+
+Open the song in Alujo. Each project gets one engine process. A second
+desktop window opening the same folder joins the existing engine. Agents
+can join from a terminal using the same executable.
+
+## Connected MCP
+
+Configure a stdio client with the absolute path to the desktop executable
+as its command. Pass three arguments, in order, `--connect`, the project
+directory and `--mcp`. For a paired CLI and desktop installation, running
+`alujo mcp DIR --connect` starts that same sibling executable. The CLI
+does not search the song folder for a program to run.
+
+The MCP session uses the existing eight tools and validates every tool
+call before dispatch. Preview and apply use the current journal owner
+and default to the author `agent` in connected mode. Render and analysis
+occupy the engine request queue while running, so large jobs can delay
+other clients. After an engine restart the UI reconnects automatically.
+Start a new MCP session to reconnect an external agent.
+
+## Direct scripting
+
+```powershell
+$project = 'D:\Music\First beat'
+$engine = '.\desktop\target\release\alujo-desktop.exe'
+@(
+  '{"method":"summary"}'
+  '{"method":"history","params":{"author":"desktop","limit":10}}'
+  '{"author":"arranger","ops":[{"op":"marker.create","value":{"name":"Try a fill","at":61440}}]}'
+) | & $engine --connect $project
+```
+
+The third request adds a marker. Omit it when checking an existing song.
+Input is one UTF-8 JSON object or operation array per line. Every line gets
+one response with a result or error object. The bridge exits at EOF. It
+connects only to an already running engine. Standalone CLI commands and
+`alujo mcp DIR` still acquire their own project lock.
+
+A batch accepts an optional author (default "agent"), optional numeric base
+revision and required ops array. Omitted base means the latest revision
+when the engine receives the message. Read the revision first and pass it
+back as base when an edit depends on what you saw. An author is a history
+label supplied by the caller. It does not authenticate a person. A successful
+result includes the committed revision, hash and diff. Store validates and
+syncs the whole batch before acknowledgement. On E_CONFLICT read history
+and resolve the implicated fields. When a connection dies mid-commit,
+inspect history before retrying. The first attempt may have succeeded.
+
+| Bridge method | Parameters | Result |
+|---|---|---|
+| summary | none | revision, project_hash and warnings |
+| subscribe | none | project, revision, hash, history, warnings and engine pid |
+| sync | revision | up to 128 ordered batches since that revision, head revision and live status |
+| history | optional author, after revision and limit | chronological history after the cursor, filtered by exact author, up to 1,000 items |
+| apply | a batch object | same as a bare batch, with Store's default local author when omitted |
+| checkpoint | none | snapshot and current summary |
+| restore | name and base | create an undoable revision from a named version at the supplied current base |
+| import | path | import audio, MIDI, SF2 or SFZ from a path readable by the engine |
+| transport | op and parameters | enqueue transport commands, e.g. play, pause or stop. Inspect status for device failures. |
+
+Use the version.name operation to label a revision. Restoring preserves
+the version directory and previous journal entries. Old takes stay
+accessible. Every normal edit and restoration is undoable. The desktop
+keeps the drag's original base revision through pointer release. Choosing
+Keep mine resubmits those operations at the revision that reported the
+conflict. A further overlap can conflict again. Choosing Keep theirs drops
+the pending request.
+
+## Process boundary
+
+The engine acquires the journal lock before creating the listener. On
+Windows it creates an owner-only named pipe with a fresh name, publishes
+the endpoint under the user's local app data and the client checks the
+server PID. On Unix it uses a filesystem socket under a mode 0700
+directory owned by the effective user. All clients with access to that
+user session are trusted to edit the song. There is no TCP server.
+
+The bridge wraps requests in JSON-RPC 2.0 with integer IDs. Each message
+starts with the UTF-8 payload length as a little-endian u32. The maximum
+is 128 MiB per message. The initial hello call negotiates version 1.
+Subscriptions use a revision cursor. Apply each batch's ordered changes
+and verify its before values. Compare the Project hash at least every 100
+batches. On missing batches, wrong preconditions or a mismatched hash,
+discard the mirror and subscribe again. The initial snapshot is checked
+too.
+
+The client polls on its own thread at 16 ms intervals and immediately
+after edits. This build carries meter snapshots in the same local socket
+responses, with a latest-only queue on the UI side. The F9 shared-memory
+meter ring is outstanding. If the engine exits, the desktop reconnects
+or starts the engine again and re-subscribes. The engine checkpoints
+and exits after the last client has been absent for two seconds. The
+grace period is fixed in this build.
+
+## Reproduction
+
+```powershell
+cargo test --manifest-path desktop/Cargo.toml --release --lib shared -- --nocapture
+cargo test --manifest-path desktop/Cargo.toml --release --test shared -- --nocapture
+```
+
+The release replica test checks one million serialised level deltas
+against a separately updated project, including 10,000 periodic hashes.
+It measures the replica algorithm in memory. The integration tests start
+the actual executable, kill an engine, test recovery and verify 1,000 edits
+through the desktop client plus 1,000 from the agent process against a
+second replica and full disk replay. The UI edits are scripted via the
+desktop client API. No pointer input is simulated.

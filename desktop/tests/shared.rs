@@ -1,0 +1,344 @@
+//! Exercise the installed command boundary, not an in-process imitation.
+use alujo_desktop::shared::Client;
+use alujo_studio::{
+    model::{Project, Track},
+    store::Store,
+};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, BufReader, Write},
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
+const EXE: &str = env!("CARGO_BIN_EXE_alujo-desktop");
+fn fixture(label: &str) -> PathBuf {
+    let root = std::env::temp_dir().join(format!(
+        "alujo-desktop-{label}-{}-{}",
+        std::process::id(),
+        getrandom::u64().unwrap()
+    ));
+    let mut p = Project::default();
+    p.tracks.insert("trk_l".into(), Track::default());
+    p.tracks.insert("trk_r".into(), Track::default());
+    drop(Store::create(&root, p).unwrap());
+    root
+}
+
+fn wait(c: &mut Client, done: impl Fn(&Client) -> bool) {
+    let start = Instant::now();
+    loop {
+        c.poll();
+        assert!(c.error.is_none(), "Desktop rejected: {:?}", c.error);
+        if done(c) {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(20),
+            "Timeout: revision {}, pending {}, offline {:?}, conflict {:?}",
+            c.revision,
+            c.pending,
+            c.offline,
+            c.conflict
+        );
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+fn join(root: &Path) -> Client {
+    let mut c = Client::with_executable(root, Path::new(EXE));
+    wait(&mut c, |c| c.connected);
+    c
+}
+
+fn reopen(root: &Path) -> Store {
+    let start = Instant::now();
+    loop {
+        match Store::open(root, true) {
+            Ok(s) => return s,
+            Err(e) if e.code == "E_BUSY" && start.elapsed() < Duration::from_secs(20) => {
+                thread::sleep(Duration::from_millis(50))
+            }
+            Err(e) => panic!("Replay failed: {e}"),
+        }
+    }
+}
+
+fn edit(id: &str, i: u64) -> Value {
+    json!({"op":"track.update","id":id,"value":{"name":format!("Take {i}")}})
+}
+
+#[test]
+fn concurrent_clients_preserve_all_edits() {
+    let root = fixture("together");
+    // Windows canonical paths include a verbatim prefix. The bridge client
+    // below receives the ordinary path that a shell user would supply.
+    let mut ui = join(&root.canonicalize().unwrap());
+    let mut replica = join(&root);
+    assert_eq!(ui.pid, replica.pid, "two UIs must share the engine");
+    let mut agent = Command::new(EXE)
+        .arg("--connect")
+        .arg(&root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = agent.stdin.take().unwrap();
+    let mut output = BufReader::new(agent.stdout.take().unwrap());
+    let writer = thread::spawn(move || {
+        for i in 1..=1000 {
+            writeln!(input, "{}", json!([edit("trk_r", i)])).unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            assert!(msg["result"]["revision"].is_u64(), "Agent rejected: {msg}");
+        }
+        for (author, count) in [("agent", 1000), ("absent", 0)] {
+            writeln!(
+                input,
+                "{}",
+                json!({"method":"history","params":{"author":author,"limit":1000}})
+            )
+            .unwrap();
+            input.flush().unwrap();
+            let mut line = String::new();
+            output.read_line(&mut line).unwrap();
+            let msg: Value = serde_json::from_str(&line).unwrap();
+            let history = msg["result"]["history"].as_array().unwrap();
+            assert_eq!(history.len(), count);
+            assert!(history.iter().all(|h| h["author"] == author));
+        }
+    });
+    for i in 1..=1000 {
+        ui.edit(vec![edit("trk_l", i)]);
+        wait(&mut ui, |c| c.pending == 0);
+        assert!(ui.conflict.is_none());
+        replica.poll();
+    }
+    writer.join().unwrap();
+    assert!(agent.wait().unwrap().success());
+    wait(&mut ui, |c| c.revision == 2000);
+    wait(&mut replica, |c| c.revision == 2000);
+    assert_eq!(ui.project.hash(), replica.project.hash());
+    assert_eq!(ui.history.len(), 2001);
+    assert_eq!(
+        ui.history.iter().filter(|h| h.author == "desktop").count(),
+        1000
+    );
+    assert_eq!(
+        ui.history.iter().filter(|h| h.author == "agent").count(),
+        1000
+    );
+    let hash = ui.project.hash();
+    drop((ui, replica));
+    let replay = reopen(&root);
+    assert_eq!(replay.project.hash(), hash);
+    for (author, id) in [("agent", "trk_r"), ("desktop", "trk_l")] {
+        let mut i = 0;
+        for e in replay.entries.iter().filter(|e| e.author == author) {
+            i += 1;
+            assert_eq!(e.ops[0]["value"], edit(id, i)["value"]);
+            assert_eq!(e.ops[0]["id"], id);
+        }
+        assert_eq!(i, 1000);
+    }
+    eprintln!("1,000 desktop + 1,000 agent edits, both mirrors and replay {hash}");
+    drop(replay);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn conflict_resolution_and_named_versions() {
+    let root = fixture("resolve");
+    let mut a = join(&root);
+    let mut b = join(&root);
+    a.version("Initial");
+    wait(&mut a, |c| c.pending == 0);
+    let base = a.revision;
+    b.edit(vec![edit("trk_l", 12)]);
+    wait(&mut b, |c| c.pending == 0);
+    a.edit_at(base, vec![edit("trk_l", 13)]);
+    wait(&mut a, |c| c.pending == 0);
+    assert!(a.conflict.as_deref().unwrap().contains("desktop"));
+    a.resolve(false);
+    assert_eq!(a.project.tracks["trk_l"].name, "Take 12");
+    a.edit_at(base, vec![edit("trk_l", 14)]);
+    wait(&mut a, |c| c.pending == 0);
+    assert!(a.conflict.is_some());
+    // The agent changes the same field again while the conflict is on
+    // screen. Confirming the old conflict cannot overwrite the new edit.
+    b.edit(vec![edit("trk_l", 15)]);
+    wait(&mut b, |c| c.pending == 0);
+    wait(&mut a, |c| c.revision == b.revision);
+    a.resolve(true);
+    wait(&mut a, |c| c.pending == 0);
+    assert!(a.conflict.is_some());
+    assert_eq!(a.project.tracks["trk_l"].name, "Take 15");
+    a.resolve(true);
+    wait(&mut a, |c| c.pending == 0);
+    assert_eq!(a.project.tracks["trk_l"].name, "Take 14");
+    a.version("Final");
+    wait(&mut a, |c| c.pending == 0);
+    let last = a.project.hash();
+    a.restore("Initial");
+    wait(&mut a, |c| c.pending == 0);
+    assert_eq!(a.project.tracks["trk_l"].name, "");
+    assert_eq!(a.project.versions.len(), 2);
+    a.edit(vec![json!({"op":"history.undo"})]);
+    wait(&mut a, |c| c.pending == 0);
+    assert_eq!(a.project.hash(), last);
+    drop((a, b));
+    assert_eq!(reopen(&root).project.hash(), last);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn engine_open_failure_displays_reason_and_retries() {
+    let root = fixture("busy");
+    let other = Store::open(&root, false).unwrap();
+    let mut client = Client::with_executable(&root, Path::new(EXE));
+    wait(&mut client, |c| {
+        c.offline
+            .as_deref()
+            .is_some_and(|msg| msg.contains("E_BUSY"))
+    });
+    assert!(!client.connected);
+    drop(other);
+    wait(&mut client, |c| c.connected);
+    assert!(client.offline.is_none());
+    client.import(&root.join("missing.wav"));
+    let start = Instant::now();
+    while client.pending != 0 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        client.poll();
+        thread::sleep(Duration::from_millis(2));
+    }
+    assert!(client.error.take().is_some());
+    assert!(
+        client.connected,
+        "a rejected import is not a transport failure"
+    );
+    assert_eq!(client.revision, 0);
+    let path = root.join("source.wav");
+    alujo_studio::audio::write(&path, 48000, &[[0.1; 2]; 480], 24, 0).unwrap();
+    client.import(&path);
+    wait(&mut client, |c| c.pending == 0);
+    assert_eq!(client.project.assets.len(), 1);
+    assert_eq!(client.history.last().unwrap().author, "import");
+    drop(client);
+    assert_eq!(reopen(&root).revision(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn kill_engine_and_reconnect_from_journal() {
+    let root = fixture("kill");
+    let mut process = Command::new(EXE)
+        .arg("--engine")
+        .arg(&root)
+        .spawn()
+        .unwrap();
+    // Let the explicit server win startup rather than the UI's auto-start.
+    let start = Instant::now();
+    loop {
+        if Command::new(EXE)
+            .arg("--connect")
+            .arg(&root)
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .unwrap()
+            .success()
+        {
+            break;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15));
+        thread::sleep(Duration::from_millis(10));
+    }
+    let mut ui = join(&root);
+    assert_eq!(process.id(), ui.pid);
+    ui.edit(vec![edit("trk_l", 1)]);
+    wait(&mut ui, |c| c.pending == 0);
+    let hash = ui.project.hash();
+    process.kill().unwrap();
+    process.wait().unwrap();
+    wait(&mut ui, |c| c.connected && c.pid != process.id());
+    assert_eq!(hash, ui.project.hash());
+    assert_eq!(ui.revision, 1);
+    assert!(!ui.warnings.is_empty());
+    ui.edit(vec![edit("trk_r", 2)]);
+    wait(&mut ui, |c| c.revision == 2);
+    let hash = ui.project.hash();
+    drop(ui);
+    assert_eq!(reopen(&root).project.hash(), hash);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn connected_mcp_uses_the_desktop_journal_and_original_tool_validation() {
+    let root = fixture("mcp");
+    let mut ui = join(&root.canonicalize().unwrap());
+    let mut process = Command::new(EXE)
+        .arg("--connect")
+        .arg(&root)
+        .arg("--mcp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let args =
+        json!({"base":0,"ops":[edit("trk_l",42),{"op":"project.set","value":{"length":15360}}]});
+    let mut input = process.stdin.take().unwrap();
+    for req in [
+        json!({"id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+        json!({"method":"notifications/initialized"}),
+        json!({"id":2,"method":"tools/list"}),
+        json!({"id":3,"method":"tools/call","params":{"name":"preview","arguments":args}}),
+        json!({"id":4,"method":"tools/call","params":{"name":"overview"}}),
+        json!({"id":5,"method":"tools/call","params":{"name":"apply","arguments":args}}),
+        json!({"id":6,"method":"tools/call","params":{"name":"overview"}}),
+        json!({"id":7,"method":"tools/call","params":{"name":"apply","arguments":{"ops":[]}}}),
+        json!({"id":8,"method":"tools/call","params":{"name":"import","arguments":{"path":"not-user-provided"}}}),
+        json!({"id":9,"method":"tools/call","params":{"name":"query","arguments":{"select":"tracks"}}}),
+        json!({"id":10,"method":"tools/call","params":{"name":"library"}}),
+        json!({"id":11,"method":"tools/call","params":{"name":"describe_ops","arguments":{"name":"track.update"}}}),
+        json!({"id":12,"method":"tools/call","params":{"name":"analyze"}}),
+        json!({"id":13,"method":"tools/call","params":{"name":"render"}}),
+    ] {
+        let mut msg = req;
+        msg["jsonrpc"] = json!("2.0");
+        writeln!(input, "{msg}").unwrap();
+    }
+    drop(input);
+    let output = process.wait_with_output().unwrap();
+    assert!(output.status.success());
+    let replies: Vec<Value> = output
+        .stdout
+        .lines()
+        .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 13);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 8);
+    let body = |i: usize| {
+        serde_json::from_str::<Value>(replies[i]["result"]["content"][0]["text"].as_str().unwrap())
+            .unwrap()
+    };
+    assert_eq!(body(2)["dry_run"], true);
+    assert_eq!(body(3)["revision"], 0);
+    assert_eq!(body(4)["revision"], 1);
+    assert_eq!(body(5)["revision"], 1);
+    assert_eq!(body(6)["code"], "E_SCHEMA");
+    assert_eq!(replies[7]["error"]["code"], -32602);
+    for response in &replies[8..] {
+        assert_eq!(response["result"]["isError"], false, "{response}")
+    }
+    wait(&mut ui, |c| c.revision == 1);
+    assert_eq!(ui.history.last().unwrap().author, "agent");
+    assert_eq!(ui.project.tracks["trk_l"].name, "Take 42");
+    drop(ui);
+    assert_eq!(reopen(&root).revision(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}

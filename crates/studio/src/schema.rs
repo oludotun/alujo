@@ -77,6 +77,8 @@ struct Settings {
     name: String,
     length: i64,
     seed: u64,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pan_law: String,
 }
 
 fn settings() -> Field {
@@ -265,7 +267,7 @@ fn annotate(key: &str, node: &mut Value, example: &Value, owner: &str) {
         "length" | "loop_ticks" => Some((1, 2_000_000_000)),
         "transpose" => Some((-127, 127)),
         "gain_db" if kind != "Region" => Some((-144, 48)),
-        "pan" if kind == "Track" => Some((-1, 1)),
+        "pan" | "pan_right" if kind == "Track" => Some((-1, 1)),
         "bpm" => Some((10, 999)),
         "root" if kind == "Region" => Some((0, 127)),
         "key" | "hi" | "lo" | "vel_hi" | "vel_lo" => Some((0, 127)),
@@ -281,6 +283,24 @@ fn annotate(key: &str, node: &mut Value, example: &Value, owner: &str) {
         node["maximum"] = json!(max);
     }
     match key {
+        "pan_law" if kind == "Settings" => {
+            node["enum"] = json!(["legacy", "constant_power"]);
+            node["examples"] = json!(["constant_power"]);
+            node["x-omitted"] = json!("unchanged");
+        }
+        "pan_mode" if kind == "Track" => {
+            node["enum"] = json!(["balance", "stereo", "dual"]);
+            node["examples"] = json!(["balance"]);
+            if node["x-omitted"] != "unchanged" {
+                node["default"] = json!("balance");
+            }
+        }
+        "pan_right" if kind == "Track" => {
+            node["examples"] = json!([1.0]);
+            if node["x-omitted"] != "unchanged" {
+                node["default"] = json!(1.0);
+            }
+        }
         "kind" if kind == "Track" => {
             node["enum"] = json!(["instrument", "audio", "group", "return", "midi"])
         }

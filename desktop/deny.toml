@@ -1,0 +1,37 @@
+# UI and device adapters live in a separate workspace. Core dependencies
+# must also satisfy the stricter root deny.toml in the studio workflow.
+[graph]
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu", "aarch64-apple-darwin"]
+
+[licenses]
+allow = ["MIT", "Apache-2.0", "CC0-1.0", "0BSD", "ISC", "BSD-2-Clause", "BSD-3-Clause", "Zlib"]
+exceptions = [
+    { crate = "alujo-cli", allow = ["GPL-3.0-or-later"] },
+    { crate = "alujo-desktop", allow = ["GPL-3.0-or-later"] },
+    { crate = "symphonia", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-flac", allow = ["MPL-2.0"] },
+    { crate = "symphonia-bundle-mp3", allow = ["MPL-2.0"] },
+    { crate = "symphonia-codec-vorbis", allow = ["MPL-2.0"] },
+    { crate = "symphonia-common", allow = ["MPL-2.0"] },
+    { crate = "symphonia-core", allow = ["MPL-2.0"] },
+    { crate = "symphonia-format-ogg", allow = ["MPL-2.0"] },
+    { crate = "symphonia-metadata", allow = ["MPL-2.0"] },
+    { crate = "target-lexicon", allow = ["Apache-2.0 WITH LLVM-exception"] },
+    # Embedded interface fonts and Unicode property tables.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1","Ubuntu-font-1.0"] },
+    { crate = "unicode-properties", allow = ["Unicode-3.0"] },
+    { crate = "yoke", allow = ["Unicode-3.0"] },
+    { crate = "yoke-derive", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom", allow = ["Unicode-3.0"] },
+    { crate = "zerofrom-derive", allow = ["Unicode-3.0"] },
+    { crate = "unicode-ident", allow = ["Unicode-3.0"] },
+]
+
+[bans]
+# Platform and GPU bindings require multiple upstream ABIs.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

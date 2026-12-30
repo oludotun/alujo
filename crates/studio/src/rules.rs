@@ -93,6 +93,11 @@ impl Project {
             "Choose 8000–192000 Hz",
         )?;
         check(
+            matches!(self.pan_law.as_str(), "legacy" | "constant_power"),
+            "pan_law",
+            "Choose legacy or constant_power",
+        )?;
+        check(
             (0..=2_000_000_000).contains(&self.length),
             "length",
             "Invalid project length",
@@ -205,6 +210,8 @@ impl Project {
                     "instrument" | "audio" | "group" | "return" | "midi"
                 ) && (-144.0..=48.).contains(&t.gain_db)
                     && (-1.0..=1.).contains(&t.pan)
+                    && (-1.0..=1.).contains(&t.pan_right)
+                    && matches!(t.pan_mode.as_str(), "balance" | "stereo" | "dual")
                     && t.channels == 2,
                 id,
                 "Expected stereo track, valid kind, gain and pan",

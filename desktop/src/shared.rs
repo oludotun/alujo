@@ -1,0 +1,237 @@
+//! Desktop engine and read-only project replica. Engine and clients share
+//! the journal's change format, validation, rebase and undo implementation.
+//! All transport and project reconstruction runs outside the UI thread.
+use alujo_studio::{
+    Error, Result,
+    model::Project,
+    ops::Change,
+    store::{Entry, Store},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    io::{BufRead, Write},
+    path::{Path, PathBuf},
+    sync::{Arc, mpsc},
+    thread,
+    time::{Duration, Instant},
+};
+mod client;
+mod wire;
+pub use client::Client;
+use wire::Session;
+fn error(msg: &str) -> Error {
+    Error::new("E_PROTOCOL", "engine", msg)
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct History {
+    pub revision: u64,
+    pub author: String,
+    pub title: String,
+}
+impl From<&Entry> for History {
+    fn from(e: &Entry) -> Self {
+        let first = e.ops.first().unwrap_or(&Value::Null);
+        let mut title = first["op"].as_str().unwrap_or("edit").replace('.', " ");
+        if let Some(name) = first["name"].as_str().or_else(|| first["id"].as_str()) {
+            title.push_str(&format!(" · {name}"));
+        }
+        if e.ops.len() > 1 {
+            title.push_str(&format!(" + {}", e.ops.len() - 1))
+        }
+        Self {
+            revision: e.revision,
+            author: e.author.clone(),
+            title,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Delta {
+    history: History,
+    changes: Vec<Change>,
+    hash: Option<String>,
+}
+
+fn dispatch(
+    store: &mut Store,
+    live: &mut crate::live::Live,
+    method: &str,
+    mut params: Value,
+) -> Result<Value> {
+    match method {
+        "subscribe" => Ok(json!({
+         "project":store.project,"revision":store.revision(),
+         "hash":store.entries.last().unwrap().hash,
+         "history":store.entries.iter().map(History::from).collect::<Vec<_>>(),
+         "warnings":store.warnings,"pid":std::process::id(),
+        })),
+        "sync" => {
+            let revision = params["revision"]
+                .as_u64()
+                .filter(|n| *n <= store.revision())
+                .ok_or_else(|| error("Invalid cursor"))?;
+            let deltas = store.entries[revision as usize + 1..]
+                .iter()
+                .take(128)
+                .map(|e| Delta {
+                    history: History::from(e),
+                    changes: e.changes.clone(),
+                    hash: e.revision.is_multiple_of(100).then(|| e.hash.clone()),
+                })
+                .collect::<Vec<_>>();
+            Ok(json!({"batches":deltas,"head":store.revision(),"status":live.status()}))
+        }
+        "apply" => store.apply(params, false),
+        "mcp.tool" => {
+            let args = params["args"].take();
+            let name = params["name"]
+                .as_str()
+                .ok_or_else(|| error("Tool name required"))?;
+            alujo_cli::mcp::call(store, name, args)
+        }
+        "import" => {
+            let path = Path::new(
+                params["path"]
+                    .as_str()
+                    .ok_or_else(|| error("Expected a path"))?,
+            );
+            let mut p = store.project.clone();
+            let report = alujo_studio::formats::import(&store.root, &mut p, path)?;
+            store.imported(p, report)
+        }
+        "restore" => store.restore_version(
+            params["name"]
+                .as_str()
+                .ok_or_else(|| error("Version name required"))?,
+            "desktop",
+            params["base"]
+                .as_u64()
+                .ok_or_else(|| error("Base revision required"))?,
+        ),
+        "transport" => {
+            live.command(params.take());
+            Ok(Value::Null)
+        }
+        "checkpoint" => {
+            store.checkpoint()?;
+            Ok(store.summary())
+        }
+        "summary" => Ok(store.summary()),
+        "history" => {
+            let first = params["after"].as_u64().map_or(0, |r| r.saturating_add(1));
+            let author = params["author"].as_str();
+            let limit = params["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
+            let entries = store
+                .entries
+                .iter()
+                .skip(first.min(store.entries.len() as u64) as usize)
+                .filter(|e| author.is_none_or(|a| a == e.author))
+                .take(limit)
+                .map(History::from)
+                .collect::<Vec<_>>();
+            Ok(json!({"history":entries,"head":store.revision()}))
+        }
+        _ => Err(error("Unknown engine method")),
+    }
+}
+
+/// Own the journal exclusively until the last peer disconnects. An unclean
+/// disconnect is tolerated for a brief grace period for UI reconnection.
+pub fn serve(root: &Path) -> Result<()> {
+    let mut store = Store::open(root, false)?;
+    let listener = wire::listen(root)?;
+    let mut live = crate::live::Live::new();
+    live.update(Arc::new(store.project.clone()), root);
+    let (tx, rx) = mpsc::sync_channel::<wire::Request>(64);
+    let peers = Arc::new(());
+    let count = Arc::downgrade(&peers);
+    thread::spawn(move || wire::accept(listener, tx, peers));
+    let mut ever_connected = false;
+    let mut active = Instant::now();
+    let mut installed = store.revision();
+    let mut last_update = Instant::now();
+    loop {
+        let request = match rx.recv_timeout(Duration::from_millis(16)) {
+            Ok(r) => Some(r),
+            Err(mpsc::RecvTimeoutError::Timeout) => None,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        };
+        if count.strong_count() > 1 || request.is_some() {
+            ever_connected = true;
+            active = Instant::now();
+        } else if active.elapsed() > Duration::from_secs(if ever_connected { 2 } else { 15 }) {
+            break;
+        }
+        if installed != store.revision()
+            && (last_update.elapsed() >= Duration::from_millis(16)
+                || request.as_ref().is_none_or(|r| r.method == "transport"))
+        {
+            live.update(Arc::new(store.project.clone()), root);
+            installed = store.revision();
+            last_update = Instant::now();
+        }
+        if let Some(r) = request {
+            let result = dispatch(&mut store, &mut live, &r.method, r.params);
+            let _ = r.reply.send(result);
+        }
+    }
+    store.checkpoint()
+}
+
+/// Newline-delimited automation bridge to an already running desktop engine.
+/// Accept a batch, an array of operations, or {"method":"subscribe"}.
+/// A rejection is a response, not a reason to stop reading later batches.
+pub fn agent(root: &Path) -> Result<()> {
+    let mut session = Session::open(root)?;
+    let mut stdout = std::io::stdout().lock();
+    for line in std::io::stdin().lock().lines() {
+        let line = line?;
+        let result = (|| -> Result<Value> {
+            let mut batch: Value = serde_json::from_str(&line)?;
+            if let Some(method) = batch["method"].as_str().map(str::to_owned) {
+                return session.call(
+                    &method,
+                    batch
+                        .get_mut("params")
+                        .map(Value::take)
+                        .unwrap_or(json!({})),
+                );
+            }
+            if batch.is_array() {
+                batch = json!({"ops":batch})
+            }
+            if batch.is_object() && batch.get("author").is_none() {
+                batch["author"] = json!("agent")
+            }
+            session.call("apply", batch)
+        })();
+        let reply = match result {
+            Ok(v) => json!({"result":v}),
+            Err(e) => json!({"error":e}),
+        };
+        writeln!(stdout, "{}", reply)?;
+        stdout.flush()?;
+    }
+    Ok(())
+}
+impl alujo_cli::mcp::Endpoint for Session {
+    fn call(&mut self, name: &str, mut args: Value) -> Result<Value> {
+        if matches!(name, "apply" | "preview") && args.get("author").is_none() {
+            args["author"] = json!("agent");
+        }
+        self.call("mcp.tool", json!({"name":name,"args":args}))
+    }
+}
+
+/// The MCP surface stays restricted to the existing eight tools. Wire
+/// methods such as file import and transport are never model-callable.
+pub fn mcp(root: &Path) -> Result<()> {
+    alujo_cli::mcp::run_with(
+        Session::open(root)?,
+        std::io::stdin().lock(),
+        std::io::stdout().lock(),
+    )
+}

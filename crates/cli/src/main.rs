@@ -1,4 +1,4 @@
-mod mcp;
+use alujo_cli::mcp;
 #[cfg(any(windows, target_os = "macos", feature = "playback"))]
 mod playback;
 mod studio;
@@ -79,7 +79,9 @@ fn main() -> ExitCode {
         print!("{help}");
         return ExitCode::SUCCESS;
     }
-    let result = if args[0] == "mcp" && args.len() == 2 {
+    let result = if args[0] == "mcp" && args.len() == 3 && args[2] == "--connect" {
+        mcp::connect(std::path::Path::new(&args[1])).map(|_| serde_json::Value::Null)
+    } else if args[0] == "mcp" && args.len() == 2 {
         mcp::serve(std::path::Path::new(&args[1])).map(|_| serde_json::Value::Null)
     } else {
         studio::run(&args)

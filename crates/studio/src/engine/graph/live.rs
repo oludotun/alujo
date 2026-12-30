@@ -3,6 +3,16 @@
 //! access in pull. Only the outstanding fragment of a 64-frame block survives.
 use super::*;
 
+/// Optional host taps. The graph never reads a clock. Each tap is called on
+/// the pull thread, where observers must avoid blocking and allocating.
+pub trait Monitor {
+    fn begin(&mut self, _id: &str) {}
+    fn source(&mut self, _track: &str) {}
+    fn insert(&mut self, _id: &str) {}
+    fn end(&mut self, _id: &str, _start: usize, _delay: usize, _samples: &[Stereo]) {}
+}
+impl Monitor for () {}
+
 pub struct Live {
     graph: Graph,
     master: usize,
@@ -13,8 +23,14 @@ pub struct Live {
 }
 impl Live {
     pub fn prepare(project: &Project, root: &Path) -> Result<Self> {
-        let mut graph = Graph::compile_mode(project, root, false, None, true)?;
-        let latency = graph.latency();
+        Self::window(project, root, [0, project.end_tick()])
+    }
+    /// Quick-mode seek with the same four-bar chase and latency compensation
+    /// as offline previews. The half-open range may end inside a DSP block.
+    pub fn window(project: &Project, root: &Path, range: [i64; 2]) -> Result<Self> {
+        let mut graph = Graph::compile_mode(project, root, false, Some(range), true)?;
+        let write = graph.nodes.last().unwrap().write_start;
+        let latency = graph.latency() + write - graph.offset;
         // Prime complete compensation blocks before the first device deadline.
         for _ in 0..latency / BLOCK {
             graph.run_window(1, false)?;
@@ -24,10 +40,26 @@ impl Live {
             master,
             consumed: BLOCK,
             skip: latency % BLOCK,
-            remaining: graph.frames,
+            remaining: graph.frames - write,
             graph,
             fault: None,
         })
+    }
+    /// Ephemeral control from a desktop gesture, never written to the project.
+    pub fn gesture(&mut self, track: &str, param: &str, value: f64) {
+        if value.is_finite()
+            && let Some(node) = self.graph.nodes.iter_mut().find(|n| n.id == track)
+        {
+            node.gesture(param, value, true)
+        }
+    }
+    /// Restore the stored default and resume any active automation lane.
+    pub fn end_gesture(&mut self, track: &str, param: &str, stored_value: f64) {
+        if stored_value.is_finite()
+            && let Some(node) = self.graph.nodes.iter_mut().find(|n| n.id == track)
+        {
+            node.gesture(param, stored_value, false)
+        }
     }
     pub fn remaining(&self) -> usize {
         self.remaining
@@ -42,13 +74,35 @@ impl Live {
     /// Write up to the end of the project, pad the rest with silence and
     /// return the number of real frames. A fault latches until replacement.
     pub fn pull(&mut self, dst: &mut [Stereo]) -> usize {
+        self.pull_monitored(dst, &mut ())
+    }
+    pub fn latency(&self) -> usize {
+        self.graph.latency()
+    }
+    pub fn pull_monitored(&mut self, dst: &mut [Stereo], meter: &mut impl Monitor) -> usize {
         let mut sent = 0;
         while sent < dst.len() && self.remaining > 0 && self.fault.is_none() {
             if self.consumed == BLOCK {
-                if let Err(f) = self.graph.run_window(1, false) {
-                    self.fault = Some(f);
+                let g = &mut self.graph;
+                for node in &mut g.nodes {
+                    if let Err(f) = node.process(
+                        g.offset,
+                        g.rate as f64,
+                        &g.scratch,
+                        &mut g.staging[0],
+                        meter,
+                    ) {
+                        self.fault = Some(f);
+                        break;
+                    }
+                    // Slots are recycled only after the last reader in compiled
+                    // order. Only this serial path may publish a node immediately.
+                    std::mem::swap(&mut g.scratch[node.slot], &mut g.staging[0]);
+                }
+                if self.fault.is_some() {
                     break;
                 }
+                g.offset += BLOCK;
                 self.consumed = std::mem::take(&mut self.skip);
             }
             let n = (BLOCK - self.consumed)
@@ -69,6 +123,21 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_block_loop_matches_chased_preview() {
+        let mut p = crate::song::generate(310, 4, 7, 48000).unwrap();
+        p.tempo[0].bpm = 113.01;
+        let path = Path::new(".");
+        let range = [p.end_tick() * 5 / 7 - 31, p.end_tick() * 6 / 7 + 192];
+        let expected = render_quick(&p, path, false, range).unwrap();
+        let mut live = Live::window(&p, path, range).unwrap();
+        let mut pcm = vec![[0.; 2]; live.remaining()];
+        for dst in pcm.chunks_mut(128) {
+            assert_eq!(live.pull(dst), dst.len())
+        }
+        assert_eq!(pcm, expected.master);
+    }
+
     #[test]
     fn real_time_matches_export_at_changing_device_sizes() {
         for rate in [44100, 48000, 96000] {

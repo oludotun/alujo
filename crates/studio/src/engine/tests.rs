@@ -800,3 +800,166 @@ fn quick_export_is_flagged_and_cannot_be_verified() {
     }
     assert!(reply.get("receipt").is_none());
 }
+
+#[test]
+fn hidden_sidechain_controls_gate_without_leaking_to_mix_bus_or_shared_return() {
+    let f = Fixture::new("solo-key", vec![[0.5; 2]; 2400]);
+    let mut p = f.project.clone();
+    for (name, kind) in [
+        ("voice", "audio"),
+        ("key", "audio"),
+        ("bus", "group"),
+        ("wet", "return"),
+    ] {
+        p.tracks.insert(
+            format!("trk_{name}"),
+            Track {
+                kind: kind.into(),
+                ..Default::default()
+            },
+        );
+    }
+    for (name, level) in [("voice", -24.), ("key", 0.)] {
+        let track = format!("trk_{name}");
+        p.tracks.get_mut(&track).unwrap().output = "trk_bus".into();
+        p.sends.insert(
+            format!("snd_{name}"),
+            Send {
+                from: track.clone(),
+                to: "trk_wet".into(),
+                ..Default::default()
+            },
+        );
+        p.clips.insert(
+            format!("clp_{name}"),
+            Clip {
+                track,
+                content: "cnt_sound".into(),
+                length: PPQ / 10,
+                gain_db: level,
+                ..Default::default()
+            },
+        );
+    }
+    p.devices.insert(
+        "dev_gate".into(),
+        Device {
+            kind: "gate".into(),
+            sidechain: Some("trk_key".into()),
+            params: Map::from([
+                ("threshold_db".into(), -10.),
+                ("attack_ms".into(), 0.),
+                ("range_db".into(), -72.),
+            ]),
+            ..Default::default()
+        },
+    );
+    p.tracks
+        .get_mut("trk_voice")
+        .unwrap()
+        .chain
+        .push("dev_gate".into());
+    let reference = render(&p, &f.root, true).unwrap();
+    let voice = &reference.stems["trk_voice"];
+    assert!(voice[200][0] > 0.02);
+    p.tracks.get_mut("trk_voice").unwrap().solo = true;
+    for pre in [false, true] {
+        p.sends.get_mut("snd_key").unwrap().pre = pre;
+        let mix = render(&p, &f.root, true).unwrap();
+        for id in ["trk_voice", "trk_bus", "trk_wet"] {
+            assert_eq!(&mix.stems[id], voice);
+        }
+        assert!(mix.stems["trk_key"].iter().all(|&x| x == [0.; 2]));
+        assert!(
+            mix.master
+                .iter()
+                .zip(voice)
+                .all(|(x, v)| *x == v.map(|s| s * 2.))
+        );
+    }
+    // An explicit mute is different from a hidden detector source.
+    p.tracks.get_mut("trk_key").unwrap().mute = true;
+    let muted = render(&p, &f.root, true).unwrap();
+    assert!(muted.master[200][0] < 0.0001);
+    // A soloed return keeps both wet feeds. Dry contributors stay silent.
+    p.tracks.get_mut("trk_key").unwrap().mute = false;
+    p.tracks.get_mut("trk_voice").unwrap().solo = false;
+    p.tracks.get_mut("trk_wet").unwrap().solo = true;
+    let wet = render(&p, &f.root, true).unwrap();
+    assert_eq!(wet.master, reference.stems["trk_wet"]);
+}
+
+#[test]
+fn pan_mode_automation_matches_live_and_legacy_fields_stay_absent() {
+    let f = Fixture::new("pan-power", vec![[0.25, 0.5]; 2400]);
+    let mut p = f.project.clone();
+    p.tracks.insert(
+        "trk_sample".into(),
+        Track {
+            kind: "audio".into(),
+            ..Default::default()
+        },
+    );
+    p.clips.insert(
+        "clp_sample".into(),
+        Clip {
+            track: "trk_sample".into(),
+            content: "cnt_sound".into(),
+            length: PPQ / 10,
+            ..Default::default()
+        },
+    );
+    let fields = serde_json::json!(p);
+    assert!(fields.get("pan_law").is_none());
+    assert!(fields["tracks"]["trk_sample"].get("pan_mode").is_none());
+    assert!(fields["tracks"]["trk_sample"].get("pan_right").is_none());
+    let legacy = render(&p, &f.root, false).unwrap();
+    p.pan_law = "constant_power".into();
+    let power = render(&p, &f.root, false).unwrap();
+    assert_eq!(
+        power.master[250],
+        legacy.master[250].map(|x| x * std::f32::consts::FRAC_1_SQRT_2)
+    );
+    let track = p.tracks.get_mut("trk_sample").unwrap();
+    track.pan_mode = "dual".into();
+    track.pan = 1.;
+    p.lanes.insert(
+        "lan_right".into(),
+        Lane {
+            target: "trk_sample".into(),
+            param: "pan_right".into(),
+            points: vec![
+                Point { at: 0, value: -1. },
+                Point {
+                    at: PPQ / 20,
+                    value: -1.,
+                },
+                Point {
+                    at: PPQ / 10,
+                    value: 1.,
+                },
+            ],
+        },
+    );
+    let offline = render(&p, &f.root, false).unwrap();
+    assert_eq!(offline.master[250], [0.5, 0.25]);
+    let mut live = Live::prepare(&p, &f.root).unwrap();
+    let mut pcm = vec![[0.; 2]; live.remaining()];
+    assert_eq!(live.pull(&mut pcm), pcm.len());
+    assert_eq!(pcm, offline.master);
+    let mut live = Live::prepare(&p, &f.root).unwrap();
+    live.gesture("trk_sample", "pan_right", 1.);
+    live.pull(&mut pcm[..64]);
+    assert_eq!(
+        pcm[48],
+        [0., 0.75],
+        "a held control must override its automation"
+    );
+    live.end_gesture("trk_sample", "pan_right", 1.);
+    live.pull(&mut pcm[64..]);
+    assert_eq!(
+        pcm[64..],
+        offline.master[64..],
+        "automation must resume at the current frame"
+    );
+}

@@ -1,0 +1,56 @@
+[workspace]
+resolver = "3"
+
+[package]
+name = "alujo-desktop"
+edition = "2024"
+version = "0.2.0"
+rust-version = "1.95"
+publish = false
+license = "GPL-3.0-or-later"
+default-run = "alujo-desktop"
+
+[dependencies]
+alujo-cli = { version = "0.1.0", path = "../crates/cli" }
+alujo-studio = { version = "0.1.0", path = "../crates/studio" }
+alujo-time = { version = "0.1.0", path = "../crates/time" }
+alujo-dsp = { version = "0.1.0", path = "../crates/dsp" }
+alujo-kernel = { version = "0.1.0", path = "../crates/kernel" }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+blake3 = { version = "=1.8.9", features = ["pure"] }
+eframe = {version="=0.38.1",default-features=false,features=["wgpu","default_fonts","accesskit","x11","wayland"]}
+interprocess = "2.4"
+crossbeam-queue = "0.3"
+cpal = "=0.18.2"
+rfd = "0.17"
+png = "0.18"
+
+allocation-counter = "0.8"
+midir = "0.11"
+getrandom = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+widestring = "1"
+wasapi = "=0.29.0"
+windows-core = "0.101"
+thread-priority = "=3.1.1"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1", features = ["process"] }
+
+[features]
+jack = ["cpal/jack"]
+pipewire = ["cpal/pipewire"]
+asio = ["cpal/asio"]
+
+[profile.release]
+opt-level=2
+codegen-units=16
+[profile.dev]
+debug=0
+
+
+
+[dev-dependencies]
+pollster = "0.4"

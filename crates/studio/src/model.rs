@@ -5,14 +5,24 @@ use std::collections::BTreeMap;
 pub type Map<T> = BTreeMap<String, T>;
 
 macro_rules! record {
-    ($name:ident { $($key:ident : $ty:ty = $val:expr),* $(,)? }) => {
+    ($name:ident { $($(#[$attr:meta])* $key:ident : $ty:ty = $val:expr),* $(,)? }) => {
         #[derive(Debug,Clone,Serialize,Deserialize,PartialEq,schemars::JsonSchema)]
         #[serde(default,deny_unknown_fields)]
-        pub struct $name {$(pub $key:$ty,)*}
+        pub struct $name {$($(#[$attr])* pub $key:$ty,)*}
         impl Default for $name{
             fn default()->Self { Self{$($key:$val,)*} }
         }
     };
+}
+// Missing fields preserve the original journal representation and mix.
+fn legacy_law(s: &str) -> bool {
+    s == "legacy"
+}
+fn default_pan_mode(s: &str) -> bool {
+    s == "balance"
+}
+fn hard_right(v: &f64) -> bool {
+    *v == 1.
 }
 record!(Tempo {
     at: i64 = 0,
@@ -43,6 +53,8 @@ record!(Track{
     name:String=String::new(),kind:String="instrument".into(),role:String=String::new(),
     order:String=String::new(), color:String=String::new(),output:String="master".into(),
     chain:Vec<String> =vec![], gain_db:f64=0.,pan:f64=0., mute:bool=false,solo:bool=false,solo_safe:bool=false,
+    #[serde(skip_serializing_if="default_pan_mode")] pan_mode:String="balance".into(),
+    #[serde(skip_serializing_if="hard_right")] pan_right:f64=1.,
     parent:Option<String> =None,armed:bool=false,monitor:String="off".into(),channels:u8=2
 });
 record!(Clip{
@@ -85,6 +97,7 @@ record!(Lane{target:String=String::new(),param:String=String::new(),points:Vec<P
 record!(Asset{ name:String=String::new(),frames:usize=0,rate:u32=48000,original:String=String::new(),licence:String="user supplied".into(),tags:Vec<String> =vec![] });
 record!(Project{
     id:String="prj_default".into(),name:String="Untitled".into(),seed:u64=0,sample_rate:u32=48000,
+    #[serde(skip_serializing_if="legacy_law")] pan_law:String="legacy".into(),
     length:i64=0,tempo:Vec<Tempo> =vec![Tempo::default()],meter:Vec<Meter> =vec![Meter::default()],
     keys:Vec<Key> =vec![Key::default()],chords:Vec<Chord> =vec![],
     sections:Map<Section> =Map::new(),markers:Map<Marker> =Map::new(),tracks:Map<Track> =Map::new(),

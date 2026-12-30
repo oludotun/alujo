@@ -30,10 +30,12 @@ pub fn render_quick(
     Graph::compile_window(project, root, stems, Some(range))?.finish()
 }
 mod events;
+pub use events::pad_defaults;
+pub use synth::synth_defaults;
 mod fx;
 mod graph;
 mod synth;
-pub use graph::{Graph, Live};
+pub use graph::{Graph, Live, Monitor};
 
 #[cfg(test)]
 mod tests;

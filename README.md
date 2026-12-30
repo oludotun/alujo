@@ -2,11 +2,15 @@
 
 [![Studio and engine checks](https://github.com/oludotun/alujo/actions/workflows/ci.yml/badge.svg)](https://github.com/oludotun/alujo/actions/workflows/ci.yml)
 
-Alujo is an open-source digital audio workstation in development. The headless studio lets scripts and agents create projects, edit notes and mix tracks, then export and verify the audio. Every committed edit goes into a replayable journal. There is no desktop editor yet.
+Alujo is an open-source digital audio workstation in development. The headless studio lets scripts and agents create projects, edit notes and mix tracks, then export and verify the audio. Every committed edit goes into a replayable journal. The [Graphite desktop preview](desktop/README.md) uses the same project and operations.
 
 **Phase 1 song trials passed 10/10.** Two models used the eight MCP tools to produce five songs each. Offline Linux replay verified every Windows master and stem. The [results and open acceptance checks](docs/results/phase1/README.md) cover the scope of that result. [Phase 0](docs/results/phase0/README.md) covers the earlier engine and hardware experiments.
 
-## Try the desktop prototypes
+## Try the desktop editor
+
+Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first project opens with a 16-bar beat template. Click steps in the Channel rack, press Space and use **Alt+I** for the collapsible Inspector. [Desktop guide](desktop/README.md) · [Audio tests](desktop/AUDIO.md) · [Connect MCP](desktop/IPC.md)
+
+## Compare the earlier UI prototypes
 
 On Windows, double-click [Check Alujo UI.cmd](Check%20Alujo%20UI.cmd) from a local checkout. The [walkthrough](lab/ui-checks.md) covers opening both prototypes, checking input and saving observations. The [ZBook report](docs/results/phase0/zbook.md) separates automated measurements from human checks.
 

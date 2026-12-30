@@ -12,6 +12,7 @@ Change project settings. Omitted fields keep their previous values.
 | `value` | object | — | — | keep current settings | `{"length":61440,"name":"Demo","seed":7}` |
 | `value.length` | integer | ticks | 0…2000000000 | optional | `61440` |
 | `value.name` | string | — | — | optional | `"Demo"` |
+| `value.pan_law` | string | — | ["legacy","constant_power"] | unchanged | `"constant_power"` |
 | `value.seed` | integer | — | 0…∞ | optional | `7` |
 | `version` | constant | — | 1 | 1 | `1` |
 
@@ -246,6 +247,8 @@ Add a stereo track.
 | `value.order` | string | — | — | "" | `""` |
 | `value.output` | string | — | — | "master" | `"master"` |
 | `value.pan` | number | — | -1…1 | 0.0 | `0.0` |
+| `value.pan_mode` | string | — | ["balance","stereo","dual"] | "balance" | `"balance"` |
+| `value.pan_right` | number | — | -1…1 | 1.0 | `1.0` |
 | `value.parent` | ["string","null"] | — | — | null | `null` |
 | `value.role` | string | — | — | "" | `""` |
 | `value.solo` | boolean | — | — | false | `false` |
@@ -277,6 +280,8 @@ Change track settings.
 | `value.order` | string | — | — | unchanged | `""` |
 | `value.output` | string | — | — | unchanged | `"master"` |
 | `value.pan` | number | — | -1…1 | unchanged | `0.0` |
+| `value.pan_mode` | string | — | ["balance","stereo","dual"] | unchanged | `"balance"` |
+| `value.pan_right` | number | — | -1…1 | unchanged | `1.0` |
 | `value.parent` | ["string","null"] | — | — | unchanged | `null` |
 | `value.role` | string | — | — | unchanged | `""` |
 | `value.solo` | boolean | — | — | unchanged | `false` |
@@ -323,6 +328,8 @@ Change the track order or parent.
 | `value.order` | string | — | — | unchanged | `"b"` |
 | `value.output` | string | — | — | unchanged | `"master"` |
 | `value.pan` | number | — | -1…1 | unchanged | `0.0` |
+| `value.pan_mode` | string | — | ["balance","stereo","dual"] | unchanged | `"balance"` |
+| `value.pan_right` | number | — | -1…1 | unchanged | `1.0` |
 | `value.parent` | ["string","null"] | — | — | unchanged | `null` |
 | `value.role` | string | — | — | unchanged | `""` |
 | `value.solo` | boolean | — | — | unchanged | `false` |
@@ -354,6 +361,8 @@ Route to another track or master. Routing must remain acyclic.
 | `value.order` | string | — | — | unchanged | `""` |
 | `value.output` | string | — | — | unchanged | `"trk_b"` |
 | `value.pan` | number | — | -1…1 | unchanged | `0.0` |
+| `value.pan_mode` | string | — | ["balance","stereo","dual"] | unchanged | `"balance"` |
+| `value.pan_right` | number | — | -1…1 | unchanged | `1.0` |
 | `value.parent` | ["string","null"] | — | — | unchanged | `null` |
 | `value.role` | string | — | — | unchanged | `""` |
 | `value.solo` | boolean | — | — | unchanged | `false` |
@@ -386,6 +395,8 @@ Copy the track, chain and clips. Clip content remains shared.
 | `value.order` | string | — | — | unchanged | `""` |
 | `value.output` | string | — | — | unchanged | `"master"` |
 | `value.pan` | number | — | -1…1 | unchanged | `0.0` |
+| `value.pan_mode` | string | — | ["balance","stereo","dual"] | unchanged | `"balance"` |
+| `value.pan_right` | number | — | -1…1 | unchanged | `1.0` |
 | `value.parent` | ["string","null"] | — | — | unchanged | `null` |
 | `value.role` | string | — | — | unchanged | `""` |
 | `value.solo` | boolean | — | — | unchanged | `false` |

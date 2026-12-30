@@ -1,0 +1,4 @@
+# Benchmark timing, UI animation and host control are outside the D2 path.
+# Keep these experiments independent of the parent workspace's Clippy configuration.
+disallowed-methods = []
+disallowed-types = []

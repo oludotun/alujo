@@ -1,0 +1,251 @@
+use super::*;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
+pub enum Editor {
+    #[default]
+    Rack,
+    Piano,
+    Mix,
+    Devices,
+    Automation,
+    History,
+    Diagnostics,
+    Structure,
+    Hidden,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, Debug)]
+pub enum Dock {
+    #[default]
+    Float,
+    Bottom,
+    Full,
+    Window,
+}
+#[derive(Clone, Serialize, Deserialize, Debug, PartialEq)]
+#[serde(default)]
+pub struct Layout {
+    pub inspector: bool,
+    pub width: f32,
+    pub browser: bool,
+    pub editor: Editor,
+    pub dock: Dock,
+    pub detached_browser: bool,
+    pub detached_inspector: bool,
+    pub zoom: f32,
+}
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            inspector: false,
+            width: 256.,
+            browser: true,
+            editor: Editor::Rack,
+            dock: Dock::Float,
+            detached_browser: false,
+            detached_inspector: false,
+            zoom: 1.,
+        }
+    }
+}
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Prefs {
+    pub layout: Layout,
+    pub saved: BTreeMap<String, Layout>,
+    pub keys: BTreeMap<String, String>,
+    pub recent: Vec<PathBuf>,
+    pub stars: BTreeSet<String>,
+    pub folders: BTreeSet<PathBuf>,
+    pub tags: BTreeMap<String, String>,
+    pub collections: BTreeMap<String, BTreeSet<String>>,
+}
+pub fn home() -> PathBuf {
+    let dir = |s| std::env::var_os(s).map(PathBuf::from);
+    dir("ALUJO_HOME").unwrap_or_else(|| {
+        let base = if cfg!(windows) {
+            dir("LOCALAPPDATA")
+        } else if cfg!(target_os = "macos") {
+            dir("HOME").map(|d| d.join("Library/Application Support"))
+        } else {
+            dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|d| d.join(".config")))
+        };
+        base.unwrap_or_else(std::env::temp_dir).join("Alujo")
+    })
+}
+impl Prefs {
+    pub fn load(dir: &Path) -> Self {
+        let mut p: Self = std::fs::read(dir.join("workspace.json"))
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        p.layout.width = p.layout.width.clamp(205., 600.);
+        p.layout.zoom = p.layout.zoom.clamp(0.7, 2.);
+        p
+    }
+    pub fn save(&self, dir: &Path) -> alujo_studio::Result<()> {
+        std::fs::create_dir_all(dir)?;
+        alujo_studio::store::atomic(
+            &dir.join("workspace.json"),
+            &serde_json::to_vec_pretty(self)?,
+        )
+    }
+    pub fn remember(&mut self, path: PathBuf) {
+        self.recent.retain(|p| p != &path);
+        self.recent.insert(0, path);
+        self.recent.truncate(12)
+    }
+    pub fn preset(&mut self, name: &str) {
+        self.keys.clear();
+        for (id, chord) in match name {
+            "Live" => &[
+                ("mix", "Tab"),
+                ("piano", "Shift+Tab"),
+                ("add", "Cmd+T"),
+                ("loop", "Cmd+L"),
+            ][..],
+            "Logic" => &[
+                ("mix", "X"),
+                ("piano", "P"),
+                ("loop", "C"),
+                ("inspector", "I"),
+            ],
+            _ => &[],
+        } {
+            self.keys.insert(id.to_string(), chord.to_string());
+        }
+    }
+    pub fn binding(&self, c: &Command) -> &str {
+        self.keys.get(c.id).map_or(c.key, String::as_str)
+    }
+}
+pub struct Command {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub key: &'static str,
+    pub operation: Option<&'static str>,
+}
+macro_rules! commands{($(($id:literal,$title:literal,$key:literal $(,$op:literal)?)),+$(,)?)=>{pub const COMMANDS:&[Command]=&[$(Command{id:$id,title:$title,key:$key,operation:commands!(@op $($op)?)}),+];};(@op $op:literal)=>{Some($op)};(@op)=>{None}}
+commands![
+    ("palette", "Find a command", "Cmd+K"),
+    ("new", "New beat project", "Cmd+N"),
+    ("open", "Open project", "Cmd+O"),
+    ("save", "Save checkpoint", "Cmd+S"),
+    ("browser", "Toggle browser", "Alt+B"),
+    ("inspector", "Toggle Inspector", "Alt+I"),
+    ("layout", "Workspace and shortcuts", "F10"),
+    ("arrange", "Playlist", "F5"),
+    ("rack", "Channel rack", "F6"),
+    ("piano", "Piano roll", "F7"),
+    ("mix", "Mixer", "F9"),
+    ("history", "History and versions", "Cmd+H"),
+    ("devices", "Devices", "F8"),
+    ("automation", "Automation", "A"),
+    ("structure", "Sections and tempo", "F4"),
+    ("diagnostics", "Audio and diagnostics", "F12"),
+    ("expand", "Expand / restore editor", "F11"),
+    ("detach", "Detach / dock editor", "Shift+F11"),
+    ("play", "Play / pause", "Space"),
+    ("stop", "Stop", "Home"),
+    ("loop", "Loop selection", "L"),
+    ("click", "Metronome", "M"),
+    ("undo", "Undo", "Cmd+Z", "history.undo"),
+    ("redo", "Redo", "Cmd+Shift+Z", "history.redo"),
+    ("add", "Add instrument", "Cmd+T", "track.create"),
+    ("clip", "Create clip", "Insert", "clip.create"),
+    ("note", "Enter note", "N", "notes.add"),
+    ("mute", "Mute track", "Alt+M", "track.update"),
+    ("solo", "Solo track", "Alt+S", "track.update"),
+    ("copy", "Duplicate", "Cmd+D", "clip.duplicate"),
+    (
+        "linked",
+        "Duplicate linked",
+        "Cmd+Shift+D",
+        "clip.duplicate"
+    ),
+    ("unique", "Make unique", "Cmd+U", "clip.unlink"),
+    ("split", "Split at playhead", "S", "clip.split"),
+    ("delete", "Delete selected clips", "Delete", "clip.delete"),
+    ("all", "Select all clips", "Cmd+A"),
+    ("earlier", "Move earlier", "Alt+Left", "clip.move"),
+    ("later", "Move later", "Alt+Right", "clip.move"),
+    ("above", "Move to previous track", "Alt+Up", "clip.move"),
+    ("below", "Move to next track", "Alt+Down", "clip.move"),
+    ("shorter", "Shorten", "Alt+Shift+Left", "clip.resize"),
+    ("longer", "Lengthen", "Alt+Shift+Right", "clip.resize"),
+    ("previous", "Previous clip", "Left"),
+    ("next", "Next clip", "Right"),
+    ("up", "Previous track", "Up"),
+    ("down", "Next track", "Down"),
+    ("extend_previous", "Extend selection left", "Shift+Left"),
+    ("extend_next", "Extend selection right", "Shift+Right"),
+    ("extend_up", "Extend selection up", "Shift+Up"),
+    ("extend_down", "Extend selection down", "Shift+Down"),
+    ("in", "Zoom in", "Plus"),
+    ("out", "Zoom out", "Minus"),
+    ("fit", "Fit selection", "Z"),
+    ("fitall", "Fit project", "Shift+Z"),
+    ("version", "Name version", "Cmd+Shift+S", "version.name"),
+    ("agent", "Show agent edits", "Alt+A")
+];
+pub fn chord(key: Key, m: Modifiers) -> String {
+    let mut s = String::new();
+    if m.command {
+        s.push_str("Cmd+")
+    }
+    if m.alt {
+        s.push_str("Alt+")
+    }
+    if m.shift && key != Key::Plus {
+        s.push_str("Shift+")
+    }
+    s + match key {
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        Key::Plus | Key::Equals => "Plus",
+        Key::Minus => "Minus",
+        _ => key.name(),
+    }
+}
+pub fn label(s: &str) -> String {
+    if cfg!(target_os = "macos") {
+        s.to_string()
+    } else {
+        s.replace("Cmd+", "Ctrl+")
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inspector_round_trip() {
+        let dir = std::env::temp_dir().join(format!("alujo-layout-{}", std::process::id()));
+        let mut p = Prefs::default();
+        p.layout.width = 313.5;
+        for visible in [true, false, true] {
+            p.layout.inspector = visible;
+            p.save(&dir).unwrap();
+            p = Prefs::load(&dir);
+            assert_eq!(p.layout.width, 313.5);
+            assert_eq!(p.layout.inspector, visible);
+        }
+        std::fs::remove_file(dir.join("workspace.json")).unwrap();
+        std::fs::remove_dir(dir).unwrap();
+    }
+    #[test]
+    fn commands_have_valid_unique_bindings() {
+        for set in ["FL Studio", "Live", "Logic"] {
+            let mut p = Prefs::default();
+            p.preset(set);
+            let mut keys = BTreeSet::new();
+            for c in COMMANDS {
+                assert!(keys.insert(p.binding(c)), "{} {}", set, c.id);
+                if let Some(op) = c.operation {
+                    assert!(alujo_studio::ops::OPS.contains(&op))
+                }
+            }
+        }
+    }
+}

@@ -644,6 +644,53 @@ impl Store {
         )
     }
 
+    /// Restore a labelled revision as a new, undoable journal entry. Retain
+    /// all current version labels so the user can switch back to a newer take.
+    /// Never truncate the journal, replace its genesis, or delete asset files.
+    pub fn restore_version(&mut self, name: &str, author: &str, base: u64) -> Result<Value> {
+        self.active()?;
+        if base != self.revision() {
+            return Err(Error::new(
+                "E_CONFLICT",
+                "base",
+                "The song changed. Review history before restoring.",
+            ));
+        }
+        let target = *self
+            .project
+            .versions
+            .get(name)
+            .filter(|&&r| r <= base)
+            .ok_or_else(|| Error::new("E_UNKNOWN_ID", "versions", name))?;
+        let before = json!(self.project);
+        let mut doc = before.clone();
+        for entry in self.entries[target as usize + 1..].iter().rev() {
+            for change in entry.changes.iter().rev() {
+                change.reverse().apply(&mut doc)?;
+            }
+        }
+        doc["versions"] = before["versions"].clone();
+        let changes = ops::diff(&before, &doc);
+        let p: Project = serde_json::from_value(doc)?;
+        p.validate()?;
+        self.finish(
+            p,
+            Entry {
+                author: author.into(),
+                revision: base + 1,
+                base,
+                ops: vec![json!({"op":"version.restore","version":1,"name":name,"target":target})],
+                changes,
+                undo_of: None,
+                hash: String::new(),
+                previous: String::new(),
+                checksum: String::new(),
+            },
+            false,
+            false,
+        )
+    }
+
     pub fn imported(&mut self, p: Project, report: Value) -> Result<Value> {
         p.validate()?;
         let changes = ops::diff(&json!(self.project), &json!(p));

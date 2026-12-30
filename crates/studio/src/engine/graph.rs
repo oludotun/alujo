@@ -8,7 +8,8 @@ use rayon::prelude::*;
 use std::collections::BTreeSet;
 const WINDOW: usize = 64;
 mod live;
-pub use live::Live;
+mod mix;
+pub use live::{Live, Monitor};
 
 // A failed callback must not allocate diagnostics on the audio thread.
 #[derive(Debug, Copy, Clone)]
@@ -124,6 +125,12 @@ impl Insert {
     }
 }
 
+#[derive(Default)]
+struct Override {
+    level: bool,
+    pan: bool,
+    pan_right: bool,
+}
 struct Node {
     id: String,
     slot: usize,
@@ -135,7 +142,11 @@ struct Node {
     source: events::Source,
     has_source: bool,
     chain: Vec<Insert>,
-    gain: [f64; 2],
+    gain: mix::Matrix,
+    mode: mix::Pan,
+    held: Override,
+    pan_right: f64,
+    heard: bool,
     mute: bool,
     automation: Vec<Curve>,
     pan: f64,
@@ -157,16 +168,36 @@ impl Default for Scratch {
     }
 }
 impl Node {
+    fn gesture(&mut self, param: &str, value: f64, active: bool) {
+        match param {
+            "gain_db" => {
+                self.level = clamp(value, -144., 48.);
+                self.held.level = active;
+            }
+            "pan" => {
+                self.pan = clamp(value, -1., 1.);
+                self.held.pan = active;
+            }
+            "pan_right" => {
+                self.pan_right = clamp(value, -1., 1.);
+                self.held.pan_right = active;
+            }
+            _ => return,
+        }
+        self.gain = self.mode.matrix(self.pan, self.pan_right, db(self.level));
+    }
     fn process(
         &mut self,
         offset: usize,
         rate: f64,
         buffers: &[Vec<Scratch>],
         staging: &mut [Scratch],
+        meter: &mut impl Monitor,
     ) -> BlockResult {
         let fp = AudioFp::enter();
         for (block, temp) in staging.iter_mut().enumerate() {
             fp.check();
+            meter.begin(&self.id);
             // Sum contiguous blocks one edge at a time. This keeps each
             // sample's source-first, sorted f64 reduction unchanged.
             let start = offset + block * BLOCK;
@@ -178,6 +209,7 @@ impl Node {
                     }
                 }
             }
+            meter.source(&self.id);
             for input in &mut self.inputs {
                 let slot = &buffers[input.slot][block];
                 let src = if input.pre { &slot.pre } else { &slot.post };
@@ -198,15 +230,24 @@ impl Node {
             }
             for (j, mix) in sum.into_iter().enumerate() {
                 let frame = start + j;
-                let mut x = mix.map(|v| v as f32);
+                let x = mix.map(|v| v as f32);
                 if let Some(i) = frame.checked_sub(self.write_start + self.input_delay)
                     && let Some(dst) = self.dry.get_mut(i)
                 {
                     *dst = x;
                 }
-                for insert in &mut self.chain {
-                    x = insert.process(frame, x, buffers, block * BLOCK + j);
+                temp.pre[j] = x;
+            }
+            for insert in &mut self.chain {
+                meter.begin(&insert.id);
+                for (j, x) in temp.pre.iter_mut().enumerate() {
+                    *x = insert.process(start + j, *x, buffers, block * BLOCK + j);
                 }
+                meter.insert(&insert.id);
+            }
+            for j in 0..BLOCK {
+                let frame = start + j;
+                let mut x = temp.pre[j];
                 if self.mute {
                     x = [0.; 2];
                 }
@@ -215,15 +256,20 @@ impl Node {
                 if !self.automation.is_empty() {
                     for lane in &self.automation {
                         match lane.key.as_str() {
-                            "pan" => self.pan = lane.value(time),
-                            "gain_db" => self.level = clamp(lane.value(time), -144., 48.),
+                            "pan" if !self.held.pan => self.pan = lane.value(time),
+                            "pan_right" if !self.held.pan_right => {
+                                self.pan_right = lane.value(time)
+                            }
+                            "gain_db" if !self.held.level => {
+                                self.level = clamp(lane.value(time), -144., 48.)
+                            }
                             _ => (),
                         }
                     }
                     let level = db(self.level);
-                    self.gain = balance(self.pan).map(|v| v * level);
+                    self.gain = self.mode.matrix(self.pan, self.pan_right, level);
                 }
-                let out = [0, 1].map(|i| (x[i] as f64 * self.gain[i]) as f32);
+                let out = self.gain.process(x);
                 if !out.iter().all(|v| v.is_finite()) {
                     return Err(Fault {
                         slot: self.slot,
@@ -234,9 +280,19 @@ impl Node {
                 if frame >= self.write_start + self.output_delay
                     && let Some(dst) = self.output.get_mut(time - self.write_start)
                 {
-                    *dst = out;
+                    *dst = if self.heard { out } else { [0.; 2] };
                 }
             }
+            meter.end(
+                &self.id,
+                start,
+                self.output_delay,
+                if self.heard {
+                    &temp.post
+                } else {
+                    &[[0.; 2]; BLOCK]
+                },
+            );
         }
         Ok(())
     }
@@ -309,46 +365,6 @@ fn ordering(routes: &Map<Vec<Edge>>) -> Result<Order> {
     }
     Ok(Order { nodes, levels })
 }
-fn solo_audible(p: &Project) -> BTreeSet<String> {
-    let mut active: BTreeSet<String> = p
-        .tracks
-        .iter()
-        .filter(|(_, t)| t.solo || t.solo_safe)
-        .map(|(k, _)| k.clone())
-        .collect();
-    if !p.tracks.values().any(|t| t.solo) {
-        return p.tracks.keys().cloned().collect();
-    }
-    loop {
-        let prev = active.len();
-        for (id, t) in &p.tracks {
-            if active.contains(&t.output) {
-                active.insert(id.clone());
-            }
-        }
-        if prev == active.len() {
-            break;
-        }
-    }
-    loop {
-        let prev = active.len();
-        for (id, t) in &p.tracks {
-            if active.contains(id) {
-                active.insert(t.output.clone());
-            }
-        }
-        for s in p.sends.values() {
-            if active.contains(&s.from) {
-                active.insert(s.to.clone());
-            }
-        }
-        if prev == active.len() {
-            break;
-        }
-    }
-    active
-}
-
 /// Preserve the position within the bar across meter changes when possible.
 /// Each meter change begins a bar. A shorter destination bar clips the offset.
 fn preroll_tick(p: &Project, at: i64) -> i64 {
@@ -448,7 +464,7 @@ impl Graph {
             })?;
         }
         let mut sources = events::compile(p, &map, root)?;
-        let audible = solo_audible(p);
+        let listen = mix::Listen::new(p);
         let routes = routes(p);
         let Order {
             nodes: order,
@@ -489,6 +505,9 @@ impl Graph {
             let mut inputs = vec![];
             let mut sides = Map::new();
             for edge in deps {
+                if !listen.carries(&id, edge) {
+                    continue;
+                }
                 let (slot, time) = locations[&edge.from];
                 let (gain, pre) = match &edge.kind {
                     Route::Main => (1., false),
@@ -551,13 +570,16 @@ impl Graph {
             locations.insert(id.clone(), (slot, output_delay));
             let pan = track.map_or(0., |t| t.pan);
             let level = track.map_or(0., |t| t.gain_db);
-            let gain = balance(pan).map(|v| v * db(level));
+            let mode = mix::Pan::new(p, track);
+            let pan_right = track.map_or(1., |t| t.pan_right);
+            let gain = mode.matrix(pan, pan_right, db(level));
             let has_source = sources.contains_key(&id);
             let mut source = sources.remove(&id).unwrap_or_default();
             if origin > 0 {
                 source.chase(origin, rate);
             }
-            let mute = track.is_some_and(|t| t.mute || !audible.contains(&id));
+            let mute = track.is_some_and(|t| t.mute);
+            let heard = listen.heard(&id);
             let automation = lanes(p, &map, &id);
             let dry = if stems && track.is_some() {
                 allocate()?
@@ -585,6 +607,10 @@ impl Graph {
                 automation,
                 pan,
                 level,
+                mode,
+                held: Override::default(),
+                pan_right,
+                heard,
                 dry,
                 output,
             });
@@ -650,7 +676,7 @@ impl Graph {
             let staging = &mut self.staging[..nodes.len()];
             let buffers = &self.scratch;
             let process = |(node, stage): (&mut Node, &mut Vec<Scratch>)| {
-                node.process(offset, rate, buffers, &mut stage[..blocks])
+                node.process(offset, rate, buffers, &mut stage[..blocks], &mut ())
             };
             if parallel && nodes.len() > 1 {
                 nodes

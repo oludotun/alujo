@@ -22,7 +22,7 @@ pub const USAGE: &str = "Alujo headless studio
   collect DIR
   replay DIR                             verify DIR/receipt.json
   testsong [DIR] [--seed N] [--level 1..5] [--bars N] [--rate HZ]
-  mcp DIR                                ops [NAME] [--schema]
+  mcp DIR [--connect]                    ops [NAME] [--schema]
   probe                                  matrix
 Options accept --json. Positions use ticks (15360 per quarter) or bar.beat.tick.";
 fn bad(s: &str) -> Error {

@@ -166,6 +166,7 @@ pub(super) struct Voice {
     lfo: [Lfo; 2],
     glide: f64,
     ratio: f64,
+    expression: [f64; 3],
 }
 // Only fixed internal control names reach this helper. Keep concatenation
 // off the heap even for a new voice starting in an audio callback.
@@ -178,6 +179,108 @@ fn parameter<'a>(key: &'a mut [u8; 32], prefix: &str, name: &str) -> &'a str {
 
 pub(super) fn prepare() {
     let _ = bank();
+}
+
+struct Factory {
+    shape: f64,
+    second: f64,
+    cut: f64,
+    attack: f64,
+    decay: f64,
+    sustain: f64,
+    release: f64,
+    sub: f64,
+    timbre: f64,
+    shift: f64,
+    shade: f64,
+    second_pitch: f64,
+}
+fn factory(preset: &str) -> Factory {
+    let (flavour, base) = preset.split_once(' ').unwrap_or(("", preset));
+    let (shape, second, cut, attack, decay, sustain, release, sub) = match base {
+        "bass" => (1., 3., 1700., 5., 280., -2., 80., 0.15),
+        "lead" => (1., 2., 5000., 8., 380., -2., 115., 0.),
+        "pad" => (1., 3., 2700., 95., 430., -2., 620., 0.),
+        "pluck" => (2., 0., 4800., 2., 350., -4., 95., 0.),
+        "organ" => (0., 0., 6500., 15., 800., -2., 90., 0.),
+        "bell" => (0., 0., 8500., 2., 450., -4., 570., 0.),
+        "brass" => (1., 1., 3400., 50., 260., -2., 170., 0.),
+        "string" => (1., 3., 3300., 85., 310., -2., 350., 0.),
+        "flute" => (3., 0., 3900., 44., 500., -3., 230., 0.),
+        _ => (3., 0., 4100., 6., 500., -3., 235., 0.),
+    };
+    let (timbre, shift, shade) = match flavour {
+        "dark" => (0.52, 0., 0.10),
+        "bright" => (2.0, 0., 0.31),
+        "soft" => (0.8, 25., 0.11),
+        _ => (1., 0., 0.20),
+    };
+    let second_pitch = match base {
+        "organ" => 12.,
+        "bell" => 19.,
+        "lead" => 0.08,
+        _ => 12.,
+    };
+    Factory {
+        shape,
+        second,
+        cut,
+        attack,
+        decay,
+        sustain,
+        release,
+        sub,
+        timbre,
+        shift,
+        shade,
+        second_pitch,
+    }
+}
+
+/// Voice-specific initial values before device or automation overrides.
+/// Called by the parameter editor, never during rendering.
+pub fn synth_defaults(name: &str) -> super::Map<f64> {
+    let Factory {
+        shape,
+        second,
+        cut,
+        attack,
+        decay,
+        sustain,
+        release,
+        sub,
+        timbre,
+        shift,
+        shade,
+        second_pitch,
+    } = factory(name);
+    let mut values: super::Map<f64> = [
+        ("shape", shape),
+        ("osc2_shape", second),
+        ("cutoff", cut * timbre),
+        ("attack_ms", attack + shift),
+        ("decay_ms", decay),
+        ("sustain_db", sustain),
+        ("release_ms", release),
+        ("filter_attack_ms", attack),
+        ("filter_decay_ms", decay),
+        ("filter_sustain_db", -12.),
+        ("filter_release_ms", release),
+        ("level", 1. - shade),
+        ("osc2_level", shade),
+        ("sub_level", sub),
+        ("osc2_semitones", second_pitch),
+        ("sub_semitones", -12.),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v))
+    .collect();
+    values.extend(
+        super::patches::defaults(name)
+            .iter()
+            .map(|&(k, v)| (k.into(), v)),
+    );
+    values
 }
 
 impl Voice {
@@ -203,25 +306,20 @@ impl Voice {
                 .or_else(|| defaults.iter().find(|(k, _)| *k == name).map(|&(_, v)| v))
                 .unwrap_or(init)
         };
-        let (flavour, base) = preset.split_once(' ').unwrap_or(("", preset));
-        let (shape, second, cut, attack, decay, sustain, release, sub) = match base {
-            "bass" => (1., 3., 1700., 5., 280., -2., 80., 0.15),
-            "lead" => (1., 2., 5000., 8., 380., -2., 115., 0.),
-            "pad" => (1., 3., 2700., 95., 430., -2., 620., 0.),
-            "pluck" => (2., 0., 4800., 2., 350., -4., 95., 0.),
-            "organ" => (0., 0., 6500., 15., 800., -2., 90., 0.),
-            "bell" => (0., 0., 8500., 2., 450., -4., 570., 0.),
-            "brass" => (1., 1., 3400., 50., 260., -2., 170., 0.),
-            "string" => (1., 3., 3300., 85., 310., -2., 350., 0.),
-            "flute" => (3., 0., 3900., 44., 500., -3., 230., 0.),
-            _ => (3., 0., 4100., 6., 500., -3., 235., 0.),
-        };
-        let (timbre, shift, shade) = match flavour {
-            "dark" => (0.52, 0., 0.10),
-            "bright" => (2.0, 0., 0.31),
-            "soft" => (0.8, 25., 0.11),
-            _ => (1., 0., 0.20),
-        };
+        let Factory {
+            shape,
+            second,
+            cut,
+            attack,
+            decay,
+            sustain,
+            release,
+            sub,
+            timbre,
+            shift,
+            shade,
+            second_pitch,
+        } = factory(preset);
         let bank = bank();
         let amp = Adsr::new(
             rate,
@@ -289,17 +387,7 @@ impl Voice {
             let b = p("osc2_level", shade);
             for (name, shape, level, offset) in [
                 ("", shape, a, 0.),
-                (
-                    "osc2_",
-                    second,
-                    b,
-                    match base {
-                        "organ" => 12.,
-                        "bell" => 19.,
-                        "lead" => 0.08,
-                        _ => 12.,
-                    },
-                ),
+                ("osc2_", second, b, second_pitch),
                 ("sub_", 0., p("sub_level", sub), -12.),
             ] {
                 if level == 0. {
@@ -360,6 +448,7 @@ impl Voice {
             lfo,
             glide: coeff(glide, rate),
             ratio,
+            expression: [0.; 3],
         }
     }
     /// Seek without synthesizing the skipped prefix. Pitch automation and
@@ -402,20 +491,39 @@ impl Voice {
                     osc.level = self
                         .bank
                         .levels
-                        .partition_point(|x| x.max_step >= osc.step * self.bend)
+                        .partition_point(|x| {
+                            x.max_step >= osc.step * self.bend * exp2(self.expression[0] / 12.)
+                        })
                         .saturating_sub(1);
                 }
             }
             _ => return,
         }
-        self.filter_coeff = Coeff::new(self.cutoff, self.rate, self.q);
+        self.filter_coeff = Coeff::new(self.cutoff * exp2(self.expression[1]), self.rate, self.q);
     }
     pub fn level(&self) -> f64 {
         self.amp_level
     }
+    pub fn express(&mut self, values: [f64; 3]) {
+        if self.expression[0] != values[0] {
+            let ratio = self.bend * exp2(values[0] / 12.);
+            for osc in &mut self.oscillators[..self.count] {
+                osc.level = self
+                    .bank
+                    .levels
+                    .partition_point(|x| x.max_step >= osc.step * ratio)
+                    .saturating_sub(1);
+            }
+        }
+        if values[1] == 0. && self.expression[1] != 0. {
+            self.filter_coeff = Coeff::new(self.cutoff, self.rate, self.q);
+        }
+        self.expression = values;
+    }
+
     pub fn tick(&mut self, age: usize, released: bool) -> [f64; 2] {
         let amp = self.amp.tick(&mut self.amp_level, age, released);
-        let mut mods = [0.; 3];
+        let mut mods = self.expression;
         for m in &mut self.lfo {
             m.tick(&mut mods);
         }
@@ -423,7 +531,9 @@ impl Voice {
             mods[1] += self.filter_env.tick(&mut self.env_level, age, released) * self.filter_depth;
         }
         if age.is_multiple_of(16)
-            && (self.filter_depth != 0. || self.lfo.iter().any(|l| l.dest == 1 && l.depth != 0.))
+            && (self.expression[1] != 0.
+                || self.filter_depth != 0.
+                || self.lfo.iter().any(|l| l.dest == 1 && l.depth != 0.))
         {
             self.filter_coeff = Coeff::new(self.cutoff * exp2(mods[1]), self.rate, self.q);
         }

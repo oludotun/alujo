@@ -8,8 +8,71 @@ use alujo_dsp::{
 use alujo_time::{TempoMap, Tick};
 use std::{f64::consts::TAU, sync::Arc};
 
+// The per-note lanes are relative to the original attack, including for a
+// clipped start. Convert them to absolute sample times outside the callback.
+struct Expression([Vec<(i64, f64)>; 3]);
+impl Expression {
+    fn compile(n: &Note, at: i64, map: &TempoMap, budget: &mut usize) -> Result<Option<Box<Self>>> {
+        if n.expr.is_empty() {
+            return Ok(None);
+        }
+        let mut lanes = Self(Default::default());
+        for (name, lane) in ["pitch", "timbre", "pressure"]
+            .into_iter()
+            .zip(&mut lanes.0)
+        {
+            if let Some(points) = n.expr.get(name) {
+                *budget = budget.checked_sub(points.len()).ok_or_else(|| {
+                    Error::new("E_RANGE", "expr", "Too many compiled expression points")
+                })?;
+                for p in points {
+                    let tick = at + p.at.clamp(0, n.length);
+                    lane.push((map.frame_at(Tick(tick)).0, p.value));
+                }
+                lane.sort_by_key(|p| p.0);
+            }
+        }
+        Ok(lanes
+            .0
+            .iter()
+            .any(|v| !v.is_empty())
+            .then(|| Box::new(lanes)))
+    }
+
+    fn modulation(&self, frame: i64) -> [f64; 3] {
+        let read = |i: usize, default: f64| {
+            let lane = &self.0[i];
+            let idx = lane.partition_point(|(at, _)| *at <= frame);
+            if idx == 0 {
+                return default;
+            }
+            let (a, x) = lane[idx - 1];
+            if let Some(&(b, y)) = lane.get(idx) {
+                blend(x, y, (frame - a) as f64 / (b - a) as f64)
+            } else {
+                x
+            }
+        };
+        // Semitones, cutoff in octaves around neutral CC74 and +50% at full pressure.
+        [
+            clamp(read(0, 0.), -48., 48.),
+            4. * (clamp(read(1, 0.5), 0., 1.) - 0.5),
+            0.5 * clamp(read(2, 0.), 0., 1.),
+        ]
+    }
+}
+fn attack(n: &Note) -> i64 {
+    let shift = |kind: &str| {
+        n.expr
+            .get(kind)
+            .and_then(|v| v.first())
+            .map_or(0, |p| clamp(p.value, -1e6, 1e6) as i64)
+    };
+    (n.at + shift("timing") + shift("humanise")).max(0)
+}
+
 enum Kind {
-    Synth(Arc<Device>, f64),
+    Synth(Arc<Device>, f64, Option<Box<Expression>>),
     Drum(Drum),
     Sample(Sample),
 }
@@ -71,45 +134,88 @@ struct Drum {
     filter: Coeff,
 }
 
+struct Pad {
+    tone: f64,
+    noise: f64,
+    hz: f64,
+    sweep: f64,
+    decay: f64,
+    drive: f64,
+    cutoff: f64,
+    choke: f64,
+}
+fn percussion(name: Option<&str>, key: u8, velocity: f64) -> Pad {
+    let (pitch, decay, grit) = match name {
+        Some("electro") => (0.83, 1.6, 1.45),
+        Some("room") => (1.04, 1.42, 0.8),
+        Some("tape") => (0.94, 1.11, 2.),
+        Some("metal") => (1.24, 0.82, 1.3),
+        _ => (1., 1., 1.),
+    };
+    let (frequency, ms, noise, choke, sweep) = match key {
+        35 | 36 => (49., 300., 0.035, 0., 2.5),
+        38 | 40 => (187., 230., 0.65, 0., 0.32),
+        37 | 39 => (350., 115., 0.82, 0., 0.12),
+        42 | 44 => (6221., 77., 0.94, 1., 0.),
+        46 => (6221., 480., 0.94, 1., 0.),
+        49 | 51 | 52 | 55 | 57 | 59 => (4021., 1050., 0.91, 0., 0.),
+        _ => (120. * exp2((key as f64 - 45.) / 12.), 230., 0.12, 0., 0.49),
+    };
+    let dynamics = 0.7 + 0.3 * velocity;
+
+    Pad {
+        tone: 1. - noise,
+        noise: noise * dynamics,
+        hz: frequency * pitch,
+        sweep,
+        decay: ms * decay,
+        drive: grit,
+        cutoff: if noise > 0.7 {
+            5200. * dynamics
+        } else {
+            15000. * dynamics
+        },
+        choke,
+    }
+}
+/// Pad defaults at full velocity. Reset drops the override and restores
+/// velocity-sensitive cutoff.
+pub fn pad_defaults(name: &str, key: u8) -> Map<f64> {
+    let d = percussion(Some(name), key, 1.);
+    [
+        ("tune", 0.),
+        ("decay_ms", d.decay),
+        ("cutoff", d.cutoff),
+        ("drive", d.drive),
+        ("pan", 0.),
+        ("choke", d.choke),
+    ]
+    .into_iter()
+    .map(|(k, v)| (format!("pad{key}_{k}"), v))
+    .collect()
+}
+
 impl Drum {
     fn new(d: &Device, key: u8, velocity: f64, rate: f64) -> (Self, f64, u8) {
-        let (pitch, decay, grit) = match d.preset.as_deref() {
-            Some("electro") => (0.83, 1.6, 1.45),
-            Some("room") => (1.04, 1.42, 0.8),
-            Some("tape") => (0.94, 1.11, 2.),
-            Some("metal") => (1.24, 0.82, 1.3),
-            _ => (1., 1., 1.),
-        };
         let pad = |s: &str, v| d.params.get(&format!("pad{key}_{s}")).copied().unwrap_or(v);
-        let (frequency, ms, noise, choke, sweep) = match key {
-            35 | 36 => (49., 300., 0.035, 0., 2.5),
-            38 | 40 => (187., 230., 0.65, 0., 0.32),
-            37 | 39 => (350., 115., 0.82, 0., 0.12),
-            42 | 44 => (6221., 77., 0.94, 1., 0.),
-            46 => (6221., 480., 0.94, 1., 0.),
-            49 | 51 | 52 | 55 | 57 | 59 => (4021., 1050., 0.91, 0., 0.),
-            _ => (120. * exp2((key as f64 - 45.) / 12.), 230., 0.12, 0., 0.49),
-        };
-        let dynamics = 0.7 + 0.3 * velocity;
-        let drum = Self {
-            tone: 1. - noise,
-            noise: noise * dynamics,
-            hz: frequency * pitch * exp2(clamp(pad("tune", 0.), -48., 48.) / 12.),
+        let Pad {
+            tone,
+            noise,
+            hz,
             sweep,
-            decay: max(0.008, pad("decay_ms", ms * decay) / 1000.),
-            drive: pad("drive", grit),
-            filter: Coeff::new(
-                pad(
-                    "cutoff",
-                    if noise > 0.7 {
-                        5200. * dynamics
-                    } else {
-                        15000. * dynamics
-                    },
-                ),
-                rate,
-                0.707,
-            ),
+            decay,
+            drive,
+            cutoff,
+            choke,
+        } = percussion(d.preset.as_deref(), key, velocity);
+        let drum = Self {
+            tone,
+            noise,
+            hz: hz * exp2(clamp(pad("tune", 0.), -48., 48.) / 12.),
+            sweep,
+            decay: max(0.008, pad("decay_ms", decay) / 1000.),
+            drive: pad("drive", drive),
+            filter: Coeff::new(pad("cutoff", cutoff), rate, 0.707),
         };
         (drum, pad("pan", 0.), pad("choke", choke) as u8)
     }
@@ -129,8 +235,13 @@ impl Playing {
         let age = frame - ev.start;
         let released = frame >= ev.off;
         let mut x = match &ev.kind {
-            Kind::Synth(..) => {
+            Kind::Synth(_, _, expr) => {
                 let osc = self.osc.as_mut().unwrap();
+                if age.is_multiple_of(16)
+                    && let Some(curves) = expr
+                {
+                    osc.express(curves.modulation(frame as i64));
+                }
                 let x = osc.tick(age, released);
                 self.level = osc.level();
                 self.done = released && self.level < 1e-5;
@@ -227,7 +338,7 @@ impl Source {
         let mut osc = None;
         let mut pos = 0.;
         let max_voices = match &ev.kind {
-            Kind::Synth(d, bpm) => {
+            Kind::Synth(d, bpm, _) => {
                 osc = Some(synth::Voice::new(
                     (d, &self.automation),
                     rate,
@@ -299,7 +410,7 @@ impl Source {
                     self.active
                         .retain(|v| self.events[v.index].choke != ev.choke);
                 }
-                if let Kind::Synth(d, _) = &ev.kind {
+                if let Kind::Synth(d, _, _) = &ev.kind {
                     self.prev = Some(ev.key);
                     if d.params.get("mono").copied().unwrap_or(0.) != 0. {
                         self.active.retain(|v| v.osc.is_none());
@@ -407,6 +518,7 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
     let rate = project.sample_rate as f64;
     let mut cache = Map::new();
     let mut event_budget = 500_000;
+    let mut expr_budget = 2_000_000;
     let mut work_budget = 32_000_000usize;
     let mut output: Map<Source> = Map::new();
     let frame = |t| map.frame_at(Tick(t)).0.max(0) as usize;
@@ -527,7 +639,7 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
                 }
                 if !instrument.bypass {
                     for (key, n) in &data.notes {
-                        let at = base + n.at;
+                        let at = base + attack(n);
                         if n.mute || n.velocity == 0. || at >= stop || at + n.length <= begin {
                             continue;
                         }
@@ -550,6 +662,7 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
                         let key = (n.key as i32 + clip.transpose).clamp(0, 127) as u8;
                         notes.push((
                             at.max(begin),
+                            at,
                             (at + n.length).min(stop),
                             key,
                             n,
@@ -569,7 +682,7 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
         }
         notes.sort_by_key(|row| row.0);
         let mut count = std::collections::BTreeMap::new();
-        for (at, end, key, n, seed, gain, wheel, fade) in notes {
+        for (at, onset, end, key, n, seed, gain, wheel, fade) in notes {
             let start = frame(at);
             let off = frame(end).max(start + 1);
             let pitch = key as f64 + n.detune_cents / 100.;
@@ -600,7 +713,14 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
                     .rev()
                     .find(|p| p.at <= at)
                     .map_or(120., |p| p.bpm);
-                emit(Kind::Synth(instrument.clone(), bpm), track_id, 0, 0., 1.)?;
+                let curves = Expression::compile(n, onset, map, &mut expr_budget)?;
+                emit(
+                    Kind::Synth(instrument.clone(), bpm, curves),
+                    track_id,
+                    0,
+                    0.,
+                    1.,
+                )?;
             } else if d.kind == "drums" && !d.regions.iter().any(|r| (r.lo..=r.hi).contains(&key)) {
                 let (drum, pan, choke) = Drum::new(d, key, n.velocity, rate);
                 emit(Kind::Drum(drum), track_id, choke, pan, 1.)?;
@@ -677,4 +797,114 @@ pub(super) fn compile(project: &Project, map: &TempoMap, root: &Path) -> Result<
         src.events.sort_by_key(|e| e.start);
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod expression_tests {
+    use super::*;
+    use alujo_time::PPQ;
+
+    #[test]
+    fn curve_clipped_attack_and_swing_preserve_notation() {
+        let map = Project::default().tempo_map().unwrap();
+        let mut n = Note {
+            at: PPQ,
+            ..Note::default()
+        };
+        n.expr.insert(
+            "pitch".into(),
+            vec![
+                Point { at: 0, value: 0. },
+                Point {
+                    at: PPQ,
+                    value: 12.,
+                },
+            ],
+        );
+        n.expr
+            .insert("timing".into(), vec![Point { at: 0, value: 960. }]);
+        n.expr
+            .insert("humanise".into(), vec![Point { at: 0, value: -60. }]);
+        assert_eq!(attack(&n), PPQ + 900);
+        assert_eq!(n.at, PPQ);
+        // The clip was trimmed halfway through the note.
+        let curves = Expression::compile(&n, -PPQ / 2, &map, &mut 2)
+            .unwrap()
+            .unwrap();
+        assert_eq!(curves.modulation(0), [6., 0., 0.]);
+        assert_eq!(curves.modulation(24000), [12., 0., 0.]);
+        assert!(Expression::compile(&n, 0, &map, &mut 1).is_err());
+    }
+
+    #[test]
+    fn expression_changes_only_its_voice_and_matches_live() {
+        let mut p = Project::default();
+        p.tracks.insert("trk_a".into(), Track::default());
+        p.clips.insert(
+            "clp_a".into(),
+            Clip {
+                length: PPQ / 2,
+                track: "trk_a".into(),
+                content: "cnt_a".into(),
+                ..Clip::default()
+            },
+        );
+        p.contents.insert(
+            "cnt_a".into(),
+            Content {
+                notes: [
+                    ("not_a".into(), Note::default()),
+                    (
+                        "not_b".into(),
+                        Note {
+                            key: 67,
+                            ..Note::default()
+                        },
+                    ),
+                ]
+                .into(),
+                ..Content::default()
+            },
+        );
+        let root = Path::new(".");
+        let original = render(&p, root, false).unwrap().master;
+        for lane in ["pitch", "timbre", "pressure"] {
+            let mut voiced = p.clone();
+            voiced
+                .contents
+                .get_mut("cnt_a")
+                .unwrap()
+                .notes
+                .get_mut("not_a")
+                .unwrap()
+                .expr
+                .insert(
+                    lane.into(),
+                    vec![Point {
+                        at: PPQ / 8,
+                        value: 1.,
+                    }],
+                );
+            let changed = render(&voiced, root, false).unwrap().master;
+            assert_eq!(original[..3000], changed[..3000]);
+            assert_ne!(original[3100..3500], changed[3100..3500]);
+            let mut live = Live::prepare(&voiced, root).unwrap();
+            let mut pcm = vec![[0.; 2]; changed.len()];
+            for part in pcm.chunks_mut(127) {
+                live.pull(part);
+            }
+            assert!(pcm == changed);
+            let silence_a = |mut song: Project| {
+                song.contents
+                    .get_mut("cnt_a")
+                    .unwrap()
+                    .notes
+                    .get_mut("not_a")
+                    .unwrap()
+                    .mute = true;
+                render(&song, root, false).unwrap().master
+            };
+            assert!(silence_a(voiced) == silence_a(p.clone()));
+        }
+    }
 }

@@ -304,7 +304,7 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                         .ok_or_else(|| bad("value", "Expected fields"))?
                         .keys()
                     {
-                        if !matches!(field.as_str(), "name" | "length" | "seed") {
+                        if !matches!(field.as_str(), "name" | "length" | "seed" | "pan_law") {
                             return Err(bad(field, "Unsupported project field"));
                         }
                     }

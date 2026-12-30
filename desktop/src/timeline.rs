@@ -1,0 +1,669 @@
+use super::*;
+
+pub struct Drag {
+    base: u64,
+    source: Arc<Project>,
+    ids: BTreeSet<String>,
+    action: Action,
+    dt: i64,
+    dy: i32,
+}
+#[derive(Default)]
+pub struct Timeline {
+    pub drag: Option<Drag>,
+    pub offset: f32,
+    pub span: f32,
+    pub knife: bool,
+    pub follow: bool,
+    pub grid: i64,
+    pub marquee: Option<Pos2>,
+    pub peaks: Peaks,
+}
+type Pair = (f32, f32);
+type Levels = [Vec<Pair>; 3];
+#[derive(Default)]
+pub struct Peaks {
+    ready: BTreeMap<String, Levels>,
+    pending: BTreeMap<String, std::sync::mpsc::Receiver<Levels>>,
+}
+fn levels(pcm: &[[f32; 2]]) -> Levels {
+    let mut coarse = Vec::new();
+    let mut layer = pcm
+        .chunks(64)
+        .map(|s| {
+            s.iter()
+                .flatten()
+                .fold((0f32, 0f32), |(x, y), &v| (x.min(v), y.max(v)))
+        })
+        .collect::<Vec<_>>();
+    for _ in 0..2 {
+        let next = layer
+            .chunks(8)
+            .map(|s| {
+                s.iter()
+                    .fold((0f32, 0f32), |(x, y), &(a, b)| (x.min(a), y.max(b)))
+            })
+            .collect();
+        coarse.push(layer);
+        layer = next;
+    }
+    [coarse.remove(0), coarse.remove(0), layer]
+}
+impl Peaks {
+    fn samples(&mut self, root: &Path, key: &str) -> Option<&Levels> {
+        if !self.ready.contains_key(key) {
+            if let Some(rx) = self.pending.get(key) {
+                if let Ok(data) = rx.try_recv() {
+                    self.ready.insert(key.into(), data);
+                    self.pending.remove(key);
+                }
+            } else if self.pending.len() < 2 {
+                let file = root.join("assets").join(format!("{key}.wav"));
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.pending.insert(key.into(), rx);
+                std::thread::spawn(move || {
+                    let _ = tx.send(
+                        alujo_studio::audio::read(&file)
+                            .map(|(_, s)| levels(&s))
+                            .unwrap_or_default(),
+                    );
+                });
+            }
+        }
+        self.ready.get(key)
+    }
+}
+pub fn draw_pattern(
+    out: &mut Vec<(Rect, Color32)>,
+    r: Rect,
+    view: Rect,
+    c: &Clip,
+    content: &Content,
+    col: Color32,
+) {
+    let Some(low) = content.notes.values().map(|n| n.key).min() else {
+        return;
+    };
+    let high = content.notes.values().map(|n| n.key).max().unwrap();
+    let unit = r.width() / c.length as f32;
+    let period = c.loop_ticks.unwrap_or(c.length).max(1);
+    let cycle_w = period as f32 * unit;
+    if cycle_w < 0.8 && c.loop_ticks.is_some() {
+        out.push((r.shrink2(vec2(0., r.height() * 0.35)), col));
+        return;
+    }
+    let start = (((view.left() - r.left()).max(0.) / unit) as i64 + c.offset) / period;
+    let first = if c.loop_ticks.is_some() { start } else { 0 };
+    let last = if c.loop_ticks.is_some() {
+        (c.offset + c.length - 1) / period
+    } else {
+        0
+    };
+    for i in first..=last {
+        let origin = r.left() + (period * i - c.offset) as f32 * unit;
+        if origin > view.right() {
+            break;
+        }
+        for n in content.notes.values() {
+            let x = origin + unit * n.at as f32;
+            let y =
+                r.top() + (high - n.key) as f32 / (high - low).max(1) as f32 * (r.height() - 2.);
+            let b =
+                Rect::from_min_size(pos2(x, y), vec2((unit * n.length as f32 - 0.6).max(1.), 2.))
+                    .intersect(r)
+                    .intersect(view);
+            if b.is_positive() {
+                out.push((b, if n.mute { DIM } else { col }))
+            }
+        }
+    }
+}
+pub fn snap(delta: f32, grid: i64, ignore: bool) -> i64 {
+    let g = if ignore { 1 } else { grid.max(1) };
+    (delta / g as f32).round() as i64 * g
+}
+pub fn zoom(t: &mut Timeline, factor: f32, anchor: f32) {
+    let next = (t.span / factor).clamp(1., 512.);
+    t.offset = (t.offset + anchor * (t.span - next)).max(0.);
+    t.span = next;
+}
+impl App {
+    pub fn timeline(&mut self, ui: &mut Ui) {
+        let p = self.client.project.clone();
+        let rows = tracks(&p);
+        ui.horizontal(|ui| {
+            ui.strong("Playlist");
+            ui.separator();
+            ui.selectable_value(&mut self.time.knife, false, "Select");
+            ui.selectable_value(&mut self.time.knife, true, "Split");
+            if ui.button("+ Clip").clicked() {
+                self.run("clip")
+            }
+            ui.menu_button("+ Track", |ui| {
+                for (name, kind) in [
+                    ("Instrument", "instrument"),
+                    ("Drums", "instrument"),
+                    ("Audio", "audio"),
+                    ("Group", "group"),
+                    ("Return", "return"),
+                    ("MIDI", "midi"),
+                ] {
+                    if ui.button(name).clicked() {
+                        self.new_track(
+                            match name {
+                                "Instrument" | "MIDI" => "keys",
+                                "Drums" => "studio",
+                                _ => name,
+                            },
+                            kind,
+                        );
+                        ui.close()
+                    }
+                }
+            });
+            ComboBox::from_id_salt("snap")
+                .selected_text(format!("Snap  1/{}", BAR / self.time.grid))
+                .show_ui(ui, |ui| {
+                    for n in [1, 2, 4, 8, 12, 16, 24, 32, 64] {
+                        ui.selectable_value(&mut self.time.grid, BAR / n, format!("1/{n}"));
+                    }
+                })
+                .response
+                .widget_info(|| WidgetInfo::labeled(Role::ComboBox, true, "Playlist snap grid"));
+            ui.toggle_value(&mut self.time.follow, "Follow");
+            for (id, name) in [
+                ("structure", "Sections"),
+                ("out", "−"),
+                ("in", "+"),
+                ("fit", "Fit"),
+            ] {
+                self.button(ui, id, name, false);
+            }
+        });
+        let tick = self.tick();
+        let head = if ui.available_width() > 810. {
+            183.
+        } else {
+            143.
+        };
+        let width = (ui.available_width() - head - 12.).max(50.);
+        let view_left = ui.cursor().left() + head;
+        let area = ui.available_rect_before_wrap();
+        let (zoom_delta, dx, pos) = ui.input(|i| {
+            (
+                i.zoom_delta(),
+                i.smooth_scroll_delta.x,
+                i.pointer.hover_pos(),
+            )
+        });
+        if let Some(mouse) = pos.filter(|v| area.contains(*v)) {
+            zoom(
+                &mut self.time,
+                zoom_delta,
+                ((mouse.x - view_left) / width).clamp(0., 1.),
+            );
+            self.time.offset = (self.time.offset - dx / width * self.time.span).max(0.);
+        }
+        let bar = p.bar_ticks(0);
+        let scale = width / self.time.span / bar as f32;
+        if self.time.follow && self.client.status["playing"] == true {
+            self.time.offset = (tick as f32 / bar as f32 - self.time.span * 0.35).max(0.);
+        }
+        let start = self.time.offset * bar as f32;
+        let to_x = |t: i64| view_left + (t as f32 - start) * scale;
+        let to_tick = |x: f32| ((x - view_left) / scale + start).max(0.);
+        let (r, _) = ui.allocate_exact_size(vec2(head + width, 44.), Sense::hover());
+        let ruler = Rect::from_min_max(pos2(view_left, r.top()), r.max);
+        let rp = ui.painter().with_clip_rect(ruler.intersect(ui.clip_rect()));
+        rp.rect_filled(ruler, 0, WELL);
+        text(
+            ui,
+            pos2(r.left() + 7., r.center().y),
+            &format!("TRACKS    {}", rows.len()),
+            11.,
+            DIM,
+        );
+        for (i, (_, s)) in p.sections.iter().enumerate() {
+            let b = Rect::from_min_max(
+                pos2(to_x(s.at), r.top()),
+                pos2(to_x(s.at + s.length), r.top() + 21.),
+            )
+            .intersect(ruler);
+            if b.is_positive() {
+                rp.rect_filled(b, 0, PANEL.lerp_to_gamma(color(i), 0.19));
+                rp.rect_filled(Rect::from_min_size(b.min, vec2(2., 21.)), 0, color(i));
+                rp.with_clip_rect(b.intersect(ui.clip_rect())).text(
+                    b.left_center() + vec2(6., 0.),
+                    Align2::LEFT_CENTER,
+                    &s.name,
+                    FontId::proportional(12.),
+                    FG,
+                );
+            }
+        }
+        let step = (self.time.span * 42. / width).ceil().max(1.) as i64;
+        for n in self.time.offset as i64..=(self.time.offset + self.time.span) as i64 {
+            if n % step == 0 {
+                rp.text(
+                    pos2(to_x(n * bar) + 3., r.top() + 24.),
+                    Align2::LEFT_TOP,
+                    (n + 1).to_string(),
+                    FontId::monospace(11.),
+                    DIM,
+                );
+            }
+        }
+        for m in p.markers.values() {
+            rp.text(
+                pos2(to_x(m.at), r.bottom()),
+                Align2::LEFT_BOTTOM,
+                format!("◆ {}", m.name),
+                FontId::proportional(10.),
+                MINT,
+            );
+        }
+        let ruler_resp = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag());
+        if (ruler_resp.clicked() || ruler_resp.dragged())
+            && let Some(pos) = ruler_resp.interact_pointer_pos()
+        {
+            self.client
+                .command(json!({"op":"locate","tick":snap(to_tick(pos.x),self.time.grid,ui.input(|i|i.modifiers.alt))}))
+        }
+        let h = ((ui.available_height() - 21.) / rows.len().max(1) as f32).clamp(38., 66.);
+        let mods = ui.input(|i| i.modifiers);
+        let avail = ui.available_height();
+        let mut boxes = vec![];
+        ScrollArea::vertical()
+            .id_salt("lanes")
+            .max_height((avail - 21.).max(35.))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.;
+                for (n, id) in rows.iter().enumerate() {
+                    let t = &p.tracks[id];
+                    let col = color(n);
+                    let (r, _) = ui.allocate_exact_size(vec2(width + head, h), Sense::hover());
+                    if !ui.is_rect_visible(r) {
+                        continue;
+                    }
+                    let y = r.top();
+                    let hr = Rect::from_min_max(r.min, pos2(view_left, r.bottom() - 1.));
+                    let row = Rect::from_min_max(pos2(view_left, y), r.max - vec2(0., 1.));
+                    let selected = self.track == *id;
+                    let paint = ui.painter();
+                    paint.rect_filled(
+                        hr,
+                        0,
+                        if selected {
+                            PANEL.lerp_to_gamma(col, 0.14)
+                        } else {
+                            PANEL
+                        },
+                    );
+                    paint.rect_filled(Rect::from_min_size(hr.min, vec2(3., hr.height())), 0, col);
+                    let name = hr.shrink2(vec2(9., 1.)).with_max_x(hr.right() - 62.);
+                    let pen = paint.with_clip_rect(name.intersect(ui.clip_rect()));
+                    pen.text(
+                        name.left_top() + vec2(1., 5.),
+                        Align2::LEFT_TOP,
+                        &t.name,
+                        FontId::proportional(13.),
+                        FG,
+                    );
+                    pen.text(
+                        name.left_bottom() - vec2(0., 4.),
+                        Align2::LEFT_BOTTOM,
+                        t.chain
+                            .first()
+                            .and_then(|key| p.devices[key].preset.as_deref())
+                            .unwrap_or(if t.role.is_empty() { &t.kind } else { &t.role }),
+                        FontId::proportional(10.),
+                        DIM,
+                    );
+                    let title = ui
+                        .interact(name, ui.scope_id().with(("track", id)), Sense::click())
+                        .on_hover_text(&t.name);
+                    title.widget_info(|| {
+                        WidgetInfo::labeled(Role::Button, true, format!("Select track {}", t.name))
+                    });
+                    if title.clicked() {
+                        self.pick_track(id)
+                    }
+                    for (i, (what, flag, short)) in [("mute", t.mute, "M"), ("solo", t.solo, "S")]
+                        .iter()
+                        .enumerate()
+                    {
+                        let b = Rect::from_center_size(
+                            pos2(hr.right() - 47. + i as f32 * 23., hr.center().y),
+                            vec2(21., 21.),
+                        );
+                        if ui
+                            .place(b, Button::new(*short).selected(*flag))
+                            .on_hover_text(format!("{what} {}", t.name))
+                            .clicked()
+                        {
+                            self.update_track(id, json!({(*what):!*flag}))
+                        }
+                    }
+                    let peak = self.client.status["meters"][id]["peak"]
+                        .as_f64()
+                        .unwrap_or(0.)
+                        .clamp(0., 1.) as f32;
+                    let meter = Rect::from_min_max(
+                        pos2(hr.right() - 9., y + 5.),
+                        pos2(hr.right() - 5., r.bottom() - 5.),
+                    );
+                    ui.painter().rect_filled(meter, 1, WELL);
+                    ui.painter().rect_filled(
+                        meter.with_min_y(meter.bottom() - peak * meter.height()),
+                        1,
+                        MINT,
+                    );
+                    let pen = ui.painter().with_clip_rect(row.intersect(ui.clip_rect()));
+                    pen.rect_filled(row, 0, if selected { PANEL } else { WELL });
+                    let mut instances = vec![];
+                    let mut labels = vec![];
+                    for x in self.time.offset as i64..=(self.time.offset + self.time.span) as i64 {
+                        let bx = to_x(x * bar);
+                        instances.push((
+                            Rect::from_min_size(pos2(bx, y), vec2(1., h)),
+                            if x % 4 == 0 { EDGE } else { DARK },
+                        ));
+                    }
+                    let mut hit = None;
+                    for (cid, c) in p.clips.iter().filter(|(_, c)| c.track == *id) {
+                        let full = Rect::from_min_max(
+                            pos2(to_x(c.at), y + 3.),
+                            pos2(to_x(c.at + c.length) - 1., r.bottom() - 3.),
+                        );
+                        if !full.intersects(row) {
+                            continue;
+                        }
+                        let b = full.intersect(row);
+                        if !b.is_positive() {
+                            continue;
+                        }
+                        boxes.push((cid.clone(), b));
+                        let sel = self.selected.contains(cid);
+                        let linked = p
+                            .clips
+                            .get(&self.clip)
+                            .is_some_and(|v| v.content == c.content && cid != &self.clip);
+                        let shade = if c.mute || t.mute { DIM } else { col };
+                        instances.push((
+                            b,
+                            if sel || linked {
+                                shade
+                            } else {
+                                WELL.lerp_to_gamma(shade, 0.45)
+                            },
+                        ));
+                        instances.push((
+                            b.shrink(1.),
+                            WELL.lerp_to_gamma(shade, if sel { 0.32 } else { 0.18 }),
+                        ));
+                        instances.push((
+                            b.shrink(1.).with_max_y(b.top() + 15.),
+                            if sel {
+                                shade
+                            } else {
+                                PANEL.lerp_to_gamma(shade, 0.31)
+                            },
+                        ));
+                        let cr = full.shrink2(vec2(2., 3.)).with_min_y(full.top() + 17.);
+                        let content = &p.contents[&c.content];
+                        if cr.is_positive() {
+                            if let Some(asset) = &content.asset {
+                                if let Some(levels) = self.time.peaks.samples(&self.root, asset) {
+                                    let stride = levels[0].len() as f32 / cr.width();
+                                    let level = if stride > 64. {
+                                        2
+                                    } else if stride > 8. {
+                                        1
+                                    } else {
+                                        0
+                                    };
+                                    let peaks = &levels[level];
+                                    for x in b.left() as i32..b.right() as i32 {
+                                        let index = ((x as f32 - cr.left()) / cr.width()
+                                            * peaks.len() as f32)
+                                            as usize;
+                                        if let Some(&(lo, hi)) = peaks.get(index) {
+                                            let mid = cr.center().y;
+                                            let f = cr.height() * 0.5;
+                                            instances.push((
+                                                Rect::from_min_max(
+                                                    pos2(x as f32, mid - hi * f),
+                                                    pos2(x as f32 + 1., mid - lo * f + 1.),
+                                                )
+                                                .intersect(cr),
+                                                shade,
+                                            ));
+                                        }
+                                    }
+                                }
+                            } else {
+                                draw_pattern(&mut instances, cr, row, c, content, shade)
+                            }
+                        }
+                        if b.width() > 18. {
+                            labels.push((
+                                b,
+                                format!(
+                                    "{}{}",
+                                    if linked { "↔  " } else { "" },
+                                    if c.name.is_empty() {
+                                        t.name.clone()
+                                    } else {
+                                        format!(
+                                            "{}  {}",
+                                            t.chain
+                                                .first()
+                                                .and_then(|key| p.devices[key].preset.as_deref())
+                                                .unwrap_or(""),
+                                            c.name
+                                        )
+                                    }
+                                ),
+                                if sel { WELL } else { FG },
+                            ))
+                        }
+                        if let Some(mouse) = pos
+                            && b.contains(mouse)
+                        {
+                            hit = Some((cid.clone(), full))
+                        }
+                    }
+                    gpu::rects(ui, row, instances);
+                    for (b, s, c) in labels {
+                        pen.with_clip_rect(b.intersect(ui.clip_rect())).text(
+                            b.min + vec2(4., 1.),
+                            Align2::LEFT_TOP,
+                            s,
+                            FontId::proportional(11.),
+                            c,
+                        );
+                    }
+                    if let Some(d) = &self.time.drag {
+                        for key in &d.ids {
+                            if let Some(c) = d.source.clips.get(key) {
+                                let resize = matches!(d.action, Action::Resize | Action::Loop);
+                                if rows.iter().position(|k| k == &c.track).is_some_and(|a| {
+                                    (a as i32 + if resize { 0 } else { d.dy })
+                                        .clamp(0, rows.len() as i32 - 1)
+                                        == n as i32
+                                }) {
+                                    let x = to_x(c.at + if resize { 0 } else { d.dt });
+                                    let right = to_x(c.at + c.length + d.dt);
+                                    pen.rect_stroke(
+                                        Rect::from_min_max(
+                                            pos2(x, y + 2.),
+                                            pos2(right.max(x + 2.), r.bottom() - 2.),
+                                        ),
+                                        3,
+                                        Stroke::new(2., MINT),
+                                        StrokeKind::Inside,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    pen.vline(to_x(tick), row.y_range(), Stroke::new(1.5, FG));
+                    let resp = ui.interact(
+                        row,
+                        ui.scope_id().with(("lane", id)),
+                        Sense::click_and_drag(),
+                    );
+                    resp.widget_info(|| {
+                        WidgetInfo::labeled(Role::Button, true, format!("{} Playlist lane", t.name))
+                    });
+                    if resp.hovered()
+                        && let Some((_, b)) = &hit
+                        && pos.is_some_and(|m| m.x > b.right() - 7.)
+                    {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal)
+                    }
+                    if (resp.clicked() || resp.double_clicked() || resp.drag_started())
+                        && let Some(mouse) = resp.interact_pointer_pos()
+                    {
+                        let origin = if resp.drag_started() {
+                            ui.input(|i| i.pointer.press_origin()).unwrap_or(mouse)
+                        } else {
+                            mouse
+                        };
+                        if resp.drag_started() {
+                            hit = boxes
+                                .iter()
+                                .rev()
+                                .find(|(_, b)| b.contains(origin))
+                                .cloned()
+                        }
+                        if let Some((cid, b)) = hit {
+                            if !self.selected.contains(&cid) || !resp.drag_started() {
+                                self.pick(&cid, mods.shift)
+                            }
+                            if resp.double_clicked() {
+                                if self.time.knife {
+                                    self.split(
+                                        &cid,
+                                        snap(to_tick(mouse.x), self.time.grid, mods.alt),
+                                    )
+                                } else {
+                                    self.editor(Editor::Piano)
+                                }
+                            } else if resp.drag_started() {
+                                let action = if origin.x > b.right() - 7. {
+                                    if origin.y < b.center().y {
+                                        Action::Loop
+                                    } else {
+                                        Action::Resize
+                                    }
+                                } else if mods.command {
+                                    if mods.alt { Action::Link } else { Action::Copy }
+                                } else {
+                                    Action::Move
+                                };
+                                self.time.drag = Some(Drag {
+                                    base: self.client.revision,
+                                    source: p.clone(),
+                                    ids: self.selected.clone(),
+                                    action,
+                                    dt: 0,
+                                    dy: 0,
+                                })
+                            }
+                        } else if resp.drag_started() {
+                            self.time.marquee = Some(origin)
+                        } else {
+                            let at = snap(to_tick(mouse.x), self.time.grid, mods.alt);
+                            self.track = id.clone();
+                            self.selected.clear();
+                            self.clip.clear();
+                            if resp.double_clicked() {
+                                self.create(at)
+                            } else {
+                                self.client.command(json!({"op":"locate","tick":at}))
+                            }
+                        }
+                    }
+                }
+            });
+        let released = ui.input(|i| i.pointer.any_released());
+        if let Some(mouse) = pos {
+            if let Some(origin) = self.time.marquee {
+                let b = Rect::from_two_pos(origin, mouse);
+                ui.painter()
+                    .rect_stroke(b, 0, Stroke::new(1., MINT), StrokeKind::Inside);
+                if released {
+                    if !mods.shift {
+                        self.selected.clear()
+                    }
+                    for (id, r) in boxes {
+                        if r.intersects(b) {
+                            self.selected.insert(id);
+                        }
+                    }
+                    if let Some(id) = self.selected.first() {
+                        self.clip = id.clone();
+                        self.track = p.clips[id].track.clone()
+                    }
+                }
+            }
+            if let Some(d) = &mut self.time.drag
+                && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+            {
+                d.dt = snap((mouse.x - origin.x) / scale, self.time.grid, mods.alt);
+                d.dy = ((mouse.y - origin.y) / h).round() as i32;
+            }
+        }
+        if released {
+            self.time.marquee = None;
+            if let Some(d) = self.time.drag.take() {
+                let (ops, sel) = transform(&d.source, &d.ids, d.action, d.dt, d.dy);
+                if !ops.is_empty() {
+                    self.client.edit_at(d.base, ops);
+                    self.selected = sel;
+                    self.clip = self.selected.first().cloned().unwrap_or_default();
+                }
+            }
+        }
+        let max = (p.end_tick() as f32 / bar as f32 + 4. - self.time.span)
+            .max(1.)
+            .max(self.time.offset);
+        ui.spacing_mut().slider_width = width - 10.;
+        ui.horizontal(|ui| {
+            ui.add_space(head);
+            ui.add(
+                Slider::new(&mut self.time.offset, 0.0..=max)
+                    .show_value(false)
+                    .text(""),
+            )
+            .widget_info(|| {
+                WidgetInfo::slider(true, f64::from(self.time.offset), "Scroll Playlist")
+            });
+        });
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn grids_and_zoom() {
+        assert_eq!(snap(13., 8, false), 16);
+        assert_eq!(snap(13., 8, true), 13);
+        let mut t = Timeline {
+            span: 16.,
+            offset: 2.,
+            ..Default::default()
+        };
+        zoom(&mut t, 2., 0.25);
+        assert_eq!((t.span, t.offset), (8., 4.));
+    }
+    #[test]
+    fn minmax() {
+        let mut s = vec![[0., 0.]; 4097];
+        s[4095] = [-0.6, 0.7];
+        let v = levels(&s);
+        assert_eq!(v[2], vec![(-0.6, 0.7), (0., 0.)]);
+    }
+}

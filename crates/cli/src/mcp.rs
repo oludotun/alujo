@@ -75,6 +75,10 @@ fn tools() -> Value {
     json!({"tools":list})
 }
 
+/// The sole dispatch point, called only after session and argument checks.
+pub trait Endpoint {
+    fn call(&mut self, name: &str, args: Value) -> Result<Value>;
+}
 struct Connection<'a> {
     root: &'a Path,
     cached: Option<Store>,
@@ -83,6 +87,8 @@ impl<'a> Connection<'a> {
     fn new(root: &'a Path) -> Self {
         Self { root, cached: None }
     }
+}
+impl Endpoint for Connection<'_> {
     fn call(&mut self, name: &str, args: Value) -> Result<Value> {
         let mut store = if let Some(mut cached) = self.cached.take() {
             cached.resume()?;
@@ -96,7 +102,8 @@ impl<'a> Connection<'a> {
         response
     }
 }
-fn call(s: &mut Store, name: &str, args: Value) -> Result<Value> {
+/// Run a validated tool on the process that owns the journal.
+pub fn call(s: &mut Store, name: &str, args: Value) -> Result<Value> {
     match name {
         "overview" => Ok(inspect::overview(s)),
         "query" => inspect::query(&s.project, &args),
@@ -204,7 +211,7 @@ enum Session {
     Ready,
 }
 
-fn handle(connection: &mut Connection<'_>, msg: Value, session: &mut Session) -> Option<Value> {
+fn handle(connection: &mut impl Endpoint, msg: Value, session: &mut Session) -> Option<Value> {
     let id = &msg["id"];
     if msg["jsonrpc"] != "2.0"
         || !msg["method"].is_string()
@@ -318,9 +325,37 @@ pub fn serve(root: &Path) -> Result<()> {
     run(root, std::io::stdin().lock(), std::io::stdout().lock())
 }
 
-fn run(root: &Path, mut stdin: impl BufRead, mut stdout: impl Write) -> Result<()> {
+/// Use the installed sibling for IPC. Do not resolve executables from
+/// the project folder, the current directory or the caller's search path.
+pub fn connect(root: &Path) -> Result<()> {
+    let sibling = std::env::current_exe()?
+        .with_file_name(format!("alujo-desktop{}", std::env::consts::EXE_SUFFIX));
+    let status = std::process::Command::new(sibling)
+        .arg("--connect")
+        .arg(root)
+        .arg("--mcp")
+        .status()
+        .map_err(|e| {
+            Error::new(
+                "E_IO",
+                "desktop",
+                format!("Install alujo-desktop alongside alujo. {e}"),
+            )
+        })?;
+    if !status.success() {
+        return Err(Error::new("E_IO", "desktop", "Desktop connection failed"));
+    }
+    Ok(())
+}
+fn run(root: &Path, stdin: impl BufRead, stdout: impl Write) -> Result<()> {
+    run_with(Connection::new(root), stdin, stdout)
+}
+pub fn run_with(
+    mut connection: impl Endpoint,
+    mut stdin: impl BufRead,
+    mut stdout: impl Write,
+) -> Result<()> {
     let mut session = Session::New;
-    let mut connection = Connection::new(root);
     let mut line = Vec::new();
     while stdin.read_until(b'\n', &mut line)? != 0 {
         let response = match serde_json::from_slice(&line) {
