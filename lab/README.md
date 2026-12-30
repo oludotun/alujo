@@ -1,0 +1,36 @@
+# Phase 0 hardware experiments
+
+Run these experiments on Windows x64 with the pinned Rust toolchain, MSVC and PowerShell 7. Commands below start at the repository root. This independent workspace keeps UI and plugin dependencies out of the core. Its lockfile pins the lab dependencies. Its cargo-deny policy targets Windows, admits the GPL Slint option and reports duplicate transitive versions as warnings. The core policy still denies duplicates and disallows GPL code in the libraries.
+
+## Audio and plugin isolation
+
+```powershell
+cargo build --manifest-path lab/Cargo.toml --locked --release -p alujo-host-lab
+./lab/fixtures.ps1
+lab/target/release/alujo-host-lab.exe bench
+lab/target/release/alujo-host-lab.exe capture
+lab/target/release/alujo-host-lab.exe stress
+```
+
+The script checks out the [Clack gain example](https://github.com/prokopyl/clack/tree/27ca28391b57a61bad4bb5099288a7bf9247350d/plugin/examples/gain) and builds the gain example from the [vst3 0.3.0 crate](https://crates.io/crates/vst3/0.3.0). Both are MIT or Apache-2.0. Only use these two trusted examples. The custom child is a Windows test fixture with a fixed bus configuration. It lacks the features and hardening of a general-purpose plugin host.
+
+The benchmark measures one chain per child. Each row gives backend, format, frames, instance count, median, 99th percentile and maximum microseconds for 1,000 synchronous round trips following 50 warmups. Every output block must equal the varying unity-gain input. The direct host uses a file mapping and two auto-reset events. The plughost test uses its own helper and shared transport. Both keep blocking work off the device thread.
+
+The default device must support stereo or more channels in float32. The callback reads the offline fixture from memory. It records the native stereo bus before summing an optional plugin return and before silencing the output. It counts backend errors and reports predicted playback gaps exceeding 2 ms beyond the previous buffer duration. Silence primes the device for 250 ms and startup gaps are reported separately. The optional `play` command makes the fixture audible.
+
+Stress alternates CLAP and VST3 helpers 100 times per backend. Each plays five processed blocks through a one-block mailbox. After submitting the last block the control thread kills the helper and checks for continued callback progress. Native PCM must match the offline reference over the capture. These tests do not measure analog output or prove live graph performance.
+
+## UI
+
+```powershell
+cargo build --manifest-path lab/Cargo.toml --locked --release -p alujo-ui-lab
+lab/target/release/alujo-ui-lab.exe egui IntegratedGpu 300
+lab/target/release/alujo-ui-lab.exe slint IntegratedGpu 300
+lab/target/release/alujo-ui-lab.exe hybrid IntegratedGpu 300
+```
+
+Repeat with `DiscreteGpu` where available. The benchmark prints the selected adapter and backend. The hybrid version uses egui for labels, meters and the selection rectangle, with one instanced wgpu draw for the clips, waveforms and notes. The clock includes CPU drawing, GPU submission and a fence waiting for GPU completion. It excludes the inter-frame sleep and desktop presentation. 12 warmup frames precede each sample. Scripted positions advance on a 60 Hz clock even if the renderer misses a frame.
+
+For a scaled frame capture, append `1`, `1.5` or `2` and an unused PNG filename after the duration. For example, `lab/target/release/alujo-ui-lab.exe hybrid IntegratedGpu 2 1.5 target/hybrid-150.png` captures a 1920 × 1200 frame outside the timing loop.
+
+Use `egui inspect` or `slint inspect` in place of the timing arguments to launch the two-window input checks. Tab through the inspector with a screen reader and check the three item buttons and changing numbers. Enter a composed name in the text field. Use the trackpad and a pen on the scroll, zoom and selection sliders. Check focus transfer between windows. Record OS, device, scale, spoken output and failures. The inspector tests sample controls. It does not make thousands of painted items independently navigable.

@@ -1,0 +1,8 @@
+[workspace]
+members=["ui","host"]
+resolver="3"
+
+[profile.release]
+debug=0
+opt-level=2
+codegen-units=16

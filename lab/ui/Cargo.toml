@@ -1,0 +1,12 @@
+[package]
+name="alujo-ui-lab"
+edition="2024"
+version="0.1.0"
+publish=false
+license="GPL-3.0-only"
+
+[dependencies]
+eframe={version="=0.38.1",default-features=false,features=["wgpu","default_fonts","accesskit","x11"]}
+slint={version="=1.19.1",default-features=false,features=["std","backend-winit","renderer-femtovg-wgpu","unstable-wgpu-30","accessibility","compat-1-2"]}
+pollster="0.4"
+png="0.18"

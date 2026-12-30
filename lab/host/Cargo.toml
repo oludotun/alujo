@@ -1,0 +1,17 @@
+[package]
+name="alujo-host-lab"
+edition="2024"
+version="0.1.0"
+publish=false
+license="GPL-3.0-or-later"
+
+[dependencies]
+alujo-kernel={path="../../crates/kernel", version="0.1"}
+alujo-dsp={path="../../crates/dsp", version="0.1"}
+cpal="=0.18.2"
+plughost="=0.7.1"
+clack-host="=0.2.0"
+vst3="=0.3.0"
+libloading="0.9"
+windows-sys={version="0.61",features=["Win32_Foundation","Win32_System_Memory","Win32_System_Threading","Win32_Security"]}
+plughost-helper="=0.7.1"

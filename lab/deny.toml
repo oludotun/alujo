@@ -1,0 +1,19 @@
+# The two Windows experiments are separate from the permissive core workspace.
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[licenses]
+allow = [
+    "MIT", "Apache-2.0", "CC0-1.0", "0BSD", "ISC", "BSD-2-Clause", "BSD-3-Clause",
+    "BSL-1.0", "Unicode-3.0", "OFL-1.1", "Ubuntu-font-1.0", "Zlib",
+    "GPL-3.0-only", "GPL-3.0-or-later",
+]
+
+[bans]
+# Slint and egui use different revisions of several rendering dependencies.
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
