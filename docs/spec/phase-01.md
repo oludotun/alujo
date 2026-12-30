@@ -5,6 +5,8 @@
 
 **[Entry checks](phase-00.md#before-phase-1)** — Verify native graph scheduling, measured SIMD performance, live synthesis and isolated maths.
 
+See [implementation results and open checks](../results/phase1/README.md), [operations](phase-01-ops.md), [engine controls](phase-01-engine.md) and [formats](phase-01-formats.md). The tables below remain the acceptance criteria.
+
 ## Design
 
 ### Command line
@@ -17,7 +19,8 @@ alujo render <dir> [--range A:B] [--tracks …] [--quick] [-o out.wav]
 alujo export <dir> --master --stems --lufs -14 --tp -1 --verified
 alujo analyze <dir|wav>               alujo verify <receipt>
 alujo replay <dir>                    alujo history <dir> | undo
-alujo import <dir> <file>             alujo mcp <dir>
+alujo import <dir> <file>             alujo collect <dir>
+alujo mcp <dir>                       alujo redo <dir>
 alujo ops [name] [--schema]           alujo testsong --seed N
 ```
 

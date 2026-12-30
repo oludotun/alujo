@@ -27,7 +27,7 @@ A task is done when all of this is true:
 
 ## F2. Dependencies
 
-Versions read from crates.io on 30 December 2026. Pin exact versions in `Cargo.lock`.
+The table includes candidates for later phases. [Cargo.lock](../../Cargo.lock) records exact product dependencies. Phase 1 uses native WAV, RF64, AIFF and MIDI readers and a stdio MCP adapter. An optional external FFmpeg executable handles compressed audio. See [the implementation decision](../decisions/0005-headless-studio.md).
 
 | Need | Crate | Licence | Allowed in the D2 audio path? |
 |---|---|---|---|
@@ -40,7 +40,8 @@ Versions read from crates.io on 30 December 2026. Pin exact versions in `Cargo.l
 | Offline workers | `rayon` 1.12 and `rayon-core` 1.13, with `either`, `crossbeam-deque`, `crossbeam-epoch` and `crossbeam-utils` | MIT/Apache | Offline only, with ordered reduction |
 | Hashing | `blake3` 1.8 | CC0/Apache | Yes |
 | Lock-free queues | `rtrb` 0.4, `crossbeam-deque` 0.8 | MIT/Apache | Yes |
-| Schemas | `serde_json` 1, `schemars` 1.2 | MIT/Apache, MIT | Yes, with the `float_roundtrip` feature |
+| Schemas | `serde` 1, `serde_json` 1, `schemars` 1.2 | MIT/Apache, MIT/Apache, MIT | Yes, with the `float_roundtrip` feature |
+| Derive support | `unicode-ident` 1 | MIT/Apache and Unicode-3.0 | Build time only |
 | MCP | `rmcp` 3.17 | Apache-2.0 | Not applicable |
 | Local sockets | `interprocess` 2.4 | 0BSD/Apache | Not applicable |
 | Model inference | `ort` 2.0-rc | MIT/Apache | Never; output is stored (level D4) |

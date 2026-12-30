@@ -1,14 +1,37 @@
 # Alujo
 
-[![Phase 0 checks](https://github.com/oludotun/alujo/actions/workflows/ci.yml/badge.svg)](https://github.com/oludotun/alujo/actions/workflows/ci.yml)
+[![Studio and engine checks](https://github.com/oludotun/alujo/actions/workflows/ci.yml/badge.svg)](https://github.com/oludotun/alujo/actions/workflows/ci.yml)
 
-Alujo is an open-source digital audio workstation in development. The goal is for musicians and software agents to edit the same project through a shared set of operations. Recording those edits should make a song reproducible, inspectable and undoable.
+Alujo is an open-source digital audio workstation in development. The headless studio lets scripts and agents create projects, edit notes and mix tracks, then export and verify the audio. Every committed edit goes into a replayable journal. There is no desktop editor yet.
 
-**The Phase 1 entry checks passed.** Phase 0 includes a streaming 64-frame graph, [four-platform PCM checks](https://github.com/oludotun/alujo/actions/runs/52722915165) and live Windows callback capture. The [results](docs/results/phase0/README.md) separate the headless engine checks from the [later desktop, plugin and launch requirements](docs/02-implementation-plan.md#when-each-phase-0-check-is-due).
+**Phase 1 song trials passed 10/10.** Two models used the eight MCP tools to produce five songs each. Offline Linux replay verified every Windows master and stem. The [results and open acceptance checks](docs/results/phase1/README.md) cover the scope of that result. [Phase 0](docs/results/phase0/README.md) covers the earlier engine and hardware experiments.
 
-## Run the first experiment
+## Make a first song
 
-Install [Rust with rustup](https://rustup.rs/) and the native build tools for your platform. The repository pins Rust 1.95.0. From a clean checkout, build and run with one command.
+Install [Rust with rustup](https://rustup.rs/) and the native build tools for your platform. The repository pins Rust 1.95.0. Run these commands from the repository root with a new output directory.
+
+```sh
+cargo build --locked --release --bin alujo
+target/release/alujo testsong target/study --seed 97 --level 3 --bars 8
+target/release/alujo overview target/study
+target/release/alujo replay target/study
+target/release/alujo verify target/study/receipt.json
+```
+
+Listen to `target/study/exports/master.wav`. That folder also contains dry and processed layers. The project directory holds the notes and settings in `answers.json`, the journal in `ops.jsonl`, a rebuildable snapshot in `project.json` and the verified export receipt. Verification renders again, checks the decoded files and compares the receipt. Keep a copy of the complete project before changing it or overwriting an export you want to verify later.
+
+## Edit from a script or agent
+
+Use `target/release/alujo new target/song` to start empty. Follow the [batch example](docs/spec/phase-01-ops.md) or connect a local MCP client over stdio using the absolute path of the release executable and arguments `["mcp", "/absolute/path/to/song"]`. On Windows the executable ends in `.exe`. The server acts on one project and exits when the client closes stdin.
+
+- Inspect the arrangement with `overview`, `query`, `library` and `describe_ops`.
+- Send the same batch to `preview` and then `apply`. Include the revision from the overview as `base`.
+- Call `analyze` to find potential mix problems. Call `render` with `{"verified":true,"stems":true,"lufs":-16,"tp":-1}` for a measured 24-bit export.
+- Append `--json` to CLI commands for machine-readable replies. Use `--help` for commands or `ops notes.write` for one operation.
+
+See the [operation catalogue](docs/spec/phase-01-ops-reference.md), [instrument and effects controls](docs/spec/phase-01-engine.md), and [import, export and collection guide](docs/spec/phase-01-formats.md). Compressed formats require FFmpeg on PATH. The example above needs no external samples, audio device or FFmpeg.
+
+## Reproduce the Phase 0 probe
 
 ```sh
 cargo run --locked --release -- probe
@@ -54,13 +77,14 @@ The [Windows lab instructions](lab/README.md) cover the silent device capture, o
 | [alujo-time](crates/time) | Musical ticks, frames and tempo maps with steps and linear ramps |
 | [alujo-dsp](crates/dsp) | Software maths, Philox, floating-point guards and eight-lane arithmetic |
 | [alujo-kernel](crates/kernel) | Pipelined offline renderer, live pull engine, test devices, PCM hashing and node traces |
-| [alujo-cli](crates/cli) | The `probe`, `matrix` and `alujo-hash-trace` tools |
+| [alujo-studio](crates/studio) | Project edits, storage, imports, offline graph, analysis, generation and verified export |
+| [alujo-cli](crates/cli) | Studio commands, stdio MCP server and Phase 0 probes and traces |
 
 The [implementation plan](docs/02-implementation-plan.md) explains the design and milestones. The [foundations](docs/spec/foundations.md) define the shared rules. The [feature catalogue](docs/01-research-and-features.md) describes the intended product.
 
 ## Contributing and licensing
 
-See [Contributing](CONTRIBUTING.md) for checks and sign-off. The application, including the CLI, is licensed under [GPL-3.0-or-later](LICENSE). The time, DSP and kernel libraries are available under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option. The planned plugin permission is pending review.
+See [Contributing](CONTRIBUTING.md) for checks and sign-off. The application, including the CLI, is licensed under [GPL-3.0-or-later](LICENSE). The time, DSP, kernel and studio libraries are available under either [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE) at your option. The planned plugin permission is pending review.
 
 The separate UI lab uses GPL-3.0-only for the Slint experiment. The host lab uses GPL-3.0-or-later.
 
