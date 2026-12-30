@@ -1,0 +1,19 @@
+stress2.log
+clack+vst3 100 verified terminations
+rate=48000 frames=337056 callbacks=701 errors=0 gaps_over_2ms=3 plugin_blocks=500 hash=d2917959fb4158af6e01b7f86a670e2e8f9833a3a650cb164aff6dda303708d0
+gap_frame_offsets=[1056, 1536, 2016, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] excess_frames=[157, 172, 285, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+plughost 100 verified terminations
+rate=48000 frames=406656 callbacks=846 errors=0 gaps_over_2ms=2 plugin_blocks=500 hash=f75a46245fe9b53e5363741ed31360b267f3d8e1193ec8ac8f400f783d8ce9d5
+gap_frame_offsets=[1056, 1536, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] excess_frames=[293, 464, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+stress-final.log
+clack+vst3 100 verified terminations
+rate=48000 frames=335520 callbacks=699 errors=0 gaps_over_2ms=0 plugin_blocks=500 hash=e210963d4f6418803e3e4c46fafc9115560ddbadd5b3aca0903bf1dc6d83f1ee
+silent_preroll_gaps=2 gap_frame_offsets=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] excess_frames=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+plughost 100 verified terminations
+rate=48000 frames=399840 callbacks=833 errors=0 gaps_over_2ms=0 plugin_blocks=500 hash=b3b430901e10858435094ce60cb8d6eb271b382314dc89999453ea18da02f713
+silent_preroll_gaps=2 gap_frame_offsets=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] excess_frames=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+
+capture3.log
+rate=48000 frames=2880000 callbacks=6000 errors=0 gaps_over_2ms=0 plugin_blocks=0 hash=cf5806e1d6862adbbe388791013f8272e7ec3bf03daba914d6db3152e4d797e9
+silent_preroll_gaps=2 gap_frame_offsets=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] excess_frames=[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]

@@ -1,6 +1,6 @@
 # Alujo: implementation plan
 
-*Àlùjó* is a Yoruba word for a rhythmic, danceable groove. The name was chosen on 30 December 2026; trademark registers have not been searched yet.
+*Àlùjó* is a Yoruba word for a rhythmic, danceable groove. On 30 December 2026 the owner confirmed Alujo as the project name and kept the personal GitHub repository. The [name check](results/phase0/name.md) records the searches and the remaining Nigerian registry work.
 Feature IDs such as `AR-4` refer to the catalogue in the [research document](01-research-and-features.md).
 
 This document holds the decisions, the order of work and the gates. The details needed to build are in `spec/`:
@@ -254,7 +254,9 @@ No catalogue features. Three experiments and the project skeleton.
 - **UI test:** the same arrangement and piano roll screen in egui and Slint, 100 tracks and 10,000 notes.
 - **Plugin test:** one CLAP and one VST3 plugin in a separate process. Compare plughost with clack plus the VST3 SDK.
 
-**Gate:** identical hashes on all four targets at 1, 2 and 8 threads; UI stays under 8 ms per frame on integrated graphics; a killed plugin process does not stop audio.
+**Gate.** Match each rate across the four targets, 1, 2, 8 and 24 workers, both arithmetic modes and all four device sizes. Require p99 below 8 ms on the reference integrated GPU and no native dropouts during 100 helper terminations.
+
+**Status on 30 December 2026.** The [results](results/phase0/README.md) establish reproducibility for the fixture. They also document the limits of the Windows experiments. Keep Phase 1 on hold pending reference hardware and remaining acceptance work. The decisions cover [arithmetic](decisions/0001-native-arithmetic.md), [UI rendering](decisions/0002-ui.md), [plugin hosting](decisions/0003-plugin-host.md) and [D2 scope](decisions/0004-reproducibility.md).
 **If the hash gate fails:** find the offending operation first. If it cannot be fixed at acceptable speed, reduce D2 to "identical per platform" and change the public promise.
 
 ### Phase 1: Headless studio
@@ -376,11 +378,11 @@ This excludes builds, test runs and debugging against real hardware. It also exc
 | Large volumes of AI-written code nobody understands | Small reviewed changes, design records, tests written before DSP code, a named human owner for each crate |
 | Windows audio latency on interfaces without ASIO | WASAPI exclusive mode now; [Microsoft's in-box ASIO driver](https://github.com/microsoft/low-latency-audio/) had no public release when checked |
 
-## 11. First tasks
+## 11. Original sequence and current ownership
 
 This is the short version. The full list with completion checks is in the [phase 0 spec](spec/phase-00.md).
 
-1. Search the US, EU, UK and Nigerian trademark registers for "Alujo", then register the domain and GitHub organisation.
+1. Keep the [personal repository](https://github.com/oludotun/alujo). The requested domain and GitHub handle are in use. The Nigerian registry search remains open.
 2. Add the GPL-3.0-or-later licence, the permissive core licences and contributor sign-off.
 3. Create the Rust workspace with `time`, `dsp`, `kernel` and `cli`, plus lint rules banning platform maths and `mul_add`.
 4. Add CI on the four targets, with a job that compares render hashes between them.

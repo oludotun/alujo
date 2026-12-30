@@ -28,6 +28,7 @@ jobs:
             }
           done
       - run: python3 docs/spec/check_spec.py
+      - run: python3 tools/check_phase0.py
       - run: python3 tools/check_f3.py
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
         with:

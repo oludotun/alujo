@@ -286,7 +286,7 @@ Live playback from the middle of a song follows quick-mode rules. Verified expor
 
 ## F10. Performance budgets (*proposed*)
 
-Reference machine: 8-core laptop with integrated graphics and 16 GB of memory. Name the exact model in phase 0.
+Reference machine: 8-core laptop with integrated graphics and 16 GB of memory. The owner retained this target on 30 December 2026 and explicitly deferred model selection. The 16-core, 64 GB ZBook is for preliminary measurements only. Keep the budgets proposed until the reference tests are run.
 
 | Item | Budget |
 |---|---|

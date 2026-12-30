@@ -1,0 +1,7 @@
+renderer,adapter,run,seconds,frames,p50_ms,p99_ms,max_ms
+egui,Intel,baseline,300.00,18000,7.742,13.679,23.509
+slint,Intel,baseline,300.03,5453,49.833,133.145,283.314
+egui,NVIDIA,baseline,300.00,17433,11.888,37.112,163.887
+slint,NVIDIA,baseline,300.00,5909,48.014,119.621,212.596
+hybrid,Intel,concurrent,300.00,17964,1.872,6.752,29.110
+hybrid,Intel,standalone,300.00,17999,1.845,4.131,28.121

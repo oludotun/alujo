@@ -3,6 +3,8 @@
 **Outcome:** evidence on three questions (same audio everywhere, UI speed, plugin isolation), plus the project skeleton. Nothing here is a product.
 **Features:** none.
 
+[Implementation status, evidence and open checks](../results/phase0/README.md) are recorded separately so the original acceptance criteria remain visible.
+
 ## Design
 
 ### The test piece

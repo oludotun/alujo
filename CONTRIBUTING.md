@@ -14,6 +14,7 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 python tools/check_f3.py
 python docs/spec/check_spec.py
+python tools/check_phase0.py
 cargo deny --locked --all-features check
 ```
 
