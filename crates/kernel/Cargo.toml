@@ -1,0 +1,15 @@
+[package]
+name = "alujo-kernel"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+blake3.workspace = true
+alujo-dsp.workspace = true
+alujo-time.workspace = true
+
+[lints]
+workspace = true
