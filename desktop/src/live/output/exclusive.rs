@@ -5,7 +5,7 @@ use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, W
 
 pub const PREFIX: &str = "WASAPI exclusive · ";
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
-fn negotiate(client: &AudioClient, rate: u32) -> Res<(WaveFormat, bool, i64)> {
+fn negotiate(client: &AudioClient, rate: u32, frames: u32) -> Res<(WaveFormat, bool, i64)> {
     for (stored, valid, float) in [
         (32, 32, true),
         (32, 24, false),
@@ -27,11 +27,12 @@ fn negotiate(client: &AudioClient, rate: u32) -> Res<(WaveFormat, bool, i64)> {
         );
         if let Ok(found) = client.is_supported_exclusive_with_quirks(&format) {
             let period = client.calculate_aligned_period_near(
-                (FRAMES as i64 * 10_000_000 + rate as i64 / 2) / rate as i64,
+                (i64::from(frames) * 10_000_000 + rate as i64 / 2) / rate as i64,
                 Some(128),
                 &found,
             )?;
-            return Ok((found, float, period));
+            let is_float = matches!(found.get_subformat()?, SampleType::Float);
+            return Ok((found, is_float, period));
         }
     }
     Err("No supported stereo format at the project sample rate".into())
@@ -47,7 +48,7 @@ pub fn capabilities(rate: u32) -> Vec<Value> {
             let Ok(name)=d.get_friendlyname()else{continue};
             let Ok(client)=d.get_iaudioclient()else{continue};
             let Ok((_,min))=client.get_device_period()else{continue};
-            let aligned=negotiate(&client,rate).ok().map(|(_,_,period)|(period*rate as i64+5_000_000)/10_000_000);
+            let aligned=negotiate(&client,rate,FRAMES as u32).ok().map(|(_,_,period)|(period*rate as i64+5_000_000)/10_000_000);
             devices.push(json!({"name":format!("{PREFIX}{name}"),"minimum_frames":(min*rate as i64+9_999_999)/10_000_000,"aligned_frames":aligned,"rate":rate}))
         }
         devices
@@ -65,14 +66,14 @@ impl Drop for Driver {
         }
     }
 }
-pub fn open(name: &str, rate: u32, bus: &Arc<Bus>) -> Result<Driver, String> {
+pub fn open(name: &str, rate: u32, frames: u32, bus: &Arc<Bus>) -> Result<Driver, String> {
     let stop = Arc::new(AtomicBool::new(false));
     let closed = stop.clone();
     let (tx, rx) = mpsc::channel();
     let endpoint = name.to_string();
     let bus = bus.clone();
     let thread = thread::spawn(move || {
-        if let Err(e) = run(&endpoint, rate, &bus, &closed, &tx) {
+        if let Err(e) = run(&endpoint, rate, frames, &bus, &closed, &tx) {
             bus.failed.store(true, Release);
             let _ = tx.send(Err(format!("Exclusive output failed. {e}")));
         }
@@ -87,6 +88,7 @@ pub fn open(name: &str, rate: u32, bus: &Arc<Bus>) -> Result<Driver, String> {
 fn run(
     name: &str,
     rate: u32,
+    frames: u32,
     bus: &Bus,
     stop: &AtomicBool,
     ready: &mpsc::Sender<Result<(), String>>,
@@ -96,7 +98,7 @@ fn run(
         .get_device_collection(Direction::Render)?
         .get_device_with_name(name)?;
     let mut client = device.get_iaudioclient()?;
-    let (format, float, period_hns) = negotiate(&client, rate)?;
+    let (format, float, period_hns) = negotiate(&client, rate, frames)?;
     client.initialize_client(
         &format,
         Direction::Render,
@@ -105,7 +107,7 @@ fn run(
     )?;
     let n = client.get_buffer_size()? as usize;
     let width = format.get_blockalign() as usize / 2;
-    if !(2..=4).contains(&width) || n == 0 || n > rate as usize {
+    if !(2..=4).contains(&width) || (float && width != 4) || n == 0 || n > FRAMES * DEPTH {
         return Err("Invalid output format".into());
     }
     let event = client.set_get_eventhandle()?;
@@ -115,9 +117,15 @@ fn run(
     let mut reader = Reader::default();
     let _priority = super::super::priority::ProAudio::enter();
     render.write_to_device(&bytes, None)?;
+    // GetStreamLatency reports a stream maximum in 100 ns units. Use
+    // at least one period for this event-driven double-buffered stream.
+    let reported = (client.get_stream_latency().unwrap_or(0).max(0) as usize).div_ceil(10);
+    let period = (n * 1_000_000).div_ceil(rate as usize);
+    bus.stream_us.store(reported, Release);
+    bus.latency.store(reported.max(period), Release);
+    bus.buffer.store(n, Release);
     client.start_stream()?;
     ready.send(Ok(()))?;
-    bus.latency.store(n * 1_000_000 / rate as usize, Release);
     while !stop.load(Acquire) {
         event.wait_for_event(500)?;
         let now = Instant::now();

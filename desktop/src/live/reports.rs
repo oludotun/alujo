@@ -40,6 +40,9 @@ struct Snapshot {
     error: Arc<str>,
     device: Arc<str>,
     choice: Arc<str>,
+    requested_frames: u32,
+    active: bool,
+    queue_target: usize,
     devices: Arc<Vec<String>>,
     edits: usize,
     fast: usize,
@@ -116,6 +119,9 @@ impl Reporter {
                 .as_ref()
                 .map_or_else(|| f.choice.clone(), |out| out.label.clone()),
             choice: f.choice.clone(),
+            requested_frames: f.requested_frames,
+            active: f.driver.is_some(),
+            queue_target: f.prime_depth() * FRAMES,
             devices: f.devices.clone(),
             edits: f.edits,
             fast: f.fast,
@@ -211,6 +217,8 @@ impl History {
             "incidents":self.incidents,"allocations":AUDIT.then_some(bus.allocations.load(Relaxed)),"peak_us":peak,"callback_us":peak_cb
         });
         let mut extra = json!({
+            "requested_frames":s.requested_frames,"driver_open":s.active,"queue_target":s.queue_target,
+            "stream_latency_us":bus.stream_us.load(Relaxed),
             "edit_swaps":s.edits,"fast_edits":s.fast,"state_transfers":s.transfers,"edit_us":s.swap_us,
             "applied_revision":bus.applied.load(Acquire),"max_silence":AUDIT.then_some(bus.silence.load(Relaxed)),
             "edit_callback_us":AUDIT.then_some(bus.edit_callback_us.load(Relaxed)),

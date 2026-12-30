@@ -162,6 +162,7 @@ pub fn serve(root: &Path) -> Result<()> {
     let mut active = Instant::now();
     let mut installed = store.revision();
     let mut last_update = Instant::now();
+    let mut received = last_update;
     let mut next_frame = Instant::now();
     let interval = Duration::from_secs_f64(1.0 / 60.0);
     loop {
@@ -195,11 +196,12 @@ pub fn serve(root: &Path) -> Result<()> {
             && (last_update.elapsed() >= Duration::from_millis(16)
                 || request.as_ref().is_none_or(|r| r.method == "transport"))
         {
-            live.update(Arc::new(store.project.clone()), root);
+            live.update_received(Arc::new(store.project.clone()), root, received);
             installed = store.revision();
             last_update = Instant::now();
         }
         if let Some(r) = request {
+            let before = store.revision();
             let result = if r.method == "transport" && r.params["op"] == "disconnect_grace" {
                 if let Some(seconds) = r.params["seconds"].as_u64().filter(|s| *s <= 60) {
                     grace = seconds;
@@ -210,11 +212,14 @@ pub fn serve(root: &Path) -> Result<()> {
             } else {
                 dispatch(&mut store, &mut live, levels.as_mut(), &r.method, r.params)
             };
+            if before != store.revision() {
+                received = r.received;
+            }
             let _ = r.reply.send(result);
             // The first edit after idle must not wait for the next meter tick.
             // During bursts publish the latest revision at most once per period.
             if installed != store.revision() && last_update.elapsed() >= interval {
-                live.update(Arc::new(store.project.clone()), root);
+                live.update_received(Arc::new(store.project.clone()), root, received);
                 installed = store.revision();
                 last_update = Instant::now();
             }

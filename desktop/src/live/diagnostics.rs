@@ -16,10 +16,12 @@ pub fn report(s: &Value) -> String {
             .unwrap_or("Output")
     };
     let mut text = format!(
-        "Alujo audio diagnostics\n{}\n{} Hz · {} frames observed · 128 requested\nRender {:.1}% · peak {} µs/128 · callback peak {} µs (60 s)\nLatency estimate {:.2} ms (device {:.2}, queue {:.2}, effects {:.2})\nCallbacks {} · frames {} · callback allocations {}\nUnderruns {} · missed deadlines {} · driver errors {}\n",
+        "Alujo audio diagnostics\n{}\n{} Hz · {} frames observed · {} requested · {} queued target\nRender {:.1}% · peak {} µs/128 · callback peak {} µs (60 s)\nLatency estimate {:.2} ms (device {:.2}, queue {:.2}, effects {:.2})\nCallbacks {} · frames {} · callback allocations {}\nUnderruns {} · missed deadlines {} · driver errors {}\n",
         safe("device"),
         s["rate"],
         s["buffer"],
+        s["requested_frames"],
+        s["queue_target"],
         number(s, "load"),
         s["peak_us"],
         s["callback_us"],
@@ -69,9 +71,40 @@ pub fn diagnostics(ui: &mut Ui, s: &Value) -> Option<Value> {
                     }
                 }
             });
-        if ui.button("Refresh devices").clicked() {
+        let idle = s["playing"] != true && s["preview"] != true;
+        if ui
+            .add_enabled(idle, egui::Button::new("Refresh devices"))
+            .clicked()
+        {
             action = Some(json!({"op":"devices"}))
         }
+        #[cfg(all(windows, feature = "asio"))]
+        if ui
+            .add_enabled(idle, egui::Button::new("Scan ASIO"))
+            .on_hover_text("Load installed ASIO drivers while stopped")
+            .clicked()
+        {
+            action = Some(json!({"op":"devices","asio":true}));
+        }
+        let frames = s["requested_frames"].as_u64().unwrap_or(128);
+        ui.add_enabled_ui(idle, |ui| {
+            egui::ComboBox::from_label("Buffer")
+                .selected_text(format!("{frames} frames"))
+                .show_ui(ui, |ui| {
+                    for n in [128, 256, 512, 1024] {
+                        if ui
+                            .selectable_label(n == frames, format!("{n} frames"))
+                            .clicked()
+                        {
+                            action = Some(json!({"op":"device","name":s["choice"],"frames":n}));
+                        }
+                    }
+                });
+        })
+        .response
+        .on_hover_text(
+            "Stop playback to change the buffer. The device may choose a different size.",
+        );
         if ui.button("Copy report").clicked() {
             ui.ctx().copy_text(report(s));
         }
@@ -79,11 +112,22 @@ pub fn diagnostics(ui: &mut Ui, s: &Value) -> Option<Value> {
     if let Some(msg) = s["error"].as_str().filter(|x| !x.is_empty()) {
         ui.colored_label(egui::Color32::LIGHT_RED, msg);
     }
-    if s["choice"]
-        .as_str()
-        .is_some_and(|name| name.starts_with("WASAPI exclusive"))
-    {
-        ui.label("Exclusive access during playback can interrupt audio from other apps. Stop to release the output.");
+    if s["choice"].as_str().is_some_and(output::is_dedicated) {
+        ui.label("This driver can interrupt audio from other apps. Stop to release the output.");
+        if s["driver_open"] == true
+            && s["choice"]
+                .as_str()
+                .is_some_and(|x| x.starts_with("WASAPI exclusive"))
+        {
+            if let Some(us) = s["stream_latency_us"].as_u64().filter(|v| *v > 0) {
+                ui.label(format!(
+                    "WASAPI stream latency {:.2} ms · estimate uses at least one device period.",
+                    us as f64 / 1000.
+                ));
+            } else {
+                ui.label("WASAPI did not report stream latency. Device estimate uses one period.");
+            }
+        }
     }
     ui.label(report(s));
     for group in ["meters", "inserts"] {

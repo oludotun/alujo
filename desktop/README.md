@@ -12,6 +12,8 @@ cargo run --locked --release --manifest-path desktop/Cargo.toml
 
 You can also pass a project folder after `--`. On first launch the app creates **First beat** under the local Alujo settings directory. Windows uses `%LOCALAPPDATA%\Alujo`, macOS uses `~/Library/Application Support/Alujo` and Linux uses `$XDG_CONFIG_HOME/Alujo` or `~/.config/Alujo`. Set `ALUJO_HOME` to isolate a test workspace. The app remembers recent folders. Opening an existing song edits that song directly. Make a working copy before editing a verified render project.
 
+Press **F12** while stopped to select an audio output and buffer size. Windows x64 packages include WASAPI exclusive and **Scan ASIO**. Shared playback is the default. See [audio setup and timing](AUDIO.md) for testing instructions.
+
 ## Make a beat
 
 1. First beat has seven silent instruments. In the Channel rack, click cells in the Kick, Snare and Hi-hats rows. Each block of four cells is a beat in 4/4. Press **Space**. Use **PAT** to repeat the selected pattern or **SONG** for the arrangement.

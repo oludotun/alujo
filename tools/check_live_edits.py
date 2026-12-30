@@ -4,17 +4,34 @@ Example after building alujo-desktop with --features rt-audit
     python tools/check_live_edits.py desktop/target/release/alujo-desktop.exe SONG [SONG ...]
 Use local projects with an instrument clip. Each run operates on a temporary copy.
 """
+import argparse
 import json
+import math
 import shutil
 import statistics
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
 
-def exercise(client):
+def describe_ms(values):
+    ordered = sorted(values)
+    return dict(median=statistics.median(values), maximum=ordered[-1],
+                p95=ordered[math.ceil(0.95 * len(ordered)) - 1],
+                below_50=sum(v < 50 for v in values), count=len(values))
+
+
+def budget(report, edits):
+    times = report.get("request_to_output_ms", {})
+    if times.get("count") != edits:
+        return "incomplete"
+    if any(report[k] for k in ("dropouts", "gap_frames", "allocations", "dsp_allocations")):
+        return "interrupted"
+    return "pass" if times["maximum"] < 50 else "over-budget"
+
+
+def exercise(client, endpoint, frames, edits):
     def request(method, **params):
         line = json.dumps(dict(method=method, params=params))
         print(line, file=client.stdin, flush=True)
@@ -45,16 +62,37 @@ def exercise(client):
         time.sleep(0.05)
     else:
         raise RuntimeError("Cannot confirm mute and rt-audit. Playback cancelled.")
+    if endpoint:
+        if endpoint not in state["devices"]:
+            raise RuntimeError(f"Exclusive endpoint unavailable: {endpoint}")
+        request("transport", op="device", name=endpoint, frames=frames)
+        for _ in range(80):
+            state = status()
+            if state.get("choice") == endpoint and state.get("requested_frames") == frames:
+                break
+            time.sleep(0.05)
+        else:
+            raise RuntimeError("Exclusive selection was not acknowledged")
+    if state["volume"] != 0:
+        raise RuntimeError("Output gain changed before playback")
+
+    def verify(state):
+        if state["volume"] != 0 or state.get("error") or not state["driver_open"]:
+            raise RuntimeError(state.get("error") or "Lost muted audio stream")
+        if endpoint and (state["device"] != endpoint or state["choice"] != endpoint):
+            raise RuntimeError("Unexpected audio driver, cancelling trial")
+
     request("transport", op="loop", enabled=True)
     request("transport", op="play")
     time.sleep(0.7)
     state = status()
     if not state["playing"] or not state["applied_revision"]:
         raise RuntimeError(state["error"] or "Playback did not start")
+    verify(state)
     startup = {k: state[k] for k in ("gap_frames", "dropouts", "incidents", "render_overruns")}
     generation = state["generation"]
     rows = []
-    for i in range(12):
+    for i in range(edits):
         before = state["applied_revision"]
         if i % 3 == 0:
             op = dict(op="track.update", id=clip["track"], value=dict(gain_db=-14.1+i*0.2))
@@ -70,33 +108,42 @@ def exercise(client):
         revision = receipt["revision"]
         time.sleep(0.25)
         state = status()
-        if (state["applied_revision"] <= before or not state["playing"]
+        verify(state)
+        if (state["applied_revision"] != before + 1 or not state["playing"]
+                or state["applied_revision"] != state["submitted_revision"]
                 or state["generation"] != generation):
             raise RuntimeError(f"Edit {i+1} missed playback or reset the queue")
         estimate = state["estimated_output_us"]
-        rows.append(dict(kind=("gain", "mute", "note")[i % 3], journal_ms=ack,
+        before_submit = state["before_submit_us"]
+        # The client RPC timer overlaps the server clock. Add only disjoint
+        # spans, from server receipt to submission, then submission to output.
+        total = ((before_submit + estimate) / 1000 + state["graph_ms"]
+                 if estimate and before_submit is not None else None)
+        rows.append(dict(before_submit_ms=before_submit/1000 if before_submit is not None else None,
+                         request_to_output_ms=total, kind=("gain", "mute", "note")[i % 3], journal_ms=ack,
                          callback_ms=state["edit_callback_us"]/1000,
                          estimated_output_ms=estimate/1000 if estimate else None))
         time.sleep(max(0, start+1-time.perf_counter()))
     state = status()
+    verify(state)
     request("transport", op="stop")
     counters = ("gap_frames", "dropouts", "allocations", "dsp_allocations")
     report = {key: state[key] for key in counters + (
         "max_silence", "render_overruns", "min_buffer", "max_buffer", "rate",
-        "edit_swaps", "fast_edits", "state_transfers")}
-    for key in ("journal_ms", "callback_ms", "estimated_output_ms"):
+        "edit_swaps", "fast_edits", "state_transfers", "device", "requested_frames",
+        "stream_latency_us", "queue_target", "graph_ms", "device_ms", "volume")}
+    for key in ("journal_ms", "callback_ms", "estimated_output_ms", "request_to_output_ms"):
         values = [row[key] for row in rows if row[key] is not None]
         if values:
-            report[key] = dict(median=statistics.median(values), maximum=max(values))
+            report[key] = describe_ms(values)
     report["tracks"] = len(project["tracks"])
     report["startup"] = startup
     report["incidents"] = state["incidents"]
-    print(json.dumps(dict(summary=report, edits=rows)), flush=True)
-    if any(state[key] for key in counters) or report["callback_ms"]["maximum"] > 50:
-        raise RuntimeError("Playback continuity, allocation or callback budget failed")
+    report["budget"] = budget(report, edits)
+    return dict(summary=report, edits=rows)
 
 
-def run(exe, source):
+def run(exe, source, endpoint, frames, edits):
     with tempfile.TemporaryDirectory() as folder:
         song = Path(folder) / "song"
         song.mkdir()
@@ -110,17 +157,63 @@ def run(exe, source):
                 with subprocess.Popen([exe, "--connect", song], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, text=True, encoding="utf-8") as client:
                     try:
-                        exercise(client)
+                        result = exercise(client, endpoint, frames, edits)
                     finally:
                         client.stdin.close()
-                server.wait(timeout=6)
+                if server.wait(timeout=6) != 0:
+                    raise RuntimeError("Engine exited abnormally")
+                return result
             finally:
                 if server.poll() is None:
                     server.terminate()
 
 
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("songs", nargs="+", type=Path)
+    parser.add_argument("--exclusive", metavar="OUTPUT", help="Exact WASAPI endpoint name")
+    parser.add_argument("--frames", type=int, choices=(128, 256, 512, 1024), default=128)
+    parser.add_argument("--edits", type=int, default=12)
+    parser.add_argument("--repeat", type=int, default=1)
+    parser.add_argument("--summary", type=Path)
+    args = parser.parse_args()
+    if args.repeat < 1 or not 3 <= args.edits <= 60:
+        parser.error("Use 3 to 60 edits and at least one repeat")
+    if args.frames != 128 and not args.exclusive:
+        parser.error("Select an exclusive endpoint for buffer comparisons")
+    endpoint = ("WASAPI exclusive · " + args.exclusive) if args.exclusive else None
+    results, failures = [], []
+    for i in range(args.repeat):
+        for source in args.songs:
+            try:
+                result = run(args.exe.resolve(strict=True), source.resolve(strict=True),
+                             endpoint, args.frames, args.edits)
+            except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as err:
+                failures.append(dict(trial=i+1, song=source.name, error=str(err)))
+                print(json.dumps(failures[-1]), flush=True)
+                continue
+            results.append(result)
+            print(json.dumps(result), flush=True)
+    rows = [r for result in results for r in result["edits"]]
+    totals = dict(endpoint=endpoint or "System default", requested_frames=args.frames,
+                  expected_edits=args.repeat*len(args.songs)*args.edits, edits=len(rows),
+                  errors=failures, runs=[result["summary"] for result in results])
+    for field in ("request_to_output_ms", "estimated_output_ms", "callback_ms", "journal_ms"):
+        values = [row[field] for row in rows if row[field] is not None]
+        if values:
+            totals[field] = describe_ms(values)
+    for field in ("dropouts", "gap_frames", "allocations", "dsp_allocations"):
+        totals[field] = sum(s[field] for s in totals["runs"])
+    totals["budget"] = budget(totals, totals["expected_edits"])
+    if args.summary:
+        args.summary.write_text(json.dumps(totals, indent=2), encoding="utf-8")
+    if failures or totals["budget"] in ("interrupted", "incomplete"):
+        return 1
+    if endpoint:
+        return 0 if totals["budget"] == "pass" else 2
+    return int(totals["callback_ms"]["maximum"] > 50)
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 3:
-        raise SystemExit(__doc__)
-    for path in sys.argv[2:]:
-        run(Path(sys.argv[1]).resolve(strict=True), Path(path).resolve(strict=True))
+    raise SystemExit(main())

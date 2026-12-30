@@ -173,6 +173,7 @@ impl Session {
     }
 }
 pub(super) struct Request {
+    pub received: Instant,
     pub method: String,
     pub params: Value,
     pub reply: mpsc::Sender<Result<Value>>,
@@ -197,6 +198,7 @@ fn handle(mut stream: Stream, tx: mpsc::SyncSender<Request>) -> Result<()> {
         } else {
             let (reply, rx) = mpsc::channel();
             tx.send(Request {
+                received: Instant::now(),
                 method,
                 params,
                 reply,

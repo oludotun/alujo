@@ -16,6 +16,14 @@ If the app panics, inspect `last-crash.txt` under the Alujo settings directory. 
 
 Run `python desktop/package.py` from the repository root, or `./desktop/package-windows.ps1` on Windows. Each command builds for the current host with locked dependencies and writes an archive and SHA-256 file to `desktop/target/packages/`. Run separately on each operating system. Use `--skip-build` only for the matching release binary from the same tree.
 
+The Windows x64 package enables ASIO. The build helper downloads the Steinberg ASIO SDK 2.3.5 and libclang runtime 21.1.8 to `desktop/target/asio-build` and checks both SHA-256 digests. These are build inputs. The archive includes the SDK licence and source URL. ASIO is a registered trademark of Steinberg Media Technologies GmbH. Install the hardware manufacturer's ASIO driver separately if needed. The packager checks the executable's version and audio features via `--audio-build` and rejects instrumented binaries.
+
+To test the Windows build with ASIO and allocation counters, run the following from the repository root with the MSVC Rust toolchain.
+
+```powershell
+python desktop/asio_build.py test --locked --release --manifest-path desktop/Cargo.toml --features asio,rt-audit --all-targets
+```
+
 For a release check, extract on a fresh machine, verify the archive digest, launch, create a clip, play, save, quit and reopen. Confirm the Inspector width and visibility survive the restart. Record graphics and audio device names. The workflow checks that the packaged binary can run the engine and read the fixture. The interactive test still requires a real desktop.
 
 ## Dependency review

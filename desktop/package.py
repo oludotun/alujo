@@ -60,18 +60,27 @@ def package():
     parser.add_argument("--skip-build", action="store_true", help="Use a previously built release")
     parser.add_argument("--out", type=Path, default=BASE / "target/packages")
     opts = parser.parse_args()
+    features = []
+    sdk = None
+    if SYSTEM == "Windows" and CPU == "x64":
+        from asio_build import prepare, SDK
+        sdk = prepare()
+        features = ["--features", "asio"]
     if not opts.skip_build:
         subprocess.run(
-            ["cargo", "build", "--release", "--locked", "--bin", "alujo-desktop"],
+            ["cargo", "build", "--release", "--locked", "--bin", "alujo-desktop", *features],
             check=True, cwd=BASE,
         )
     triple = next(line.split(" ", 1)[1] for line in run("rustc", "-vV").splitlines()
                   if line.startswith("host: "))
     meta = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
-                          "--filter-platform", triple))
+                          "--filter-platform", triple, *features))
     version = next(p["version"] for p in meta["packages"] if p["name"] == "alujo-desktop")
     stem = f"Alujo-{version}-{SYSTEM}-{CPU}"
     binary = Path(meta["target_directory"]) / "release" / ("alujo-desktop" + EXE)
+    build = json.loads(run(str(binary), "--audio-build"))
+    if build != {"version": version, "asio": bool(sdk), "rt_audit": False}:
+        raise RuntimeError(f"Unexpected desktop build {build}. Rebuild without --skip-build.")
     dest = opts.out.resolve()
     dest.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as td:
@@ -93,6 +102,14 @@ def package():
         executable.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(binary, executable)
         notices(resources, meta)
+        if sdk:
+            notice = resources / "notices/ASIO-SDK-2.3.5"
+            notice.mkdir(parents=True)
+            shutil.copyfile(sdk / "LICENSE.txt", notice / "LICENSE.txt")
+            with (resources / "DEPENDENCIES.txt").open("a", encoding="utf-8") as f:
+                print("ASIO SDK 2.3.5  GPL-3.0", file=f)
+                print("ASIO is a registered trademark of Steinberg Media Technologies GmbH", file=f)
+                print("SDK source", SDK[0], file=f)
         for path in (*BASE.glob("*.md"), BASE.parent / "docs/results/phase2/piano.md"):
             guide = path.read_text(encoding="utf-8")
             guide = guide.replace("../docs/results/phase2/piano.md", "piano.md")

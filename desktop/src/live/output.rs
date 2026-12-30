@@ -57,6 +57,7 @@ pub struct Bus {
     pub max_time: AtomicUsize,
     pub failed: AtomicBool,
     pub latency: AtomicUsize,
+    pub stream_us: AtomicUsize,
 }
 impl Default for Bus {
     fn default() -> Self {
@@ -84,6 +85,7 @@ impl Default for Bus {
             max_time: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
             latency: AtomicUsize::new(0),
+            stream_us: AtomicUsize::new(0),
         }
     }
 }
@@ -255,10 +257,15 @@ fn label(host: &cpal::Host, device: &cpal::Device) -> String {
             .unwrap_or_default()
     )
 }
-pub fn names() -> Vec<String> {
+pub fn is_dedicated(label: &str) -> bool {
+    label.starts_with("WASAPI exclusive · ") || label.starts_with("ASIO · ")
+}
+pub fn names(scan_asio: bool) -> Vec<String> {
     let mut out = vec![String::from("System default")];
+    // An ASIO scan loads native drivers. Only do so on explicit request.
     for host in cpal::available_hosts()
         .into_iter()
+        .filter(|id| scan_asio || id.name() != "ASIO")
         .filter_map(|id| cpal::host_from_id(id).ok())
     {
         if let Ok(devices) = host.output_devices() {
@@ -283,12 +290,12 @@ pub struct Output {
     pub rate: u32,
 }
 impl Output {
-    pub fn open(choice: &str, rate: u32, bus: &Arc<Bus>) -> Result<Self, String> {
+    pub fn open(choice: &str, rate: u32, frames: u32, bus: &Arc<Bus>) -> Result<Self, String> {
         #[cfg(windows)]
         if let Some(name) = choice.strip_prefix(exclusive::PREFIX) {
             return Ok(Self {
                 _stream: None,
-                _exclusive: Some(exclusive::open(name, rate, bus)?),
+                _exclusive: Some(exclusive::open(name, rate, frames, bus)?),
                 label: choice.into(),
                 rate,
             });
@@ -300,6 +307,11 @@ impl Output {
         } else {
             cpal::available_hosts()
                 .into_iter()
+                .filter(|id| {
+                    choice
+                        .split_once(" · ")
+                        .is_some_and(|(h, _)| h == id.name())
+                })
                 .filter_map(|id| cpal::host_from_id(id).ok())
                 .find_map(|h| {
                     let d = h.output_devices().ok()?.find(|d| label(&h, d) == choice)?;
@@ -311,11 +323,12 @@ impl Output {
         let default = device.default_output_config().map_err(|e| e.to_string())?;
         let mut cfg = default.config();
         cfg.sample_rate = rate;
-        cfg.buffer_size = cpal::BufferSize::Fixed(FRAMES as u32);
+        cfg.buffer_size = cpal::BufferSize::Fixed(frames);
         let open = |config| match default.sample_format() {
             cpal::SampleFormat::F32 => stream::<f32>(&device, config, bus.clone()),
             cpal::SampleFormat::I16 => stream::<i16>(&device, config, bus.clone()),
             cpal::SampleFormat::U16 => stream::<u16>(&device, config, bus.clone()),
+            cpal::SampleFormat::I24 => stream::<cpal::I24>(&device, config, bus.clone()),
             cpal::SampleFormat::I32 => stream::<i32>(&device, config, bus.clone()),
             _ => Err("Unsupported output format".into()),
         };

@@ -322,6 +322,13 @@ impl eframe::App for App {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().map(PathBuf::from);
+    if first.as_deref() == Some(Path::new("--audio-build")) {
+        println!(
+            "{}",
+            json!({"version":env!("CARGO_PKG_VERSION"),"asio":cfg!(all(windows,feature="asio")),"rt_audit":cfg!(feature="rt-audit")})
+        );
+        return;
+    }
     if first.as_deref() == Some(Path::new("--ui-check")) {
         checks::run(&PathBuf::from(args.next().expect("empty test directory")));
         return;

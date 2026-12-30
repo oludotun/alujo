@@ -144,6 +144,16 @@ fn main() {
     if !cfg!(feature = "rt-audit") {
         panic!("Use --features rt-audit");
     }
+    if std::env::args().nth(1).as_deref() == Some("--fixture") {
+        let root = std::env::args()
+            .nth(2)
+            .expect("Fresh eight-track fixture directory");
+        alujo_studio::store::Store::create(Path::new(&root), setup(8))
+            .unwrap()
+            .checkpoint()
+            .unwrap();
+        return;
+    }
     let edits = std::env::args()
         .nth(1)
         .map_or(12, |x| x.parse::<usize>().unwrap())

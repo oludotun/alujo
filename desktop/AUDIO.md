@@ -4,13 +4,17 @@ Press **Play** to start the current project. **Stop** rewinds. **Loop** repeats 
 
 ## Devices
 
-The default uses CPAL with WASAPI, CoreAudio or ALSA. The Linux build supports optional `--features pipewire,jack` with their development packages. Windows builds can enable `--features asio` with the ASIO SDK. Availability of these optional backends has not been confirmed on the development laptop.
+The default uses CPAL with WASAPI, CoreAudio or ALSA. The Linux build supports optional `--features pipewire,jack` with their development packages. Windows x64 packages include native ASIO support. The ZBook has no registered ASIO driver, so physical ASIO playback remains unverified.
 
-Windows users can explicitly choose an output labelled **WASAPI exclusive**. This reserves that output during playback or preview and can interrupt other apps. **Stop** releases it. Exclusive access is never automatic. If the device is busy or disallows exclusive access, choose System default. The driver may align the requested period to a larger size.
+On Windows, press **F12** while stopped. Leave **System default** selected to share the output, or choose **WASAPI exclusive** for a specific endpoint. To use an installed ASIO driver, press **Scan ASIO** and select the driver. This scan loads native drivers. Choose **Buffer** to request 128, 256, 512 or 1,024 frames. After pressing Play, compare the observed and requested sizes in the report. The driver can choose a different size. Output and buffer choices last for this session.
+
+Exclusive and ASIO outputs can interrupt other apps during playback or preview. **Stop** releases the output. If the device is busy or disallows exclusive access, choose **System default**. Alujo never enables exclusive access automatically.
 
 ## Playback and meters
 
-The project graph renders 64 frames per block. Independent tracks can run on persistent DSP workers. The feeder assembles packets of 128 frames and the callback retains partial packets. The packet queue has 24 slots. Its normal target is twice the observed period rounded up to packets, plus one packet, limited to 4–24. For periods of at least 8 ms the first 250 ms of delivered audio after a start or seek use four rounded periods capped at 24 packets. Playback starts when this reserve is ready or the stream ends. On a driver reporting at least 25 ms of output latency, steady playback targets one hardware period with a four-packet minimum. At 48 kHz with 480-frame callbacks this means four packets (10.67 ms). Starvation restores the wider margin. Device and graph delay add to this buffering.
+The project graph renders 64 frames per block. Independent tracks can run on persistent DSP workers. The feeder assembles packets of 128 frames and the callback retains partial packets. The packet queue has 24 slots. For shared playback its normal target is twice the observed period rounded up to packets, plus one packet, limited to 4–24. For periods of at least 8 ms the first 250 ms of delivered audio after a start or seek use four rounded periods capped at 24 packets. Playback starts when this reserve is ready or the stream ends. On a driver reporting at least 25 ms of output latency, steady playback targets one hardware period with a four-packet minimum. At 48 kHz with 480-frame callbacks this means four packets (10.67 ms). Starvation restores the wider margin. Device and graph delay add to this buffering.
+
+For WASAPI exclusive and ASIO, the queue targets four device periods during the first 250 ms and after starvation. Otherwise it targets two periods plus 64 frames. Alujo rounds this total up once to whole packets and limits the target to 3–24 packets. With 144 or 160 frames at 48 kHz, the steady target is three packets (8 ms). This is the software queue alone.
 
 The Windows feeder, DSP workers and exclusive output thread request MMCSS **Pro Audio** registration for their thread lifetimes and try above-normal scheduling if registration fails. The priority flag describes feeder registration only. Each output callback wakes the feeder directly. Diagnostics and analysis threads build JSON and replenish half-second buffers separately. A bounded pair of snapshots lets rendering skip a late report.
 
@@ -47,6 +51,18 @@ Exit 0 requires zero dropouts, zero callback allocations, 48 kHz and a 128-frame
 
 Use `./desktop/monitor-audio.ps1` for the eight-hour application-muted run. Optional `-AfterProcessId 1234` waits for the named process to finish. `-Seconds 1800 -Scroll` requests a thirty-minute offscreen scrolling workload. The script builds a release fixture, copies it to a fresh timestamped directory in `desktop/target/soaks` and returns the folder and monitor process ID. The directory contains `process-id.txt`, ten-second records in `progress.jsonl`, `diagnostics.log` and the final `exit-code.txt`. Stop the process ID in the file if needed. If still waiting for an earlier job, stop the monitor process instead. A cancelled run has no passing result. The script does not alter sleep settings or schedule a restart.
 
+### Queue an exclusive comparison after an eight-hour run
+
+With the shared soak still running, supply its directory and the exact endpoint from `soak --outputs` without the WASAPI prefix. Use PowerShell 7 on Windows. This requires an awake, signed-in session. Other apps using that endpoint may prevent the test from starting.
+
+```powershell
+./desktop/monitor-exclusive.ps1 -AfterSoak $soakDirectory -Endpoint 'Speakers (Realtek(R) Audio)'
+```
+
+The worker snapshots the build and test projects, waits for the original process to exit and checks for a final record covering at least 28,800 seconds. A different negotiated period on that run does not block the comparison. It then requests 128 and 256 frames, adding 512 if neither passes. Each request covers 12 journalled edits on each of two projects (8 and 50 tracks), twice. The app verifies zero gain before playing. Read `result.json` for progress and `period-*.json` for observed periods, stream latency and per-project results.
+
+The test estimates time from server receipt through the journal, rendering, callback offset, graph and driver delay. Exclusive mode uses the larger of one device period and the reported WASAPI stream latency. If the latter is unavailable, the one-period estimate can miss additional delay. A passing request requires all 48 estimates strictly below 50 ms, no lost edits or queue resets, zero dropouts and missing frames, and zero measured callback and DSP allocations. This excludes UI input, acoustic latency and the scheduled onset of individual notes. It cannot certify the separate 128-frame endurance requirement.
+
 ## Live edit checks on the ZBook, 30 December 2026
 
 The shared Realtek output negotiated 48 kHz and requested 480–1,056 frames. Application gain stayed at zero. Each short run made 12 edits, one per second, in an eight-second loop. Eight commits patched the current mix and four added a note through plan replacement. Other development work and the earlier eight-hour check were running. These are preliminary measurements on this laptop.
@@ -61,6 +77,10 @@ The shared Realtek output negotiated 48 kHz and requested 480–1,056 frames. Ap
 All four runs delivered uninterrupted pre-gain PCM. Counters recorded zero missing frames, exact stereo zero runs, queue resets, callback deadline misses, driver errors and measured allocations. The 50-track default run took at most 0.192 ms for gain, 0.577 ms for mute and 1.734 ms for a new note to reach the renderer. The remainder includes waiting for already queued packets and driver output. **The 50 ms edit-to-audible budget remains open.** All four largest estimates exceeded it. A silent run cannot establish physical output timing or subjective quality. Late generated packets remain visible even when the output queue absorbs them.
 
 An earlier trial with a shorter startup threshold lost 288 frames on 50 tracks. Six prepared packets cover 768 frames, 288 short of the largest observed request. That trial recorded one underrun. The revised path primes the full startup target before enabling the callback. The successful short reruns above do not establish long-run stability.
+
+### Shared reference for the exclusive comparison
+
+The 0.2.2 instrumented engine ran the 48-edit test above in shared mode on the Realtek output, with the original shared soak still running. Observed callbacks covered 480–1,056 frames at 48 kHz. From server receipt to estimated output, 11 of 48 edits finished below 50 ms. The median was 52.43 ms, p95 was 57.30 ms and the maximum was 90.97 ms. No gaps, dropouts, render overruns or instrumented allocations were recorded. This timing includes the journal, which the earlier submission measurements excluded.
 
 ### Earlier feeder observations on 30 December 2026
 

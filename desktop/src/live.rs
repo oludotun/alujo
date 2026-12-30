@@ -53,6 +53,7 @@ pub struct Live {
     revision: usize,
     reports: mpsc::Receiver<Value>,
     latest: std::cell::RefCell<Value>,
+    before_submit_us: u64,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -69,17 +70,20 @@ impl Live {
             feeder: feeder.thread().clone(),
             revision: 0,
             reports,
+            before_submit_us: 0,
             latest: std::cell::RefCell::new(json!({"playing":false,"tick":0,"volume":0.65})),
         }
     }
     pub fn update(&mut self, p: Arc<Project>, root: &Path) {
+        self.update_received(p, root, Instant::now())
+    }
+    pub(crate) fn update_received(&mut self, p: Arc<Project>, root: &Path, received: Instant) {
+        let submitted = Instant::now();
+        self.before_submit_us = submitted.duration_since(received).as_micros() as u64;
         self.revision += 1;
-        let _ = self.tx.send(Request::Project(
-            p,
-            root.into(),
-            Instant::now(),
-            self.revision,
-        ));
+        let _ = self
+            .tx
+            .send(Request::Project(p, root.into(), submitted, self.revision));
         self.feeder.unpark();
     }
     pub fn command(&mut self, cmd: Value) {
@@ -95,6 +99,15 @@ impl Live {
             }
             _ => (),
         }
+        if AUDIT {
+            // Pair timings only when this exact update is being consumed.
+            latest["submitted_revision"] = self.revision.into();
+            latest["before_submit_us"] = if latest["applied_revision"] == self.revision {
+                self.before_submit_us.into()
+            } else {
+                Value::Null
+            };
+        }
         latest.clone()
     }
 }
@@ -106,6 +119,8 @@ struct Feeder {
     bus: Arc<Bus>,
     driver: Option<Output>,
     choice: Arc<str>,
+    requested_frames: u32,
+    baseline_starved: usize,
     devices: Arc<Vec<String>>,
     graph: Option<Box<Player>>,
     plans: Plans,
@@ -164,7 +179,9 @@ impl Feeder {
             bus: Arc::default(),
             driver: None,
             choice: "System default".into(),
-            devices: Arc::new(output::names()),
+            devices: Arc::new(output::names(false)),
+            requested_frames: FRAMES as u32,
+            baseline_starved: 0,
             graph: None,
             preview: None,
             auditions: transport::Auditions::new(),
@@ -201,6 +218,18 @@ impl Feeder {
             .frames
             .load(Acquire)
             .saturating_sub(self.start_frames);
+        if output::is_dedicated(&self.choice) {
+            // One period is already on the driver. Round only after
+            // computing the complete reserve to avoid an extra packet per
+            // period when a 128-frame request is aligned to 144 or 160.
+            let recovering = self.bus.starved.load(Relaxed) > self.baseline_starved;
+            let reserve = if played < rate / 4 || recovering {
+                4 * n
+            } else {
+                2 * n + FRAMES / 2
+            };
+            return reserve.div_ceil(FRAMES).clamp(3, DEPTH);
+        }
         if played < rate / 4 && n * 1000 >= rate * 8 {
             return (4 * n.div_ceil(FRAMES)).min(DEPTH);
         }
@@ -300,15 +329,26 @@ impl Feeder {
             ),
             "select" => self.selected = cmd["track"].as_str().unwrap_or_default().into(),
             "device" => {
+                if let Some(value) = cmd.get("frames") {
+                    let Some(n @ (128 | 256 | 512 | 1024)) = value.as_u64() else {
+                        return Err("Choose 128, 256, 512 or 1024 frames".into());
+                    };
+                    self.requested_frames = n as u32;
+                }
                 self.choice = cmd["name"].as_str().unwrap_or("System default").into();
                 self.driver = None;
                 self.retry = Instant::now();
                 self.locate(self.tick);
-                if !self.choice.starts_with("WASAPI exclusive") {
+                if !output::is_dedicated(&self.choice) {
                     self.open()?;
                 }
             }
-            "devices" => self.devices = Arc::new(output::names()),
+            "devices" => {
+                if self.playing || self.preview.is_some() {
+                    return Err("Stop before refreshing audio devices".into());
+                }
+                self.devices = Arc::new(output::names(cmd["asio"] == true));
+            }
             "preview_stop" | "stop_preview" => {
                 self.preview = None;
                 self.auditions.cancel();
@@ -331,10 +371,15 @@ impl Feeder {
             // when choosing the replacement stream's priming target.
             self.bus.buffer.store(0, Relaxed);
             self.bus.latency.store(0, Relaxed);
+            self.bus.stream_us.store(0, Relaxed);
+            self.bus.min_buffer.store(usize::MAX, Relaxed);
+            self.bus.max_buffer.store(0, Relaxed);
+            self.baseline_starved = self.bus.starved.load(Relaxed);
             self.retry = Instant::now() + Duration::from_secs(2);
             self.driver = Some(Output::open(
                 &self.choice,
                 self.project.sample_rate,
+                self.requested_frames,
                 &self.bus,
             )?);
             self.last_callback = Instant::now();
@@ -424,7 +469,7 @@ impl Feeder {
             _ => (),
         }
         if !self.playing && self.preview.is_none() {
-            if self.choice.starts_with("WASAPI exclusive") {
+            if output::is_dedicated(&self.choice) {
                 self.driver = None
             }
             return Ok(());
@@ -568,6 +613,26 @@ impl Feeder {
     }
 }
 
+#[test]
+fn dedicated_queue_handles_aligned_periods_and_underruns() {
+    let mut f = Feeder::new();
+    f.choice = "WASAPI exclusive · test".into();
+    f.bus.buffer.store(144, Relaxed);
+    assert_eq!(f.prime_depth(), 5);
+    f.bus.frames.store(48000, Release);
+    assert_eq!(f.prime_depth(), 3);
+    f.bus.buffer.store(160, Relaxed);
+    assert_eq!(f.prime_depth(), 3);
+    f.bus.starved.store(1, Relaxed);
+    assert_eq!(f.prime_depth(), 5);
+    f.choice = "ASIO · test".into();
+    f.bus.buffer.store(1024, Relaxed);
+    assert_eq!(f.prime_depth(), DEPTH);
+    assert!(
+        f.request(Request::Command(json!({"op":"device","frames":0})))
+            .is_err()
+    );
+}
 #[test]
 fn startup_reserve_follows_delivered_audio_and_resets_on_seek() {
     let mut f = Feeder::new();

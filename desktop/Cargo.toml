@@ -4,7 +4,7 @@ resolver = "3"
 [package]
 name = "alujo-desktop"
 edition = "2024"
-version = "0.2.1"
+version = "0.2.2"
 rust-version = "1.95"
 publish = false
 license = "GPL-3.0-or-later"
