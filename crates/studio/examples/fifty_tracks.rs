@@ -27,9 +27,10 @@ fn main() {
             assert!(y.master.iter().any(|x| x[0] > 0.01));
             let hash = alujo_kernel::pcm_hash(RATE, &y.master);
             assert_eq!(*reference.get_or_insert(hash), hash);
-            // Pinned before optimizing either workload.
+            // Engine 0.2 interpolates DSP coefficients between 16-frame
+            // control points. Keep the 0.1 static reference unchanged.
             let expected = if auto {
-                "bfcb0632b2be9ded1db8d7086c08d4adeeae08c27788050157a1e61846ca9068"
+                "0e9cac18d8638eae7817e51067f6b14cb6b11758b2fac5cb8bbe4b907240e2e9"
             } else {
                 "2412e392acf7c2d8707cd39a4c492e42d0ee220757bbc95033d32784559b0be5"
             };

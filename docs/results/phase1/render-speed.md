@@ -1,5 +1,15 @@
 # Fifty-track offline render performance
 
+**Engine 0.2 update.** The figures below describe 0.1. The 0.2 engine
+reuses pools between renders and interpolates coefficients over control
+intervals of up to 16 frames. This changes the moving EQ sweep digest to
+`0e9cac18d8638eae7817e51067f6b14cb6b11758b2fac5cb8bbe4b907240e2e9`.
+The static hash is unchanged. Both digests matched in a Windows release
+run at 1, 2, 8, 24 and automatic worker counts. The single automatic run
+measured 23.54× static and 19.73× automated during concurrent builds.
+These individual measurements do not replace the five-run medians.
+
+
 Run `cargo run --release -p alujo-studio --example fifty_tracks -- 0 5`. The first argument selects the worker count. Zero uses the engine default. The second selects the number of repetitions. The benchmark prints all timings in ascending order, the median speed as a multiple of real time and the PCM digest. To reproduce the baseline, copy the same example into a checkout of `32495b9` and run the same command.
 
 ## Workload and timing

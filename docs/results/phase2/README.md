@@ -4,6 +4,8 @@
 
 **Acceptance remains open.** The editor runs on the HP ZBook Fury 16 G9. The [selected design](../../decisions/0006-graphite.md) combines the Option A Playlist and floating Channel rack with Graphite colours. Press **Alt+I** to show the selection Inspector. Drag its left edge to resize it. Its visibility and width persist separately from songs. The 8-core, 16 GB comparison laptop and earlier prototype walkthrough remain deferred by agreement.
 
+See the [0.2.1 review and retest](review.md) for current edit timings, coverage and remaining gates. The following tables retain the initial preview results.
+
 ## Gate results
 
 | Check | Evidence | Decision |

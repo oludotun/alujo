@@ -133,6 +133,7 @@ struct Feeder {
     retry: Instant,
     last_callback: Instant,
     callbacks: usize,
+    start_frames: usize,
     driver_failures: usize,
     work: Duration,
     produced: usize,
@@ -177,6 +178,7 @@ impl Feeder {
             retry: now,
             last_callback: now,
             callbacks: 0,
+            start_frames: 0,
             driver_failures: 0,
             work: Duration::ZERO,
             produced: 0,
@@ -190,6 +192,18 @@ impl Feeder {
         // margin on short periods and after a starvation incident.
         let n = self.bus.buffer.load(Relaxed);
         let n = if n == 0 { 480 } else { n };
+        // Shared-mode drivers can consume several periods in a burst
+        // while the stream settles. Base this reserve on delivered frames,
+        // not wall time spent compiling a project before the first callback.
+        let rate = self.rate() as usize;
+        let played = self
+            .bus
+            .frames
+            .load(Acquire)
+            .saturating_sub(self.start_frames);
+        if played < rate / 4 && n * 1000 >= rate * 8 {
+            return (4 * n.div_ceil(FRAMES)).min(DEPTH);
+        }
         if self.bus.playing.load(Acquire)
             && self.bus.latency.load(Relaxed) >= 25_000
             && self.bus.starved.load(Relaxed) == 0
@@ -212,6 +226,7 @@ impl Feeder {
         }
         self.graph = None;
         self.bus.clear();
+        self.start_frames = self.bus.frames.load(Acquire);
         self.finished = false;
         self.dirty = self.playing;
         self.allow_mix = false;
@@ -497,9 +512,8 @@ impl Feeder {
         packet.last = self.preview.is_none() && self.graph.is_none();
         self.finished = packet.last;
         let _ = self.bus.queue.push(packet);
-        // WASAPI can request 1,056 frames before settling on 480. The
-        // initial nine packets cover that request in full. Priming just
-        // three quarters of them can expose 288 unfilled startup frames.
+        // Start only when the full reserve is available, even if WASAPI
+        // requests a larger period than its nominal 10 ms.
         if self.finished || self.bus.queue.len() >= self.prime_depth() {
             self.bus.playing.store(true, Release)
         }
@@ -552,4 +566,19 @@ impl Feeder {
             }
         }
     }
+}
+
+#[test]
+fn startup_reserve_follows_delivered_audio_and_resets_on_seek() {
+    let mut f = Feeder::new();
+    f.bus.buffer.store(441, Relaxed);
+    f.bus.latency.store(32_000, Relaxed);
+    f.bus.playing.store(true, Release);
+    assert_eq!(f.prime_depth(), 16);
+    f.bus.frames.store(f.rate() as usize / 4, Release);
+    assert_eq!(f.prime_depth(), 4);
+    f.locate(0);
+    assert_eq!(f.prime_depth(), 16);
+    f.bus.buffer.store(128, Relaxed);
+    assert_eq!(f.prime_depth(), 4);
 }
