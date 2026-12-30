@@ -1,0 +1,793 @@
+use super::{dsp::*, *};
+use alujo_dsp::{
+    math::wide::{clamp, ln, max, min, sin, tan},
+    random::philox,
+};
+use alujo_time::PPQ;
+use std::{
+    f64::consts::{PI, TAU},
+    fs,
+    path::PathBuf,
+};
+
+/// Each test owns only a unique directory it created.
+struct Fixture {
+    root: PathBuf,
+    project: Project,
+    asset: String,
+}
+impl Fixture {
+    fn new(name: &str, pcm: Vec<Stereo>) -> Self {
+        let mut project = Project::default();
+        let asset = alujo_kernel::pcm_hash(project.sample_rate, &pcm).to_string();
+        let root = std::env::temp_dir().join(format!("alujo-{}-{name}", std::process::id()));
+        fs::create_dir(&root).unwrap();
+        fs::create_dir(root.join("assets")).unwrap();
+        crate::audio::write(
+            &root.join("assets").join(format!("{asset}.wav")),
+            project.sample_rate,
+            &pcm,
+            32,
+            0,
+        )
+        .unwrap();
+        project.assets.insert(
+            asset.clone(),
+            Asset {
+                frames: pcm.len(),
+                ..Default::default()
+            },
+        );
+        project.contents.insert(
+            "cnt_sound".into(),
+            Content {
+                asset: Some(asset.clone()),
+                ..Default::default()
+            },
+        );
+        Self {
+            root,
+            project,
+            asset,
+        }
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+#[test]
+fn delay_impulse_and_fractional_interpolation() {
+    for len in [0, 1, 63, 64, 65, 239] {
+        let mut d = Delay::new(len);
+        for i in 0..len + 65 {
+            let signal = if i == 0 { 1. } else { 0. };
+            let out = d.process([signal; 2]);
+            assert_eq!(out, [if i == len { 1. } else { 0. }; 2]);
+        }
+    }
+    let mut d = Delay::new(8);
+    for i in 0..10 {
+        d.process([i as f32; 2]);
+    }
+    assert_eq!(d.read(2.25, 1), 7.75);
+    assert_eq!(
+        sinc(&[[0.125; 2]; 32], 7.137, 1.25, None, false),
+        [0.125; 2]
+    );
+}
+
+#[test]
+fn fifty_routes_compensate_all_lookahead_paths() {
+    let mut pcm = vec![[0.; 2]; 600];
+    pcm[70] = [0.125; 2];
+    let fixture = Fixture::new("routes", pcm);
+    for seed in 0..50 {
+        let mut p = fixture.project.clone();
+        let choices = philox(45, 17, seed, 0);
+        let mut peak = 0.375;
+        p.tracks.insert(
+            "trk_bus".into(),
+            Track {
+                kind: "group".into(),
+                ..Default::default()
+            },
+        );
+        for (i, n) in choices.into_iter().take(3).enumerate() {
+            let id = format!("trk_{i}");
+            let target = if n % 2 == 0 { "trk_bus" } else { "master" };
+            let key = format!("dev_{i}");
+            p.tracks.insert(
+                id.clone(),
+                Track {
+                    chain: vec![key.clone()],
+                    output: target.into(),
+                    ..Default::default()
+                },
+            );
+            p.devices.insert(
+                key,
+                Device {
+                    kind: "compressor".into(),
+                    params: Map::from([
+                        ("lookahead_ms".into(), (n % 101) as f64 * 0.1),
+                        ("ratio".into(), 1.),
+                    ]),
+                    sidechain: if i == 2 { Some("trk_0".into()) } else { None },
+                    ..Default::default()
+                },
+            );
+            p.clips.insert(
+                format!("clp_{i}"),
+                Clip {
+                    track: id,
+                    content: "cnt_sound".into(),
+                    length: PPQ / 20,
+                    ..Default::default()
+                },
+            );
+        }
+        if choices[3].is_multiple_of(2) {
+            p.sends.insert(
+                "snd_feed".into(),
+                Send {
+                    from: "trk_1".into(),
+                    to: "trk_bus".into(),
+                    pre: true,
+                    ..Default::default()
+                },
+            );
+            peak += 0.125;
+        }
+        p.devices.insert(
+            "dev_master".into(),
+            Device {
+                kind: "limiter".into(),
+                ..Default::default()
+            },
+        );
+        p.master.push("dev_master".into());
+        let result = render(&p, &fixture.root, true).unwrap();
+        for (i, x) in result.master.iter().enumerate() {
+            assert_eq!(
+                *x,
+                [if i == 70 { peak } else { 0. }; 2],
+                "seed {seed} at {i}"
+            );
+        }
+        assert_eq!(result.stems["trk_2"][70], [0.125; 2]);
+    }
+}
+
+#[test]
+fn ramp_loop_and_automation_land_at_hand_computed_frames() {
+    let mut fixture = Fixture::new("ramp", vec![[0.5; 2]; 1024]);
+    let p = &mut fixture.project;
+    p.tempo = vec![
+        Tempo {
+            linear: true,
+            ..Default::default()
+        },
+        Tempo {
+            at: 2 * PPQ,
+            bpm: 240.,
+            linear: false,
+        },
+    ];
+    p.tracks.insert("trk_a".into(), Track::default());
+    p.clips.insert(
+        "clp_a".into(),
+        Clip {
+            track: "trk_a".into(),
+            content: "cnt_sound".into(),
+            length: 4 * PPQ,
+            loop_ticks: Some(PPQ),
+            ..Default::default()
+        },
+    );
+    p.lanes.insert(
+        "lan_a".into(),
+        Lane {
+            target: "trk_a".into(),
+            param: "pan".into(),
+            points: vec![
+                Point::default(),
+                Point {
+                    at: PPQ * 2,
+                    value: 1.,
+                },
+            ],
+        },
+    );
+    let frames = render(p, &fixture.root, false).unwrap().master;
+    // Integral of 60 / (120 + 60*beat) from beat 0 to 1 or 2.
+    for index in [0, 19462, 33271, 45271] {
+        if index != 0 {
+            assert_eq!(frames[index - 1], [0.; 2]);
+        }
+        assert_eq!(frames[index][1], 0.5);
+    }
+    assert!(frames[33271][0] < 1e-7);
+    p.clips.get_mut("clp_a").unwrap().offset = 128;
+    let frames = render(p, &fixture.root, false).unwrap().master;
+    assert_eq!(frames[823][1], 0.5);
+    assert_eq!(frames[824][1], 0.);
+}
+
+#[test]
+fn sampler_layers_choke_loop_rr_and_pad_bus() {
+    let mut fixture = Fixture::new("pads", vec![[0.125; 2]; 512]);
+    let p = &mut fixture.project;
+    p.tracks.insert(
+        "trk_a".into(),
+        Track {
+            chain: vec!["dev_a".into()],
+            ..Default::default()
+        },
+    );
+    p.tracks.insert(
+        "trk_bus".into(),
+        Track {
+            kind: "group".into(),
+            ..Default::default()
+        },
+    );
+    let base = Region {
+        asset: fixture.asset.clone(),
+        root: 60,
+        lo: 60,
+        hi: 60,
+        loop_start: Some(20),
+        loop_end: Some(120),
+        choke: 1,
+        bus: Some("trk_bus".into()),
+        ..Default::default()
+    };
+    p.devices.insert(
+        "dev_a".into(),
+        Device {
+            kind: "drums".into(),
+            regions: vec![
+                Region {
+                    vel_hi: 79,
+                    pan: -1.,
+                    ..base.clone()
+                },
+                Region {
+                    vel_lo: 80,
+                    round_robin: 1,
+                    pan: 1.,
+                    ..base.clone()
+                },
+                Region {
+                    vel_lo: 80,
+                    round_robin: 2,
+                    pan: 0.,
+                    ..base
+                },
+            ],
+            ..Default::default()
+        },
+    );
+    p.contents.insert(
+        "cnt_drums".into(),
+        Content {
+            notes: [0.5, 1., 1.]
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    (
+                        format!("not_{i}"),
+                        Note {
+                            velocity: v,
+                            at: i as i64 * PPQ / 8,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+            ..Default::default()
+        },
+    );
+    p.clips.insert(
+        "clp_k".into(),
+        Clip {
+            track: "trk_a".into(),
+            content: "cnt_drums".into(),
+            length: PPQ / 2,
+            ..Default::default()
+        },
+    );
+    let output = render(p, &fixture.root, true).unwrap();
+    assert!(output.stems["trk_a"].iter().all(|v| v == &[0.; 2]));
+    assert_eq!(output.stems["trk_bus"], output.master);
+    for (i, frame) in output.master.iter().enumerate() {
+        let expected = match i {
+            0..3000 => [0.0625, 0.],
+            3000..6000 => [0., 0.125],
+            _ => [0.125, 0.125],
+        };
+        for ch in 0..2 {
+            assert!(abs((frame[ch] - expected[ch]) as f64) < 1e-6, "frame {i}");
+        }
+    }
+}
+
+#[test]
+fn transfer_and_recycle() {
+    let mut fixture = Fixture::new("transfer", vec![[0.25; 2]; 16]);
+    let p = &mut fixture.project;
+    for i in 0..9 {
+        p.tracks.insert(
+            format!("trk_{i}"),
+            Track {
+                output: if i < 8 {
+                    format!("trk_{}", i + 1)
+                } else {
+                    "master".into()
+                },
+                ..Default::default()
+            },
+        );
+    }
+    p.devices.insert(
+        "dev_d".into(),
+        Device {
+            kind: "delay".into(),
+            params: Map::from([("delay_ms".into(), 2.)]),
+            ..Default::default()
+        },
+    );
+    p.master.push("dev_d".into());
+    p.clips.insert(
+        "clp_test".into(),
+        Clip {
+            track: "trk_0".into(),
+            content: "cnt_sound".into(),
+            length: PPQ / 16,
+            ..Default::default()
+        },
+    );
+    let mut a = Graph::compile(p, &fixture.root, false).unwrap();
+    assert_eq!(a.buffer_count(), 2);
+    let mut b = Graph::compile(p, &fixture.root, false).unwrap();
+    a.advance().unwrap();
+    assert_eq!(b.transfer_state(&mut a), 0);
+    b.advance().unwrap();
+    assert_eq!(b.transfer_state(&mut a), 1);
+    let wet = b.finish().unwrap().master;
+    assert_eq!(wet[96], [0.0625; 2]);
+    assert_eq!(wet, render(p, &fixture.root, false).unwrap().master);
+    p.tracks.get_mut("trk_8").unwrap().output = "trk_0".into();
+    assert_eq!(
+        Graph::compile(p, &fixture.root, false).err().unwrap().code,
+        "E_CYCLE"
+    );
+}
+
+#[test]
+fn presets_loudness() {
+    let mut low = 0.;
+    let mut high = -200.;
+    for name in presets() {
+        let mut voice = synth::Voice::new(
+            &Device {
+                preset: Some(name.clone()),
+                ..Default::default()
+            },
+            48000.,
+            120.,
+            0,
+            60.,
+            None,
+            3,
+        );
+        let pcm: Vec<_> = (0..48000)
+            .map(|i| voice.tick(i, i >= 38400).map(|x| x as f32))
+            .collect();
+        let level = crate::audio::measure(48000, &pcm)["lufs_i"]
+            .as_f64()
+            .unwrap();
+        println!("{name} {level:.3} LUFS");
+        low = min(low, level);
+        high = max(high, level);
+    }
+    println!("Span {:.3} LU", high - low);
+    assert!(high - low <= 6.);
+}
+
+#[test]
+fn response_and_compression() {
+    let rate = 48000.;
+    let mut worst = 0.;
+    for hz in [125., 500., 1000., 2500., 5000., 10000., 14000.] {
+        for (kind, key, value) in [("filter", "cutoff", 3200.), ("eq", "band5_db", 6.)] {
+            let mut fx = fx::Fx::new(
+                &Device {
+                    kind: kind.into(),
+                    params: Map::from([(key.into(), value)]),
+                    ..Default::default()
+                },
+                rate,
+                120.,
+            );
+            let mut energy = 0.;
+            for i in 0..9600 {
+                let input = [sin(TAU * hz * i as f64 / rate) as f32; 2];
+                let x = fx.process(input, input, i)[0] as f64;
+                if i >= 4800 {
+                    energy += x * x;
+                }
+            }
+            let expected = if kind == "filter" {
+                let r = tan(PI * hz / rate) / tan(PI * value / rate);
+                1. / ((1. - r * r) * (1. - r * r) + (r / 0.707) * (r / 0.707))
+            } else {
+                let r = tan(PI * hz / rate) / tan(PI * 1000. / rate);
+                let a = db(3.);
+                let square = |x: f64| x * x;
+                (square(1. - r * r) + square(r * a / 0.9))
+                    / (square(1. - r * r) + square(r / a / 0.9))
+            };
+            worst = max(worst, abs(10. * ln((energy / 2400.) / expected) / ln(10.)));
+        }
+    }
+    println!("Largest response error {worst:.8} dB");
+    assert!(worst < 0.1);
+    let d = Device {
+        kind: "compressor".into(),
+        params: Map::from([
+            ("attack_ms".into(), 0.),
+            ("release_ms".into(), 0.),
+            ("knee_db".into(), 0.),
+        ]),
+        ..Default::default()
+    };
+    let mut fx = fx::Fx::new(&d, rate, 120.);
+    for level in -42..=0 {
+        let x = [db(level as f64) as f32; 2];
+        let measured = 20. * ln(fx.process(x, x, 0)[0] as f64) / ln(10.);
+        let expected = level as f64 - clamp(level as f64 + 18., 0., 18.) * 0.75;
+        assert!(abs(measured - expected) <= 0.2);
+    }
+}
+
+#[test]
+fn all_workers_match_with_sends_automation_sidechain_and_effects() {
+    let mut p = crate::song::generate(513, 3, 1, 16000).unwrap();
+    p.tracks.insert(
+        "trk_wet".into(),
+        Track {
+            kind: "return".into(),
+            ..Default::default()
+        },
+    );
+    for (i, (track, kind)) in [
+        ("trk_00", "saturator"),
+        ("trk_01", "compressor"),
+        ("trk_01", "gate"),
+        ("trk_02", "eq"),
+        ("trk_03", "filter"),
+        ("trk_04", "utility"),
+        ("trk_wet", "reverb"),
+        ("master", "limiter"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let id = format!("dev_fx{i}");
+        p.devices.insert(
+            id.clone(),
+            Device {
+                kind: kind.into(),
+                params: Map::from([
+                    ("band4_db".into(), 3.),
+                    ("lookahead_ms".into(), 1.),
+                    ("threshold_db".into(), -23.),
+                ]),
+                sidechain: if i == 1 { Some("trk_00".into()) } else { None },
+                ..Default::default()
+            },
+        );
+        if track == "master" {
+            p.master.push(id);
+        } else {
+            p.tracks.get_mut(track).unwrap().chain.push(id);
+        }
+    }
+    p.sends.insert(
+        "snd_hall".into(),
+        Send {
+            from: "trk_02".into(),
+            to: "trk_wet".into(),
+            gain_db: -12.,
+            ..Default::default()
+        },
+    );
+    p.lanes.insert(
+        "lan_mod".into(),
+        Lane {
+            target: "dev_04".into(),
+            param: "cutoff".into(),
+            points: vec![
+                Point { at: 0, value: 120. },
+                Point {
+                    at: PPQ * 2,
+                    value: 3900.,
+                },
+            ],
+        },
+    );
+    let mut hashes = Vec::new();
+    for workers in [1, 2, 8, 24] {
+        let g = Graph::compile(&p, Path::new("."), true).unwrap();
+        let r = g.finish_with_workers(workers).unwrap();
+        assert!(r.master.iter().any(|x| x[0] != 0.));
+        let h = std::iter::once(&r.master)
+            .chain(r.stems.values())
+            .chain(r.dry.values())
+            .map(|x| alujo_kernel::pcm_hash(16000, x))
+            .collect::<Vec<_>>();
+        hashes.push(h);
+    }
+    assert!(hashes.windows(2).all(|p| p[0] == p[1]));
+    assert_eq!(
+        hashes[0][0].to_string(),
+        "8be7dd85e4e18da255b48099f22329a9800e70fd6a3649e4480a81eb99be70d8"
+    );
+    p.lanes.clear();
+    let plain = render(&p, Path::new("."), false).unwrap();
+    assert_ne!(alujo_kernel::pcm_hash(16000, &plain.master), hashes[0][0]);
+}
+
+#[test]
+fn kit_digests() {
+    let mut p = crate::song::generate(97, 1, 1, 24000).unwrap();
+    let mut hashes = Vec::new();
+    for preset in kits() {
+        p.devices.get_mut("dev_00").unwrap().preset = Some(preset);
+        let output = render(&p, Path::new("."), true).unwrap();
+        let hash = alujo_kernel::pcm_hash(24000, &output.dry["trk_00"]);
+        hashes.push(hash.to_string());
+    }
+    println!("Kit digests {hashes:?}");
+    assert_eq!(
+        hashes,
+        [
+            "1399ccd354c1abb91958d884ec9ad3fb1427d4a37d97b0fc5daaca5af13b93e9",
+            "245ab8925d4a5ab124d06d10a983bfc86610c95fa80441fe700a8b85eff937fc",
+            "56609f0f9858948afbe6bd9096c48eddac8e47fdfa6a6396b46313c53950b3aa",
+            "b502d86cc5e1cddbdef25c92af320022eb7f013b43375df98cbb69ce8e9301f2",
+            "6b3e6e05af55773689d99d98f8a8699c05898bf139f4840f2152198fb937037f"
+        ]
+    );
+}
+
+#[test]
+fn oversized_assets_fail_before_opening_files() {
+    let mut p = crate::song::generate(3, 1, 1, 24000).unwrap();
+    for i in 0..3 {
+        p.assets.insert(
+            format!("{i:064x}"),
+            Asset {
+                frames: 45_000_000,
+                rate: 24000,
+                ..Default::default()
+            },
+        );
+    }
+    let err = Graph::compile(&p, Path::new("."), false).err().unwrap();
+    assert!(err.to_string().contains("sample budget"), "{err}");
+}
+
+#[test]
+fn quick_chases_sustained_synth_after_meter_changes() {
+    let mut p = Project {
+        sample_rate: 8000,
+        length: 26 * PPQ,
+        ..Default::default()
+    };
+    p.meter.push(Meter {
+        at: 16 * PPQ,
+        numerator: 3,
+        denominator: 4,
+    });
+    p.tracks.insert(
+        "trk_a".into(),
+        Track {
+            chain: vec!["dev_a".into()],
+            ..Default::default()
+        },
+    );
+    p.devices.insert(
+        "dev_a".into(),
+        Device {
+            params: Map::from([
+                ("shape".into(), 0.),
+                ("osc2_level".into(), 0.),
+                ("attack_ms".into(), 20000.),
+            ]),
+            ..Default::default()
+        },
+    );
+    p.devices.insert(
+        "dev_lim".into(),
+        Device {
+            kind: "limiter".into(),
+            ..Default::default()
+        },
+    );
+    p.master.push("dev_lim".into());
+    p.contents.insert(
+        "cnt_a".into(),
+        Content {
+            notes: Map::from([(
+                "not_a".into(),
+                Note {
+                    key: 69,
+                    length: p.length,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    p.clips.insert(
+        "clp_a".into(),
+        Clip {
+            content: "cnt_a".into(),
+            track: "trk_a".into(),
+            length: p.length,
+            ..Default::default()
+        },
+    );
+    let interval = [23 * PPQ, 24 * PPQ];
+    let mut g = Graph::compile_window(&p, Path::new("."), true, Some(interval)).unwrap();
+    let mut blocks = 0;
+    while g.advance().unwrap() {
+        blocks += 1;
+    }
+    // One beat into bar seven maps back to one beat into bar three.
+    // Render from beat 9 through 24 and compensate 5 ms limiter latency.
+    assert_eq!(blocks, (15 * 4000_usize + 40).div_ceil(alujo_kernel::BLOCK));
+    let quick = g.finish().unwrap();
+    let full = render(&p, Path::new("."), true).unwrap();
+    assert_eq!(quick.master.len(), 4000);
+    assert_eq!(quick.stems["trk_a"].len(), 4000);
+    assert_eq!(quick.dry["trk_a"].len(), 4000);
+    assert!(quick.master.iter().any(|x| x[0] > 0.05));
+    for (x, y) in quick.master.iter().zip(&full.master[92000..96000]) {
+        assert!(abs(f64::from(x[0] - y[0])) < 1e-5);
+    }
+    // A preview can fit even though the untrimmed output would exceed the
+    // offline allocation limit. Silence after the clip must stay silent.
+    p.length = 2_000_000_000;
+    assert!(Graph::compile(&p, Path::new("."), false).is_err());
+    let late = render_quick(&p, Path::new("."), false, [p.length - PPQ, p.length]).unwrap();
+    assert!(late.master.iter().all(|s| *s == [0.; 2]));
+}
+
+#[test]
+fn quick_seeks_audio_and_sampler_in_absolute_time() {
+    let mut fixture = Fixture::new(
+        "chase",
+        (0..520000).map(|i| [(i % 97) as f32 * 0.001; 2]).collect(),
+    );
+    let p = &mut fixture.project;
+    p.length = 21 * PPQ;
+    p.tracks.insert(
+        "trk_clip".into(),
+        Track {
+            kind: "audio".into(),
+            ..Default::default()
+        },
+    );
+    p.contents.get_mut("cnt_sound").unwrap().reverse = true;
+    p.clips.insert(
+        "clp_clip".into(),
+        Clip {
+            content: "cnt_sound".into(),
+            track: "trk_clip".into(),
+            length: p.length,
+            ..Default::default()
+        },
+    );
+    p.tracks.insert(
+        "trk_inst".into(),
+        Track {
+            chain: vec!["dev_inst".into()],
+            ..Default::default()
+        },
+    );
+    p.contents.insert(
+        "cnt_inst".into(),
+        Content {
+            notes: Map::from([(
+                "not_a".into(),
+                Note {
+                    length: p.length,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    p.clips.insert(
+        "clp_inst".into(),
+        Clip {
+            content: "cnt_inst".into(),
+            track: "trk_inst".into(),
+            length: p.length,
+            ..Default::default()
+        },
+    );
+    p.devices.insert(
+        "dev_inst".into(),
+        Device {
+            kind: "sampler".into(),
+            regions: vec![Region {
+                asset: fixture.asset.clone(),
+                loop_start: Some(3),
+                loop_end: Some(222),
+                ..Default::default()
+            }],
+            ..Default::default()
+        },
+    );
+    p.lanes.insert(
+        "lan_pan".into(),
+        Lane {
+            target: "trk_clip".into(),
+            param: "pan".into(),
+            points: vec![
+                Point { at: 0, value: -1. },
+                Point {
+                    at: p.length,
+                    value: 1.,
+                },
+            ],
+        },
+    );
+    let quick = render_quick(p, &fixture.root, true, [20 * PPQ, p.length]).unwrap();
+    let full = render(p, &fixture.root, true).unwrap();
+    assert_eq!(quick.master, &full.master[480000..]);
+    for id in ["trk_clip", "trk_inst"] {
+        assert_eq!(quick.stems[id], &full.stems[id][480000..]);
+        assert_eq!(quick.dry[id], &full.dry[id][480000..]);
+        assert!(quick.dry[id].iter().any(|x| x[0] > 0.01));
+    }
+}
+
+#[test]
+fn quick_export_is_flagged_and_cannot_be_verified() {
+    use crate::{
+        export::{Settings, export},
+        store::Store,
+    };
+    let fixture = Fixture::new("preview", vec![[0.; 2]]);
+    let p = crate::song::generate(104, 1, 6, 8000).unwrap();
+    let store = Store::create(&fixture.root.join("preview"), p).unwrap();
+    let mut options = Settings {
+        quick: true,
+        verified: true,
+        range: Some([20 * PPQ, 22 * PPQ]),
+        stems: true,
+        dry: true,
+        through_master: true,
+        ..Default::default()
+    };
+    let err = export(&store, &options, None).unwrap_err();
+    assert_eq!(err.code, "E_SCHEMA");
+    assert_eq!(err.path, "quick");
+    assert!(!store.root.join("receipt.json").exists());
+    options.verified = false;
+    let reply = export(&store, &options, None).unwrap();
+    assert_eq!(reply["approximate"], true);
+    assert_eq!(reply["outputs"].as_array().unwrap().len(), 7);
+    for item in reply["outputs"].as_array().unwrap() {
+        assert_eq!(item["frames"], 8000);
+    }
+    assert!(reply.get("receipt").is_none());
+}

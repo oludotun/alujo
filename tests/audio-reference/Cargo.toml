@@ -1,0 +1,15 @@
+# Test-only oracle. This workspace is isolated from the audio engine.
+[workspace]
+resolver = "3"
+
+[package]
+name = "alujo-audio-reference"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+alujo-studio = { version = "0.1.0", path = "../../crates/studio" }
+alujo-dsp = { version = "0.1.0", path = "../../crates/dsp" }
+ebur128 = "=0.1.11"

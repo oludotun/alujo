@@ -1,4 +1,4 @@
-name: Phase 0
+name: Studio and engine
 on: [push, pull_request, workflow_dispatch]
 
 permissions:
@@ -65,6 +65,27 @@ jobs:
           mkdir reports
           cargo run --locked --release --quiet -- probe > reports/probe.txt
           cargo run --locked --release --quiet -- matrix > reports/run1.txt
+      - name: Regenerate the Windows study and verify its original receipt
+        shell: bash
+        run: |
+          cargo run --locked --release --quiet -- testsong reports/study --seed 97 --rate 44100 --level 4 --bars 3 --json > reports/study.json
+          cp tests/golden/phase1/windows.json reports/study/windows.json
+          cargo run --locked --release --quiet -- replay reports/study --json
+          cargo run --locked --release --quiet -- verify reports/study/windows.json --json > reports/verification.json
+          cat reports/verification.json
+          rm -r reports/study
+      - name: Check studio recovery, generated songs, meter reference and loader smoke
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          python3 tools/check_recovery.py target/release/alujo 1000
+          cargo run --locked --release -p alujo-studio --example validate_songs
+          cargo run --locked --release -p alujo-studio --example fuzz_loaders -- 15 target/fuzz-smoke
+          cargo run --locked --release --manifest-path tests/audio-reference/Cargo.toml
+      - name: Exercise all stdio tools and applicable MCP conformance scenarios
+        if: matrix.os == 'ubuntu-24.04'
+        run: |
+          npm install --prefix target/mcp-conformance --ignore-scripts --no-audit --no-fund @modelcontextprotocol/conformance@0.2.0 @modelcontextprotocol/sdk@1.32.3 js-tiktoken@1.0.21
+          node tools/check_mcp.mjs
       - name: Repeat from clean release builds and compare next Rust
         if: github.event_name == 'workflow_dispatch'
         shell: bash

@@ -1,0 +1,204 @@
+[
+  {
+    "id": "a1",
+    "edits": 15,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Dawn",
+      "Verse",
+      "Lift",
+      "Chorus",
+      "Bridge",
+      "LastChorus"
+    ],
+    "target": -16,
+    "lufs": -16.029911092265863,
+    "dbtp": -1.0009991166499048,
+    "clipped": 0,
+    "project_hash": "5d5bedc2300bed2c5c83e993f72d8d456899be1602a5514bc12ab04f599cd58c",
+    "pcm_hash": "d07b80291fe57f8ef8dd45da9808340f1d72c7f363e19c2d61ac4d9b801b1cb1",
+    "files": 8,
+    "passed": true
+  },
+  {
+    "id": "a2",
+    "edits": 8,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Rain",
+      "Nightbus",
+      "Underpass",
+      "Crossing",
+      "LastStop"
+    ],
+    "target": -18,
+    "lufs": -18.000000002531646,
+    "dbtp": -3.2589567791193237,
+    "clipped": 0,
+    "project_hash": "fc82e39f54806b9c72181c7687ffd385bce493454094eb90aa4905d759271611",
+    "pcm_hash": "115bd7e0b14385af77d2380f1c27c79e41f2abec9d8489616a932a12dac80ab5",
+    "files": 8,
+    "passed": true
+  },
+  {
+    "id": "a3",
+    "edits": 14,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Ignition",
+      "Drive",
+      "Break",
+      "Build",
+      "Return",
+      "Coast"
+    ],
+    "target": -14,
+    "lufs": -14.247621998006176,
+    "dbtp": -1.0009997975905862,
+    "clipped": 0,
+    "project_hash": "02333c40f932c05caf6b308bba79c3029513307ce13ab13512d2201f31600f24",
+    "pcm_hash": "5bfa2838035c972cccac1c7d88c3d518c901d69c00885ae65ace2e67e014612f",
+    "files": 8,
+    "passed": true
+  },
+  {
+    "id": "a4",
+    "edits": 11,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Pizzicato",
+      "Question",
+      "Middle",
+      "Answer",
+      "Coda"
+    ],
+    "target": -17,
+    "lufs": -17.000000000891376,
+    "dbtp": -1.332558721386726,
+    "clipped": 0,
+    "project_hash": "37c29a18c0fc4c81048945188ae08cc4e4e68fbedee0ba949311997461a6c47a",
+    "pcm_hash": "df87d3ea017d381f77a5e49d8cf41c9804e0163fca661491920652c6c416376f",
+    "files": 8,
+    "passed": true
+  },
+  {
+    "id": "a5",
+    "edits": 11,
+    "seconds": 120.0,
+    "tracks": 7,
+    "sections": [
+      "Orbit",
+      "Drift",
+      "Eclipse",
+      "Swell",
+      "Afterglow"
+    ],
+    "target": -19,
+    "lufs": -18.999999999296577,
+    "dbtp": -5.478356518784822,
+    "clipped": 0,
+    "project_hash": "ac6f3c9c89e8fa57ac317bfd8cc52dffbe0fcf5d82b9775aacfb7aa1c922099f",
+    "pcm_hash": "5576e6aa329507a2969119d77acbb43b712b871665a0a8c25868d96e47cc7503",
+    "files": 8,
+    "passed": true
+  },
+  {
+    "id": "b1",
+    "edits": 3,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "First light",
+      "Open windows",
+      "Sunlit chorus"
+    ],
+    "target": -16,
+    "lufs": -16.00000000017213,
+    "dbtp": -3.5122748302073328,
+    "clipped": 0,
+    "project_hash": "eaecc82f6c4adf6d90442b178cd15efaa263b2febcb074ae7d6ed5db3e64d649",
+    "pcm_hash": "1584585a43bbbaa76a3e23c257102794ed393ca8d066bd35d49d165ffd7132c1",
+    "files": 7,
+    "passed": true
+  },
+  {
+    "id": "b2",
+    "edits": 2,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Street lamps",
+      "Last train",
+      "After midnight"
+    ],
+    "target": -18,
+    "lufs": -18.000000000218037,
+    "dbtp": -2.975571981131592,
+    "clipped": 0,
+    "project_hash": "7c03f1fb4ede15931e81f62afa4613c6506248a1208d290b43dc66353218ce31",
+    "pcm_hash": "48c2b12ba203fff39e390796a44dfdcda521a9479d2573891e6ef62ffcd78cac",
+    "files": 7,
+    "passed": true
+  },
+  {
+    "id": "b3",
+    "edits": 2,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Pulse",
+      "Stripped break",
+      "Velocity"
+    ],
+    "target": -14,
+    "lufs": -14.002143311482184,
+    "dbtp": -1.010003646262366,
+    "clipped": 0,
+    "project_hash": "1703b24310bfc6b02d0a749e9a2428b73be0819c48e2f753588a6111c41a6d5e",
+    "pcm_hash": "7a129dd02e72fb049a3f0c59e421d287525eea2d40a6fd70872a1e29dc9cc3f0",
+    "files": 7,
+    "passed": true
+  },
+  {
+    "id": "b4",
+    "edits": 2,
+    "seconds": 115.2,
+    "tracks": 6,
+    "sections": [
+      "Question",
+      "Gallery",
+      "Answer"
+    ],
+    "target": -17,
+    "lufs": -16.999999999448118,
+    "dbtp": -4.228313105817403,
+    "clipped": 0,
+    "project_hash": "e5902f26d456efd4659f7a41c636baa0f607b824108375177a671ff9a9a447f1",
+    "pcm_hash": "b80edf4c4be95a20d8274d4f27c647db614cdd218a687c065c30e28703f5fa2e",
+    "files": 7,
+    "passed": true
+  },
+  {
+    "id": "b5",
+    "edits": 2,
+    "seconds": 120.0,
+    "tracks": 6,
+    "sections": [
+      "Tide",
+      "Suspension",
+      "Flood tide"
+    ],
+    "target": -19,
+    "lufs": -19.000000000978755,
+    "dbtp": -5.146909692368353,
+    "clipped": 0,
+    "project_hash": "9fa9309f3380343c4f46e7674f8271ff420fafc201355bf95aa8c54e912068b2",
+    "pcm_hash": "d981316e445430925628d567e293709ba6bbfda6ebcf573ad4108c9f559ec3a5",
+    "files": 7,
+    "passed": true
+  }
+]

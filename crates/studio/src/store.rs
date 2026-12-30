@@ -1,0 +1,438 @@
+//! A checksummed append-only journal. A newline terminates each committed record.
+//! Snapshots are disposable caches. Replay always checks every transition.
+use crate::{
+    Error, Result,
+    model::*,
+    ops::{self, Change},
+    rules::digest,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{Seek, SeekFrom, Write},
+    path::{Path, PathBuf},
+};
+
+pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
+    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&tmp)?;
+    file.write_all(data)?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct Entry {
+    pub revision: u64,
+    pub author: String,
+    pub base: u64,
+    pub previous: String,
+    pub hash: String,
+    pub ops: Vec<Value>,
+    pub changes: Vec<Change>,
+    pub undo_of: Option<u64>,
+    pub checksum: String,
+}
+impl Entry {
+    fn seal(&self) -> String {
+        let mut doc = json!(self);
+        doc.as_object_mut().unwrap().remove("checksum");
+        digest(doc)
+    }
+}
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    project: Project,
+    revision: u64,
+    checksum: String,
+}
+pub struct Store {
+    pub root: PathBuf,
+    pub project: Project,
+    pub entries: Vec<Entry>,
+    pub warnings: Vec<String>,
+    _lock: File,
+    log: File,
+}
+fn verification(path: &str, msg: impl ToString) -> Error {
+    Error::new("E_VERIFY", path, msg)
+}
+fn restore(doc: &mut Value, e: &Entry) -> Result<()> {
+    for change in &e.changes {
+        change
+            .apply(doc)
+            .map_err(|err| verification("ops.jsonl", err))?;
+    }
+    let p: Project = serde_json::from_value(doc.clone())?;
+    p.validate()?;
+    if p.hash() != e.hash {
+        return Err(verification(
+            "ops.jsonl",
+            format!("Project hash mismatch at revision {}", e.revision),
+        ));
+    }
+    Ok(())
+}
+impl Store {
+    pub fn create(root: &Path, p: Project) -> Result<Self> {
+        p.validate()?;
+        if root.exists() && fs::read_dir(root)?.next().is_some() {
+            return Err(Error::new("E_IN_USE", "dir", "Choose an empty directory"));
+        }
+        fs::create_dir_all(root)?;
+        let mut store = Self::locked(root, true)?;
+        for folder in ["assets", "originals"] {
+            fs::create_dir_all(root.join(folder))?;
+        }
+        atomic(
+            &root.join(".gitattributes"),
+            b"assets/** filter=lfs diff=lfs merge=lfs -text\nops.jsonl merge=alujo\n",
+        )?;
+        atomic(&root.join(".gitignore"), b".alujo.lock\n*.tmp-*\n")?;
+        let changes = ops::diff(&json!(Project::default()), &json!(p));
+        store.commit(
+            p,
+            Entry {
+                revision: 0,
+                base: 0,
+                previous: String::new(),
+                hash: String::new(),
+                author: "system".into(),
+                ops: vec![json!({"op":"project.new","version":1})],
+                changes,
+                undo_of: None,
+                checksum: String::new(),
+            },
+        )?;
+        Ok(store)
+    }
+
+    fn locked(root: &Path, new: bool) -> Result<Self> {
+        if !new && !root.join("ops.jsonl").is_file() {
+            return Err(Error::new("E_UNKNOWN_ID", "dir", "No Alujo journal here"));
+        }
+        let mut lock = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(root.join(".alujo.lock"))?;
+        lock.try_lock()
+            .map_err(|_| Error::new("E_BUSY", "dir", "Project has an active writer"))?;
+        lock.set_len(0)?;
+        writeln!(
+            lock,
+            "{} {}",
+            std::process::id(),
+            std::env::var("COMPUTERNAME")
+                .or_else(|_| std::env::var("HOSTNAME"))
+                .unwrap_or_default()
+        )?;
+        let log = OpenOptions::new()
+            .read(true)
+            // FILE_APPEND_DATA alone cannot truncate a torn record on Windows.
+            // The exclusive project lock and commit's seek enforce append order.
+            .write(true)
+            .create_new(new)
+            .open(root.join("ops.jsonl"))?;
+        Ok(Self {
+            root: root.into(),
+            _lock: lock,
+            log,
+            project: Project::default(),
+            entries: vec![],
+            warnings: vec![],
+        })
+    }
+    pub fn open(root: &Path, replay: bool) -> Result<Self> {
+        let mut s = Self::locked(root, false)?;
+        let bytes = fs::read(root.join("ops.jsonl"))?;
+        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |v| v + 1);
+        if end == 0 {
+            return Err(verification("ops.jsonl", "Missing complete initial record"));
+        }
+        if end < bytes.len() {
+            s.log.set_len(end as u64)?;
+            s.log.sync_all()?;
+            s.warnings
+                .push(format!("Discarded {} uncommitted bytes", bytes.len() - end));
+        }
+        for line in bytes[..end - 1].split(|b| *b == b'\n') {
+            let e: Entry =
+                serde_json::from_slice(line).map_err(|x| verification("ops.jsonl", x))?;
+            let previous = s.entries.last().map_or("", |r| r.checksum.as_str());
+            if e.revision != s.entries.len() as u64
+                || e.checksum != e.seal()
+                || e.previous != previous
+            {
+                return Err(verification(
+                    "ops.jsonl",
+                    format!("Broken log chain at {}", s.entries.len()),
+                ));
+            }
+            s.entries.push(e);
+        }
+        let mut start = 0;
+        if !replay {
+            let snapshot = fs::read(root.join("project.json"))
+                .ok()
+                .and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
+            if let Some(snap) = snapshot.filter(|v| {
+                s.entries
+                    .get(v.revision as usize)
+                    .is_some_and(|e| e.checksum == v.checksum && e.hash == v.project.hash())
+            }) {
+                s.project = snap.project;
+                start = snap.revision as usize + 1;
+            } else {
+                s.warnings
+                    .push("Missing or damaged snapshot. Rebuilt from journal.".into());
+            }
+        }
+        let mut doc = json!(s.project);
+        for e in &s.entries[start..] {
+            restore(&mut doc, e)?;
+        }
+        s.project = serde_json::from_value(doc)?;
+        s.project.validate()?;
+        if replay || start != s.entries.len() {
+            s.snapshot()?;
+        }
+        Ok(s)
+    }
+    pub fn revision(&self) -> u64 {
+        self.entries.last().map_or(0, |e| e.revision)
+    }
+    pub fn summary(&self) -> Value {
+        json!({"revision":self.revision(),"project_hash":self.project.hash(),"warnings":self.warnings})
+    }
+    pub fn check_assets(&self) -> Result<()> {
+        for (id, asset) in &self.project.assets {
+            let path = self.root.join("assets").join(format!("{id}.wav"));
+            if !path.is_file() {
+                return Err(Error::new("E_ASSET_MISSING", "assets", id));
+            }
+            let (rate, pcm) = crate::audio::read(&path)?;
+            if pcm.len() != asset.frames
+                || rate != asset.rate
+                || alujo_kernel::pcm_hash(rate, &pcm).to_string() != *id
+            {
+                return Err(verification("assets", format!("Asset PCM mismatch {id}")));
+            }
+        }
+        Ok(())
+    }
+    fn snapshot(&self) -> Result<()> {
+        let snapshot = Snapshot {
+            project: self.project.clone(),
+            revision: self.revision(),
+            checksum: self.entries.last().unwrap().checksum.clone(),
+        };
+        atomic(
+            &self.root.join("project.json"),
+            &serde_json::to_vec(&snapshot)?,
+        )
+    }
+    fn commit(&mut self, p: Project, mut entry: Entry) -> Result<()> {
+        entry.hash = p.hash();
+        entry.previous = self
+            .entries
+            .last()
+            .map_or_else(String::new, |v| v.checksum.clone());
+        entry.checksum = entry.seal();
+        let mut bytes = serde_json::to_vec(&entry)?;
+        bytes.push(b'\n');
+        let old = self.log.seek(SeekFrom::End(0))?;
+        if let Err(e) = self.log.write_all(&bytes).and_then(|_| self.log.sync_all()) {
+            self.log.set_len(old)?;
+            self.log.sync_all()?;
+            return Err(e.into());
+        }
+        self.entries.push(entry);
+        self.project = p;
+        if let Err(e) = self.snapshot() {
+            self.warnings
+                .push(format!("Committed, snapshot pending: {e}"));
+        }
+        Ok(())
+    }
+    fn history(&self, op: &Value, author: &str) -> Result<(u64, Vec<Change>)> {
+        let redo = op["op"] == "history.redo";
+        let mut undone = std::collections::BTreeSet::new();
+        for e in self.entries.iter().rev().filter(|e| e.revision != 0) {
+            if undone.contains(&e.revision) {
+                continue;
+            }
+            let is_undo = e.ops.first().is_some_and(|o| o["op"] == "history.undo");
+            if let Some(target) = e.undo_of {
+                undone.insert(target);
+            }
+            if is_undo != redo
+                || op["batch"].as_u64().is_some_and(|n| n != e.revision)
+                || (op["by_author"] == true && author != e.author)
+            {
+                continue;
+            }
+            return Ok((
+                e.revision,
+                e.changes.iter().rev().map(Change::reverse).collect(),
+            ));
+        }
+        Err(Error::new(
+            "E_UNKNOWN_ID",
+            "history",
+            "No matching history entry",
+        ))
+    }
+    pub fn apply(&mut self, batch: Value, dry: bool) -> Result<Value> {
+        if let Some(fields) = batch.as_object() {
+            for k in fields.keys() {
+                if !matches!(k.as_str(), "author" | "base" | "ops") {
+                    return Err(ops::bad(k, "Unknown batch field"));
+                }
+            }
+            if fields.get("author").is_some_and(|x| !x.is_string()) {
+                return Err(ops::bad("author", "Expected a name"));
+            }
+        }
+        let rev = self.revision();
+        let base = match batch.get("base") {
+            Some(n) => n
+                .as_u64()
+                .ok_or_else(|| Error::new("E_SCHEMA", "base", "Expected revision number"))?,
+            None => rev,
+        };
+        if base > rev {
+            return Err(Error::new("E_CONFLICT", "base", "Future revision"));
+        }
+        let mut ops: Vec<Value> =
+            serde_json::from_value(batch.get("ops").unwrap_or(&batch).clone())?;
+        let author = batch
+            .get("author")
+            .and_then(Value::as_str)
+            .unwrap_or("local")
+            .to_string();
+        let before = json!(self.project);
+        let mut source = before.clone();
+        let mut undo_of = None;
+        let mut since = base;
+        let changes = if ops.len() == 1
+            && matches!(ops[0]["op"].as_str(), Some("history.undo" | "history.redo"))
+        {
+            ops::envelope(&ops[0])?;
+            let (id, changes) = self.history(&ops[0], &author)?;
+            ops[0]["batch"] = json!(id);
+            ops[0]["version"] = json!(1);
+            undo_of = Some(id);
+            since = id;
+            changes
+        } else {
+            for e in self.entries[base as usize + 1..].iter().rev() {
+                for c in e.changes.iter().rev() {
+                    c.reverse().apply(&mut source)?;
+                }
+            }
+            let p = ops::edit(&serde_json::from_value(source.clone())?, &mut ops, rev + 1)?;
+            ops::diff(&source, &json!(p))
+        };
+        // Canceled edit/undo pairs have no remaining write footprint. Keep an
+        // undo of a pre-base edit visible and check its inverse normally.
+        let mut canceled = std::collections::BTreeSet::new();
+        let later = &self.entries[since as usize + 1..];
+        for e in later.iter().rev() {
+            if !canceled.contains(&e.revision)
+                && let Some(id) = e.undo_of
+                && id > since
+            {
+                canceled.insert(id);
+                canceled.insert(e.revision);
+            }
+        }
+        let mut conflicts = vec![];
+        for e in later.iter().filter(|e| !canceled.contains(&e.revision)) {
+            for c in &e.changes {
+                if changes.iter().any(|k| k.overlaps(c))
+                    || (undo_of.is_none() && ops.iter().any(|o| ops::reads(o, &c.path, &source)))
+                {
+                    conflicts.push(format!(
+                        "{} by {} at {}",
+                        c.path.join("."),
+                        e.author,
+                        e.revision
+                    ));
+                }
+            }
+        }
+        if !conflicts.is_empty() {
+            return Err(Error::new("E_CONFLICT", "base", conflicts.join(", ")));
+        }
+        let mut doc = before;
+        for c in &changes {
+            c.apply(&mut doc)?;
+        }
+        let p: Project = serde_json::from_value(doc)?;
+        p.validate().map_err(|e| {
+            if base != rev || undo_of.is_some() {
+                Error::new("E_CONFLICT", &e.path, e.to_string())
+            } else {
+                e
+            }
+        })?;
+        self.finish(
+            p,
+            Entry {
+                author,
+                revision: rev + 1,
+                base,
+                ops,
+                changes,
+                undo_of,
+                hash: String::new(),
+                previous: String::new(),
+                checksum: String::new(),
+            },
+            dry,
+        )
+    }
+
+    pub fn imported(&mut self, p: Project, report: Value) -> Result<Value> {
+        p.validate()?;
+        let changes = ops::diff(&json!(self.project), &json!(p));
+        self.finish(
+            p,
+            Entry {
+                author: "import".into(),
+                revision: self.revision() + 1,
+                base: self.revision(),
+                ops: vec![json!({"op":"asset.import","version":1,"report":report})],
+                changes,
+                undo_of: None,
+                hash: String::new(),
+                previous: String::new(),
+                checksum: String::new(),
+            },
+            false,
+        )
+    }
+    fn finish(&mut self, p: Project, e: Entry, dry: bool) -> Result<Value> {
+        let mut out = json!({"revision":if dry{self.revision()}else{e.revision},"project_hash":p.hash(),
+            "dry_run":dry,"rebased":e.base!=self.revision(),"diff":e.changes,"ops":e.ops,
+            "affected_ticks":[0,p.end_tick().max(self.project.end_tick())]});
+        if !dry {
+            self.commit(p, e)?;
+        }
+        out["warnings"] = json!(self.warnings);
+        Ok(out)
+    }
+}

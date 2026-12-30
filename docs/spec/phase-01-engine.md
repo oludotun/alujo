@@ -1,0 +1,57 @@
+# Phase 1 offline engine
+
+Call `engine::render(project, root, true)` for the master, post-fader stems and dry inputs to each track's insert chain. Pass `false` for master only. Rendering stops at the maximum end tick of the project, clips and sections. Extend the project length to include effect tails.
+
+## Partial renders
+
+The default range render starts at the beginning and trims the exact result. For a faster preview use `alujo render DIR --range 7.1.0:8.1.0 --quick` or call `engine::render_quick(project, root, stems, [start_tick, end_tick])`. The end is exclusive. The CLI and MCP report `approximate: true`. A verified export refuses quick mode.
+
+Quick rendering starts four bars before the requested position or at the project start, whichever comes later. It follows meter changes and keeps the within-bar offset where possible. It calculates sampler playback positions, envelope levels and synth phase for held notes at that boundary. It then runs the routing graph with absolute automation times through the requested end plus device latency compensation. It stores only the requested interval, including when rendering stems through the master.
+
+Quick mode still compiles the project events and loads referenced samples. It approximates prior pitch modulation and starts effects and filters with empty memory at the warm-up boundary. Release tails that began before that point can be missing. Use exact mode to compare PCM hashes.
+
+## Scheduling
+
+`Graph::compile` validates the project and compiles clip repeats, tempo positions, track outputs, sends and sidechains. Sends tap after inserts and mute, either before or after the fader. Sidechains use the post-fader signal. The graph rejects cycles. Insert latency is compensated on parallel paths including sidechains, then trimmed from outputs.
+
+`advance` processes one block. `finish_with_workers` accepts 1–24 workers and batches up to 64 blocks per independent node. Workers process each dependency level concurrently, reuse scratch slots after their last consumer and sum inputs in stable track ID order. `finish` uses up to eight workers for projects of at least 96,000 frames. `transfer_state` moves unchanged insert states between plans advanced to the same position and rate. This is an offline API. It does not promise allocation-free playback or hot replacement of running voices.
+
+The compiler limits expanded events to 200,000 per track and 500,000 total. It also budgets 32 million loop × note × region combinations, 32 million delay frames, 125 million stored sample frames and 500 million output frames including stems. These limits reduce resource exhaustion risk. Valid renders can still require several GB of RAM.
+
+## Device controls
+
+Numeric parameters live in `Device.params`. Pan runs from −1 to +1. Use 0 and 1 for switches. Track lanes interpolate `gain_db` and `pan` in sample time.
+
+### Synth
+
+Choose bass, lead, pad, pluck, keys, organ, bell, brass, string or flute. Optional prefixes bright, dark and soft give 40 presets, for example `dark pluck`.
+
+- The synth supports 16 voices, `mono`, `glide_ms`, `unison` (1–7), `detune` in cents and stereo `width`.
+- Oscillator controls are `shape` (0 sine, 1 saw, 2 pulse, 3 triangle), `pulse_width`, `octave`, `semitones`, `cents` and `level`. Prefix with `osc2_` or `sub_` for additional oscillators. Use `noise` and `pink` for the noise source.
+- Set `attack_ms`, `decay_ms`, `sustain_db` and `release_ms`. Prefix with `filter_` for the second envelope. Set `cutoff` in Hz, `resonance` as Q, `mode` (0 low-pass, 1 high-pass, 2 band-pass, 3 notch), `slope` (12 or 24), `drive`, `key_follow` and `filter_depth` in octaves.
+- Prefix `hz`, `beats`, `phase`, `retrigger`, `shape` (sine, ramp, square, triangle), `depth` and `dest` with `lfo1_` or `lfo2_`. Destinations are 0 pitch in semitones, 1 cutoff in octaves and 2 amplitude. Sync uses the tempo at note onset.
+- Active voices sample automation of `cutoff`, `resonance`, `drive`, `gain_db`, `tune` (semitones), `filter_depth` and `noise` every 16 frames. Structural voice settings take effect on new notes.
+
+### Drums and sampler
+
+The studio, electro, room, tape and metal kits use original algorithmic percussion under the repository licence. No third-party recordings are bundled. Use MIDI keys 36 for kick, 38 for snare and 42/46 for closed/open hats. Prefix `tune` (semitones), `decay_ms`, `cutoff`, `drive`, `choke` and `pan` with the pad number, for example `pad36_tune`.
+
+Regions replace generated pads on mapped keys. Sampler and drum regions support key and velocity ranges, tuning in cents, gain, pan, envelope, filter, choke group and bus routing. End and loop end are exclusive frame indices. Use `loop_sustain` to exit the loop on release. Round robin indices start at 1 with 0 for normal layers. Velocity and normalized CC1 are sampled at note onset. Transposition uses a 16-tap windowed sinc interpolator.
+
+### Inserts
+
+All accept `mix` from 0 to 1. Delay and reverb default to 0.25, others to 1. Latency and reverb geometry/decay are fixed during graph compilation. Delay sync uses the opening tempo.
+
+| Kind | Controls |
+| --- | --- |
+| eq | Eight peaking bands from band1_hz, band1_db, band1_q through band8 |
+| filter | cutoff, resonance, drive, mode, slope, follow, attack_ms, release_ms |
+| compressor | threshold_db, ratio, knee_db, makeup_db, rms, sidechain_hz, attack_ms, release_ms, lookahead_ms (0–10) |
+| gate | threshold_db, hysteresis_db, hold_ms, range_db, attack_ms, release_ms, lookahead_ms (0–10) |
+| limiter | ceiling_db, release_ms. Sample-peak detection with 5 ms lookahead |
+| delay | delay_ms or beats up to 4 seconds, feedback, ping_pong, cutoff, drive, mod_ms, mod_hz |
+| reverb | size, decay_s, high_decay_s, mod_ms |
+| saturator | curve (0 tanh, 1 clip, 2 rational, 3 sine), drive, tone in Hz. 4× oversampling adds eight frames |
+| utility | gain_db, pan, width, polarity, invert_l, invert_r, mono_hz, dc_hz |
+
+Run `cargo test --release -p alujo-studio engine:: -- --nocapture` for the fixture measurements. The static oscillator spectra and single-note loudness span describe those fixtures only. The tests compare master and stems across 1, 2, 8 and 24 workers and pin the full-chain master and five dry drum digests.

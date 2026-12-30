@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/dsp", "crates/time", "crates/kernel", "crates/cli"]
+members = ["crates/dsp", "crates/time", "crates/kernel", "crates/cli", "crates/studio"]
 exclude = ["vendor/alujo-libm"]
 resolver = "3"
 
@@ -10,6 +10,9 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+alujo-studio = { path = "crates/studio", version = "0.1.0" }
+serde = {version="1", features=["derive"]}
+serde_json = {version="1", features=["float_roundtrip"]}
 alujo-dsp = { path = "crates/dsp", version = "0.1.0" }
 alujo-time = { path = "crates/time", version = "0.1.0" }
 alujo-kernel = { path = "crates/kernel", version = "0.1.0" }

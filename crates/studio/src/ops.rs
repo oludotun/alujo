@@ -1,0 +1,594 @@
+//! Versioned edits. A batch gets a private JSON view until its final reference check.
+use crate::{Error, Result, formats::parse_notes, model::*};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::BTreeSet;
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Change {
+    pub path: Vec<String>,
+    pub before: Value,
+    pub after: Value,
+    pub existed: bool,
+    pub exists: bool,
+}
+impl Change {
+    pub fn reverse(&self) -> Self {
+        Self {
+            path: self.path.clone(),
+            before: self.after.clone(),
+            after: self.before.clone(),
+            existed: self.exists,
+            exists: self.existed,
+        }
+    }
+    pub fn overlaps(&self, other: &Self) -> bool {
+        self.path.starts_with(&other.path) || other.path.starts_with(&self.path)
+    }
+    pub fn apply(&self, doc: &mut Value) -> Result<()> {
+        let (key, parents) = self
+            .path
+            .split_last()
+            .ok_or_else(|| Error::new("E_SCHEMA", "patch", "Empty path"))?;
+        let path = self.path.join(".");
+        let mut node = doc;
+        for p in parents {
+            node = node
+                .get_mut(p)
+                .ok_or_else(|| Error::new("E_CONFLICT", &path, "Missing parent"))?;
+        }
+        let map = node
+            .as_object_mut()
+            .ok_or_else(|| Error::new("E_SCHEMA", &path, "Expected map"))?;
+        if map.get(key) != self.existed.then_some(&self.before) {
+            return Err(Error::new("E_CONFLICT", &path, "Value changed since edit"));
+        }
+        if self.exists {
+            map.insert(key.clone(), self.after.clone());
+        } else {
+            map.remove(key);
+        }
+        Ok(())
+    }
+}
+pub fn diff(a: &Value, b: &Value) -> Vec<Change> {
+    fn walk(a: Option<&Value>, b: Option<&Value>, path: &mut Vec<String>, out: &mut Vec<Change>) {
+        if a == b {
+            return;
+        }
+        if let (Some(Value::Object(x)), Some(Value::Object(y))) = (a, b) {
+            for k in x.keys().chain(y.keys()).collect::<BTreeSet<_>>() {
+                path.push(k.clone());
+                walk(x.get(k), y.get(k), path, out);
+                path.pop();
+            }
+        } else {
+            out.push(Change {
+                path: path.clone(),
+                before: a.cloned().unwrap_or_default(),
+                after: b.cloned().unwrap_or_default(),
+                existed: a.is_some(),
+                exists: b.is_some(),
+            });
+        }
+    }
+    let mut out = vec![];
+    walk(Some(a), Some(b), &mut vec![], &mut out);
+    out
+}
+pub(crate) fn bad(path: &str, msg: &str) -> Error {
+    Error::new("E_SCHEMA", path, msg)
+}
+fn text<'a>(o: &'a Value, key: &str) -> Result<&'a str> {
+    o[key]
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| bad(key, "Expected nonempty string"))
+}
+fn unique(map: &Value, id: &str) -> Result<()> {
+    if map.get(id).is_some() {
+        Err(Error::new("E_DUPLICATE_ID", "id", id))
+    } else {
+        Ok(())
+    }
+}
+fn existing<'a>(doc: &'a Value, k: &str, id: &str) -> Result<&'a Value> {
+    doc[k]
+        .get(id)
+        .ok_or_else(|| Error::new("E_UNKNOWN_ID", k, id))
+}
+fn merge(node: &mut Value, patch: &Value) -> Result<()> {
+    let m = patch
+        .as_object()
+        .ok_or_else(|| bad("value", "Expected field map"))?;
+    for (k, v) in m {
+        node[k] = v.clone();
+    }
+    Ok(())
+}
+fn remove(doc: &mut Value, k: &str, id: &str) {
+    if let Some(m) = doc[k].as_object_mut() {
+        m.remove(id);
+    }
+}
+fn chain<'a>(doc: &'a mut Value, track: &str) -> Result<&'a mut Vec<Value>> {
+    let v = if track == "master" {
+        &mut doc["master"]
+    } else {
+        existing(doc, "tracks", track)?;
+        &mut doc["tracks"][track]["chain"]
+    };
+    v.as_array_mut()
+        .ok_or_else(|| bad("chain", "Expected device IDs"))
+}
+fn typed<T: serde::de::DeserializeOwned + Serialize>(v: &Value) -> Result<Value> {
+    Ok(serde_json::to_value(serde_json::from_value::<T>(
+        v.clone(),
+    )?)?)
+}
+fn family(name: &str) -> Option<(&'static str, &'static str)> {
+    Some(match name {
+        "section" => ("sections", "sec"),
+        "track" => ("tracks", "trk"),
+        "marker" => ("markers", "mrk"),
+        "content" => ("contents", "cnt"),
+        "clip" => ("clips", "clp"),
+        "device" => ("devices", "dev"),
+        "send" => ("sends", "snd"),
+        "asset" => ("assets", "ast"),
+        "param" | "automation" => ("lanes", "lan"),
+        "notes" => ("contents", "cnt"),
+        _ => return None,
+    })
+}
+fn entity(f: &str, v: &Value) -> Result<Value> {
+    match f {
+        "track" => typed::<Track>(v),
+        "clip" => typed::<Clip>(v),
+        "section" => typed::<Section>(v),
+        "marker" => typed::<Marker>(v),
+        "content" => typed::<Content>(v),
+        "send" => typed::<Send>(v),
+        "device" => typed::<Device>(v),
+        "asset" => typed::<Asset>(v),
+        _ => Err(bad("op", "Invalid entity")),
+    }
+}
+
+pub use crate::schema::{OPS, describe};
+
+// Check operation envelopes from the same catalogue exposed through CLI/MCP.
+// Nested entities deserialize with deny_unknown_fields, then model validation
+// checks ranges, references and cross-entity invariants on the final batch.
+pub(crate) fn envelope(o: &Value) -> Result<()> {
+    static SCHEMAS: std::sync::OnceLock<Map<Value>> = std::sync::OnceLock::new();
+    let name = text(o, "op")?;
+    let schemas = SCHEMAS.get_or_init(|| {
+        OPS.iter()
+            .map(|&k| (k.to_owned(), describe(Some(k)).expect("registered schema")))
+            .collect()
+    });
+    let schema = schemas
+        .get(name)
+        .ok_or_else(|| bad("op", "Unknown operation"))?;
+    for key in schema["required"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+    {
+        if o.get(key).is_none() {
+            return Err(bad(key, "Missing required field"));
+        }
+    }
+    for (key, v) in o.as_object().unwrap() {
+        let field = schema["properties"]
+            .get(key)
+            .ok_or_else(|| bad(key, "Unknown operation field"))?;
+        let valid = match field["type"].as_str() {
+            Some("string") => v.as_str().is_some_and(|s| !s.is_empty()),
+            Some("integer") => v.is_i64(),
+            Some("number") => v.is_number(),
+            Some("boolean") => v.is_boolean(),
+            Some("array") => v.is_array(),
+            Some("object") => v.is_object(),
+            _ => true,
+        };
+        if !valid || field.get("const").is_some_and(|c| c != v) {
+            return Err(bad(key, "Wrong type or unsupported value"));
+        }
+        if let Some(n) = v.as_i64()
+            && (field["minimum"].as_i64().is_some_and(|m| n < m)
+                || field["maximum"].as_i64().is_some_and(|m| n > m)
+                || matches!(key.as_str(), "batch" | "index") && n < 0)
+        {
+            return Err(bad(key, "Outside allowed range"));
+        }
+    }
+    Ok(())
+}
+
+fn detached(doc: &mut Value, id: &str) {
+    for t in doc["tracks"].as_object_mut().unwrap().values_mut() {
+        if let Some(c) = t["chain"].as_array_mut() {
+            c.retain(|x| x != id);
+        }
+    }
+    doc["master"].as_array_mut().unwrap().retain(|x| x != id);
+}
+fn drop_lanes(doc: &mut Value, id: &str) {
+    doc["lanes"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, v| v["target"] != id);
+}
+fn delete_track(doc: &mut Value, id: &str, cascade: bool) -> Result<()> {
+    let track = existing(doc, "tracks", id)?.clone();
+    for dev in track["chain"]
+        .as_array()
+        .ok_or_else(|| bad("chain", "Invalid chain"))?
+    {
+        let d = dev
+            .as_str()
+            .ok_or_else(|| bad("chain", "Invalid device ID"))?;
+        drop_lanes(doc, d);
+        remove(doc, "devices", d);
+    }
+    drop_lanes(doc, id);
+    doc["clips"]
+        .as_object_mut()
+        .unwrap()
+        .retain(|_, c| c["track"] != id);
+    if cascade {
+        doc["sends"]
+            .as_object_mut()
+            .unwrap()
+            .retain(|_, s| s["from"] != id && s["to"] != id);
+        for t in doc["tracks"].as_object_mut().unwrap().values_mut() {
+            if t["output"] == id {
+                t["output"] = json!("master");
+            }
+            if t["parent"] == id {
+                t["parent"] = Value::Null;
+            }
+        }
+        for d in doc["devices"].as_object_mut().unwrap().values_mut() {
+            if d["sidechain"] == id {
+                d["sidechain"] = Value::Null;
+            }
+            if let Some(regions) = d["regions"].as_array_mut() {
+                for region in regions.iter_mut().filter(|r| r["bus"] == id) {
+                    region["bus"] = Value::Null;
+                }
+            }
+        }
+    }
+    remove(doc, "tracks", id);
+    Ok(())
+}
+
+pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Project> {
+    let mut doc = serde_json::to_value(project)?;
+    if ops.is_empty() || ops.len() > 10000 {
+        return Err(bad("ops", "Use 1–10000 operations"));
+    }
+    for (i, o) in ops.iter_mut().enumerate() {
+        let res = (|| -> Result<()> {
+            let name = text(o, "op")?.to_owned();
+            envelope(o)?;
+            o["version"] = json!(1);
+            let (f, verb) = name.split_once('.').unwrap();
+            let (map, prefix) = family(f).unwrap_or(("", ""));
+            let new_id = |pre: &str, slot: usize| {
+                let h =
+                    blake3::hash(format!("{}:main:{revision}:{i}:{slot}", project.id).as_bytes())
+                        .to_hex();
+                format!("{pre}_{}", &h[..16])
+            };
+            let create = matches!(verb, "create" | "insert" | "automate" | "register");
+            if create && o.get("id").is_none() {
+                o["id"] = new_id(prefix, 0).into();
+            }
+            let id = o["id"].as_str().unwrap_or("").to_owned();
+            let k = id.as_str();
+            let v = o.get("value").cloned().unwrap_or(json!({}));
+            if create {
+                unique(&doc[map], k)?;
+            }
+            match name.as_str() {
+                "project.set" => {
+                    for field in v
+                        .as_object()
+                        .ok_or_else(|| bad("value", "Expected fields"))?
+                        .keys()
+                    {
+                        if !matches!(field.as_str(), "name" | "length" | "seed") {
+                            return Err(bad(field, "Unsupported project field"));
+                        }
+                    }
+                    merge(&mut doc, &v)?;
+                }
+                "tempo.write" | "meter.write" | "key.write" | "chord.write" => {
+                    let key = match f {
+                        "key" => "keys",
+                        "chord" => "chords",
+                        x => x,
+                    };
+                    doc[key] = v;
+                }
+                "version.name" => doc["versions"][text(o, "name")?] = revision.into(),
+                "track.delete" => delete_track(&mut doc, k, o["cascade"] == true)?,
+                "device.insert" | "device.move" => {
+                    if create {
+                        doc[map][k] = entity(f, &v)?;
+                    } else {
+                        existing(&doc, map, k)?;
+                        detached(&mut doc, k);
+                    }
+                    let chain = chain(&mut doc, text(o, "track")?)?;
+                    let index = o["index"].as_u64().unwrap_or(chain.len() as u64) as usize;
+                    if index > chain.len() {
+                        return Err(bad("index", "Index outside chain"));
+                    }
+                    chain.insert(index, json!(k));
+                }
+                "device.remove" => {
+                    existing(&doc, map, k)?;
+                    detached(&mut doc, k);
+                    drop_lanes(&mut doc, k);
+                    remove(&mut doc, map, k);
+                }
+                "device.replace" | "asset.relink" => {
+                    existing(&doc, map, k)?;
+                    doc[map][k] = entity(f, &v)?;
+                }
+                "preset.save" => {
+                    doc["presets"][text(o, "name")?] = existing(&doc, "devices", k)?.clone();
+                }
+                "preset.load" => {
+                    let preset = text(o, "name")?;
+                    existing(&doc, "devices", k)?;
+                    if let Some(saved) = doc["presets"].get(preset) {
+                        doc["devices"][k] = saved.clone();
+                    } else if crate::engine::presets()
+                        .iter()
+                        .chain(crate::engine::kits().iter())
+                        .any(|x| x == preset)
+                    {
+                        doc["devices"][k]["preset"] = json!(preset);
+                    } else {
+                        return Err(Error::new("E_UNKNOWN_ID", "preset", preset));
+                    }
+                }
+                "param.set" => {
+                    existing(&doc, "devices", k)?;
+                    doc["devices"][k]["params"][text(o, "param")?] = v;
+                }
+                "param.automate" => doc[map][k] = typed::<Lane>(&v)?,
+                "automation.clear" => {
+                    existing(&doc, map, k)?;
+                    remove(&mut doc, map, k);
+                }
+                "automation.thin" => {
+                    let l: Lane = serde_json::from_value(existing(&doc, map, k)?.clone())?;
+                    let mut keep = vec![];
+                    for p in l.points {
+                        while keep.len() >= 2 {
+                            let a: &Point = &keep[keep.len() - 2];
+                            let b: &Point = keep.last().unwrap();
+                            if (b.value - a.value) * (p.at.saturating_sub(b.at)) as f64
+                                != (p.value - b.value) * (b.at.saturating_sub(a.at)) as f64
+                            {
+                                break;
+                            }
+                            keep.pop();
+                        }
+                        keep.push(p);
+                    }
+                    doc[map][k]["points"] = json!(keep);
+                }
+                "clip.link" => {
+                    existing(&doc, map, k)?;
+                    doc[map][k]["content"] = json!(text(o, "content")?);
+                }
+                "clip.unlink" => {
+                    let id = text(existing(&doc, map, k)?, "content")?.to_owned();
+                    let copy = new_id("cnt", 1);
+                    unique(&doc["contents"], &copy)?;
+                    doc["contents"][&copy] = existing(&doc, "contents", &id)?.clone();
+                    doc[map][k]["content"] = json!(copy);
+                    o["content"] = json!(copy);
+                }
+                _ if verb == "duplicate" || verb == "split" => {
+                    let mut copy = existing(&doc, map, k)?.clone();
+                    let dest = o["new_id"]
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| new_id(prefix, 1));
+                    unique(&doc[map], &dest)?;
+                    o["new_id"] = json!(dest);
+                    if f == "track" {
+                        let t: Track = serde_json::from_value(copy.clone())?;
+                        for (j, key) in t.chain.iter().enumerate() {
+                            let d = new_id("dev", j + 2);
+                            unique(&doc["devices"], &d)?;
+                            doc["devices"][&d] = existing(&doc, "devices", key)?.clone();
+                            copy["chain"][j] = json!(d);
+                        }
+                        let clips = doc["clips"].as_object().unwrap().clone();
+                        for (j, mut c) in
+                            clips.into_values().filter(|c| c["track"] == k).enumerate()
+                        {
+                            let cid = new_id("clp", j + 2);
+                            unique(&doc["clips"], &cid)?;
+                            c["track"] = json!(dest);
+                            doc["clips"][cid] = c;
+                        }
+                    } else {
+                        let at = copy["at"]
+                            .as_i64()
+                            .ok_or_else(|| bad("at", "Expected ticks"))?;
+                        let len = copy["length"]
+                            .as_i64()
+                            .ok_or_else(|| bad("length", "Expected duration"))?;
+                        let end = at
+                            .checked_add(len)
+                            .ok_or_else(|| bad("length", "Overflow"))?;
+                        if verb == "split" {
+                            let cut = o["at"]
+                                .as_i64()
+                                .filter(|&x| x > at && x < end)
+                                .ok_or_else(|| bad("at", "Split must be inside the clip"))?;
+                            doc[map][k]["length"] = cut.saturating_sub(at).into();
+                            copy["at"] = cut.into();
+                            copy["length"] = end.saturating_sub(cut).into();
+                            copy["offset"] = copy["offset"]
+                                .as_i64()
+                                .unwrap_or(0)
+                                .saturating_add(cut.saturating_sub(at))
+                                .into();
+                        } else {
+                            copy["at"] = end.into();
+                        }
+                    }
+                    merge(&mut copy, &v)?;
+                    doc[map][dest] = entity(f, &copy)?;
+                }
+                _ if f == "notes" => {
+                    let mut c: Content = serde_json::from_value(existing(&doc, map, k)?.clone())?;
+                    let at = o["at"].as_i64().unwrap_or(0);
+                    let end = at.saturating_add(o["length"].as_i64().unwrap_or(i64::MAX));
+                    match verb {
+                        "add" | "write" => {
+                            if verb == "write" {
+                                c.notes.retain(|_, n| n.at < at || n.at >= end);
+                            }
+                            let notes: Vec<Note> = if let Some(s) = o["text"].as_str() {
+                                let p: Project = serde_json::from_value(doc.clone())?;
+                                parse_notes(s, p.bar_ticks(at))?
+                            } else {
+                                serde_json::from_value(o["notes"].clone())?
+                            };
+                            let mut ids = Vec::new();
+                            for (j, mut n) in notes.into_iter().enumerate() {
+                                let nid = new_id("not", j + 1);
+                                n.at = n.at.saturating_add(at);
+                                if c.notes.insert(nid.clone(), n).is_some() {
+                                    return Err(Error::new("E_DUPLICATE_ID", "note", nid));
+                                }
+                                ids.push(nid);
+                            }
+                            o["ids"] = json!(ids);
+                        }
+                        "update" | "delete" => {
+                            let key = text(o, "note")?;
+                            let n = c
+                                .notes
+                                .remove(key)
+                                .ok_or_else(|| Error::new("E_UNKNOWN_ID", "note", key))?;
+                            if verb == "update" {
+                                let mut obj = json!(n);
+                                merge(&mut obj, &v)?;
+                                c.notes.insert(key.into(), serde_json::from_value(obj)?);
+                            }
+                        }
+                        _ => {
+                            for n in c.notes.values_mut().filter(|n| n.at >= at && n.at < end) {
+                                n.key = u8::try_from(
+                                    i64::from(n.key)
+                                        .saturating_add(o["transpose"].as_i64().unwrap_or(0)),
+                                )
+                                .map_err(|_| bad("transpose", "MIDI key out of range"))?;
+                                n.at = n.at.saturating_add(o["shift"].as_i64().unwrap_or(0));
+                            }
+                        }
+                    }
+                    doc[map][k] = json!(c);
+                }
+                _ if create => doc[map][k] = entity(f, &v)?,
+                _ if verb == "delete" => {
+                    existing(&doc, map, k)?;
+                    remove(&mut doc, map, k);
+                }
+                _ if matches!(verb, "update" | "move" | "resize" | "route") => {
+                    let mut obj = existing(&doc, map, k)?.clone();
+                    merge(&mut obj, &v)?;
+                    doc[map][k] = entity(f, &obj)?;
+                }
+                _ => return Err(bad("op", "History actions require their own batch")),
+            }
+            Ok(())
+        })();
+        res.map_err(|mut e| {
+            e.path = format!("ops[{i}].{}", e.path);
+            e
+        })?;
+    }
+    let after: Project = serde_json::from_value(doc)?;
+    after.validate()?;
+    Ok(after)
+}
+
+// Include inputs that an edit copied or inspected even if the resulting
+// diff writes a different entity, or a field already had the requested value.
+pub fn reads(op: &Value, path: &[String], doc: &Value) -> bool {
+    let Some(name) = op["op"].as_str() else {
+        return false;
+    };
+    let Some((kind, verb)) = name.split_once('.') else {
+        return false;
+    };
+    let Some(collection) = path.first() else {
+        return false;
+    };
+    let id = op["id"].as_str().unwrap_or("");
+    let key = path.get(1).map_or("", String::as_str);
+    let field = path.get(2).map_or("", String::as_str);
+    if kind == "project" {
+        return op["value"].get(collection).is_some();
+    }
+    if matches!(kind, "key" | "tempo" | "meter" | "chord") {
+        return collection
+            == match kind {
+                "key" => "keys",
+                "chord" => "chords",
+                k => k,
+            };
+    }
+    if name == "param.set" {
+        return collection == "devices"
+            && key == id
+            && (field == "params" && path.get(3).is_some_and(|k| op["param"] == *k)
+                || path.len() == 2);
+    }
+    if kind == "preset" {
+        return collection == "devices" && key == id
+            || collection == "presets" && op["name"] == key;
+    }
+    if name == "clip.unlink" && collection == "contents" && doc["clips"][id]["content"] == key {
+        return true;
+    }
+    if name == "track.duplicate" {
+        if collection == "devices"
+            && doc["tracks"][id]["chain"]
+                .as_array()
+                .is_some_and(|c| c.iter().any(|v| v == key))
+        {
+            return true;
+        }
+        if collection == "clips" && doc["clips"][key]["track"] == id {
+            return true;
+        }
+    }
+    if kind == "notes" && op.get("text").is_some() && collection == "meter" {
+        return true;
+    }
+    if !family(kind).is_some_and(|(map, _)| collection == map && id == key) {
+        return false;
+    }
+    match verb {
+        "duplicate" | "split" | "unlink" | "delete" | "remove" | "replace" | "thin" => true,
+        "write" | "transform" => field == "notes",
+        _ => path.len() == 2 || op["value"].get(field).is_some(),
+    }
+}

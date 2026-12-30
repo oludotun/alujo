@@ -1,0 +1,165 @@
+{
+  "engine": "0.1.0",
+  "format": 1,
+  "log_checksum": "4a7484c23373d94079a44f1f3de2c441360b16ca1a7bdb7fc7f1e679085ca8fd",
+  "log_head": 0,
+  "models": [],
+  "normalization": null,
+  "original_recordings": {},
+  "outputs": [
+    {
+      "file": "exports/master.wav",
+      "frames": 264600,
+      "measurements": {
+        "clipped_frames": 0,
+        "gated_blocks": 57,
+        "lra_lu": 0.49107095332368544,
+        "lufs_i": -22.312689311665675,
+        "lufs_m_max": -20.336383690497527,
+        "lufs_s_max": -21.816171006777473,
+        "peak_dbfs": -8.521811029307562,
+        "true_peak_dbtp": -8.521811029307562
+      },
+      "name": "master",
+      "pcm_hash": "a7d524eff6508e6b28e0500a49433669add87e5a24efa0e881dc74823eb961c9"
+    },
+    {
+      "file": "exports/trk_00.wav",
+      "frames": 264600,
+      "name": "trk_00",
+      "pcm_hash": "1c487f3086efe56e5683fcd92fdb9153ee95e2278c02b451c4650a811eab4a9e"
+    },
+    {
+      "file": "exports/trk_01.wav",
+      "frames": 264600,
+      "name": "trk_01",
+      "pcm_hash": "3d191df1173a859593cbf5c87a04218d3524a0bd9f7672591ec287b14595d66b"
+    },
+    {
+      "file": "exports/trk_02.wav",
+      "frames": 264600,
+      "name": "trk_02",
+      "pcm_hash": "543c96870adfbd10ad8f6d94c7074c3194ea49a7924647659230413b6c32eb3f"
+    },
+    {
+      "file": "exports/trk_03.wav",
+      "frames": 264600,
+      "name": "trk_03",
+      "pcm_hash": "b4e72bbdabd2720ab2dd3fa2fcdb91db535ba938ff2998a149de6d693f0fd985"
+    },
+    {
+      "file": "exports/trk_04.wav",
+      "frames": 264600,
+      "name": "trk_04",
+      "pcm_hash": "5a19d567e73d64d40d0004525353167a6ec4a1b3402d3046ce8bb1ee5ff445b1"
+    },
+    {
+      "file": "exports/trk_05.wav",
+      "frames": 264600,
+      "name": "trk_05",
+      "pcm_hash": "c089c67ce12bbcb97c8aa4d7273655a8afab7a8716b484c8ee35bb7fa3cf4bc5"
+    },
+    {
+      "file": "exports/trk_06.wav",
+      "frames": 264600,
+      "name": "trk_06",
+      "pcm_hash": "a9298338fcb8f0514b6f1254fd4aac9f71b4f252589739325c31cd62bb7fb672"
+    },
+    {
+      "file": "exports/trk_07.wav",
+      "frames": 264600,
+      "name": "trk_07",
+      "pcm_hash": "2cf377a05fc7ef6fc7d78911a7bca3f9aa198bcc303d541ba8be6d9c527d098a"
+    },
+    {
+      "file": "exports/trk_08.wav",
+      "frames": 264600,
+      "name": "trk_08",
+      "pcm_hash": "f00191a8d083d1ff7700a096faffc799e851102cd8b2c7aaa888e26d981312be"
+    },
+    {
+      "file": "exports/trk_09.wav",
+      "frames": 264600,
+      "name": "trk_09",
+      "pcm_hash": "6fa2e6eb19dc4f85241e3f4ebf027a2f5cc01073b630eeaebc0546c4dea4b0ca"
+    },
+    {
+      "file": "exports/dry_trk_00.wav",
+      "frames": 264600,
+      "name": "dry_trk_00",
+      "pcm_hash": "bcf711ec592580b0c7a875aa0aca3259ad03f1e46de8586b0ae548ce8cff8008"
+    },
+    {
+      "file": "exports/dry_trk_01.wav",
+      "frames": 264600,
+      "name": "dry_trk_01",
+      "pcm_hash": "154737e58d3ebef6f6dc716ceefe7e89706b630f7b46980848e27507755a212a"
+    },
+    {
+      "file": "exports/dry_trk_02.wav",
+      "frames": 264600,
+      "name": "dry_trk_02",
+      "pcm_hash": "daa756c85d65c34e3a2c95539d136e0017b7880d00bc9ae9b0094fb9125aede1"
+    },
+    {
+      "file": "exports/dry_trk_03.wav",
+      "frames": 264600,
+      "name": "dry_trk_03",
+      "pcm_hash": "3c362a39cb87eca18301974918e412f4b2289faf5fd8d6dbbc38f9597055ea35"
+    },
+    {
+      "file": "exports/dry_trk_04.wav",
+      "frames": 264600,
+      "name": "dry_trk_04",
+      "pcm_hash": "cdbe2189d911e7e4f9f651ddbfb017c69d923a74b836e8f6685c40dd39a7f0ee"
+    },
+    {
+      "file": "exports/dry_trk_05.wav",
+      "frames": 264600,
+      "name": "dry_trk_05",
+      "pcm_hash": "e7277f647d0215eb6b03206b01e73fa9a212d42625acff60641de23c0893811d"
+    },
+    {
+      "file": "exports/dry_trk_06.wav",
+      "frames": 264600,
+      "name": "dry_trk_06",
+      "pcm_hash": "99621259da59916c30a77492f795e1da5a8ef8ee2e416bd7ba088ba2ede87c9f"
+    },
+    {
+      "file": "exports/dry_trk_07.wav",
+      "frames": 264600,
+      "name": "dry_trk_07",
+      "pcm_hash": "e0249151d824d6cb238ebca371563bee5080ec95360dcb20c6f6608103e6dcb4"
+    },
+    {
+      "file": "exports/dry_trk_08.wav",
+      "frames": 264600,
+      "name": "dry_trk_08",
+      "pcm_hash": "e1c4fac9ee1b8be646bde40ab34ae5cbe10d7ac5944a1ffd0967b669282b6517"
+    },
+    {
+      "file": "exports/dry_trk_09.wav",
+      "frames": 264600,
+      "name": "dry_trk_09",
+      "pcm_hash": "a60f5fead9d9be978fe65b78304e41aba004be0ae6a058ece0d306589933999d"
+    }
+  ],
+  "project_hash": "e6b66c4da0a5290caa5443a36617a2ee2077a35cd05d8285d4bfc0f04f165f33",
+  "rate": 44100,
+  "settings": {
+    "bits": 32,
+    "dry": true,
+    "format": "wav",
+    "lufs": null,
+    "quick": false,
+    "range": null,
+    "stems": true,
+    "through_master": false,
+    "tp": -1.0,
+    "tracks": [],
+    "verified": true
+  },
+  "stem_sum_max_error": 1.4901161193847656e-8,
+  "stored_inputs": [],
+  "unverified": []
+}
