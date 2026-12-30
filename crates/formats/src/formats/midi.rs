@@ -112,6 +112,7 @@ impl Song {
                                         60_000_000. / f64::from(us),
                                     ),
                                     linear: false,
+                                    ..Default::default()
                                 },
                             );
                         }

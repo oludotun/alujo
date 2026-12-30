@@ -88,21 +88,35 @@ impl Change {
     }
 }
 pub fn diff(a: &Value, b: &Value) -> Vec<Change> {
-    fn walk(a: Option<&Value>, b: Option<&Value>, path: &mut Vec<String>, out: &mut Vec<Change>) {
+    changes(a, b, true)
+}
+/// Revision zero is a full snapshot. Its original representation is part
+/// of receipts for projects regenerated from a seed, including the log seal.
+pub fn initial_diff(a: &Value, b: &Value) -> Vec<Change> {
+    changes(a, b, false)
+}
+fn changes(a: &Value, b: &Value, compact: bool) -> Vec<Change> {
+    fn walk(
+        a: Option<&Value>,
+        b: Option<&Value>,
+        path: &mut Vec<String>,
+        out: &mut Vec<Change>,
+        compact: bool,
+    ) {
         if a == b {
             return;
         }
         if let (Some(Value::Object(x)), Some(Value::Object(y))) = (a, b) {
             for k in x.keys().chain(y.keys()).collect::<BTreeSet<_>>() {
                 path.push(k.clone());
-                walk(x.get(k), y.get(k), path, out);
+                walk(x.get(k), y.get(k), path, out, compact);
                 path.pop();
             }
-        } else if let (Some(Value::Array(x)), Some(Value::Array(y))) = (a, b) {
+        } else if compact && let (Some(Value::Array(x)), Some(Value::Array(y))) = (a, b) {
             if x.len() == y.len() {
                 for (i, (old, new)) in x.iter().zip(y).enumerate().filter(|(_, (a, b))| a != b) {
                     path.push(i.to_string());
-                    walk(Some(old), Some(new), path, out);
+                    walk(Some(old), Some(new), path, out, compact);
                     path.pop();
                 }
             } else {
@@ -134,7 +148,7 @@ pub fn diff(a: &Value, b: &Value) -> Vec<Change> {
         }
     }
     let mut out = vec![];
-    walk(Some(a), Some(b), &mut vec![], &mut out);
+    walk(Some(a), Some(b), &mut vec![], &mut out, compact);
     out
 }
 pub fn bad(path: &str, msg: &str) -> Error {

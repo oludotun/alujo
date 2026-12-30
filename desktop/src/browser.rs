@@ -829,6 +829,7 @@ mod tests {
                 at: 3840,
                 bpm: alujo_time::MicroBpm::from_bpm(160.),
                 linear: false,
+                ..Default::default()
             },
         ];
         assert_eq!(tempo_at(&ramp, 1920), 140.);

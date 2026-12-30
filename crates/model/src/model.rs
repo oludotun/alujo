@@ -24,29 +24,74 @@ fn default_pan_mode(s: &str) -> bool {
 fn hard_right(v: &f64) -> bool {
     *v == 1.
 }
-// The journal and public API use decimal BPM. Convert exactly once at
-// the model boundary so clocks, edits and rendering agree at micro-BPM.
-mod bpm_value {
-    use super::*;
-    pub fn serialize<S: serde::Serializer>(
-        value: &MicroBpm,
-        s: S,
-    ) -> std::result::Result<S::Ok, S::Error> {
-        s.serialize_f64(value.as_bpm())
-    }
-    pub fn deserialize<'de, D: serde::Deserializer<'de>>(
-        d: D,
-    ) -> std::result::Result<MicroBpm, D::Error> {
-        Ok(MicroBpm::from_bpm(f64::deserialize(d)?))
+// Clocks and edits always use MicroBpm. Preserve sub-micro decimal bits
+// from earlier MIDI imports solely for journal preconditions and hashes.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(from = "TempoWire", into = "TempoWire")]
+#[schemars(with = "TempoWire")]
+pub struct Tempo {
+    pub at: i64,
+    pub bpm: MicroBpm,
+    pub linear: bool,
+    #[doc(hidden)]
+    pub original_bpm_bits: Option<u64>,
+}
+#[derive(Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(default, deny_unknown_fields)]
+#[schemars(rename = "Tempo")]
+struct TempoWire {
+    at: i64,
+    bpm: f64,
+    linear: bool,
+}
+impl Default for TempoWire {
+    fn default() -> Self {
+        Self {
+            at: 0,
+            bpm: 120.,
+            linear: false,
+        }
     }
 }
-record!(Tempo {
-    at: i64 = 0,
-    #[serde(with = "bpm_value")]
-    #[schemars(with = "f64")]
-    bpm: MicroBpm = MicroBpm(120_000_000),
-    linear: bool = false
-});
+impl Default for Tempo {
+    fn default() -> Self {
+        TempoWire::default().into()
+    }
+}
+impl From<TempoWire> for Tempo {
+    fn from(w: TempoWire) -> Self {
+        let bpm = MicroBpm::from_bpm(w.bpm);
+        Self {
+            at: w.at,
+            bpm,
+            linear: w.linear,
+            original_bpm_bits: (bpm.as_bpm() != w.bpm).then_some(w.bpm.to_bits()),
+        }
+    }
+}
+impl From<Tempo> for TempoWire {
+    fn from(t: Tempo) -> Self {
+        let bpm = t
+            .original_bpm_bits
+            .map(f64::from_bits)
+            .filter(|v| v.is_finite() && MicroBpm::from_bpm(*v) == t.bpm)
+            .unwrap_or(t.bpm.as_bpm());
+        Self {
+            at: t.at,
+            bpm,
+            linear: t.linear,
+        }
+    }
+}
+#[test]
+fn old_midi_tempo_replays_with_original_digest_until_changed() {
+    let legacy = serde_json::json!({"at":0,"bpm":60_000_000.0/473_621.0,"linear":true});
+    let mut t: Tempo = serde_json::from_value(legacy.clone()).unwrap();
+    assert_ne!(legacy["bpm"], t.bpm.as_bpm());
+    assert_eq!(serde_json::json!(&t), legacy);
+    t.bpm = MicroBpm(115_500_000);
+    assert_eq!(serde_json::json!(t)["bpm"], 115.5);
+}
 record!(Meter {
     at: i64 = 0,
     numerator: u8 = 4,
@@ -259,6 +304,6 @@ mod time_tests {
         }
         let tempo: Tempo = serde_json::from_str(r#"{"bpm":103.1234567}"#).unwrap();
         assert_eq!(tempo.bpm.0, 103123457);
-        assert_eq!(serde_json::to_value(tempo).unwrap()["bpm"], 103.123457);
+        assert_eq!(serde_json::to_value(tempo).unwrap()["bpm"], 103.1234567);
     }
 }

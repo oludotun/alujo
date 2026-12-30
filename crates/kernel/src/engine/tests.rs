@@ -174,6 +174,7 @@ fn ramp_loop_and_automation_land_at_hand_computed_frames() {
             at: 2 * PPQ,
             bpm: alujo_time::MicroBpm::from_bpm(240.),
             linear: false,
+            ..Default::default()
         },
     ];
     p.tracks.insert("trk_a".into(), Track::default());
@@ -285,6 +286,7 @@ fn delay_echo_uses_the_arriving_tempo() {
         at: PPQ,
         bpm: alujo_time::MicroBpm::from_bpm(240.),
         linear: false,
+        ..Default::default()
     });
     let y = render(p, &f.root, false).unwrap().master;
     assert_eq!(y[31000], [0.5; 2]);

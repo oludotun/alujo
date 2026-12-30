@@ -140,7 +140,7 @@ impl Store {
             b"assets/** filter=lfs diff=lfs merge=lfs -text\nops.jsonl merge=alujo\n",
         )?;
         atomic(&root.join(".gitignore"), b".alujo.lock\n*.tmp-*\n")?;
-        let changes = ops::diff(&json!(Project::default()), &json!(p));
+        let changes = ops::initial_diff(&json!(Project::default()), &json!(p));
         let (project, hash) = OpenProject::prepare(p)?;
         store.append(Entry {
             revision: 0,

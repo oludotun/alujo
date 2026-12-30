@@ -345,6 +345,7 @@ pub fn section(p: &Project, id: &str, dst: i64, tempo: bool) -> Vec<Value> {
                     at,
                     linear,
                     bpm: alujo_time::MicroBpm::from_bpm(p.bpm_at(at)),
+                    ..Default::default()
                 });
             }
         }
@@ -420,6 +421,7 @@ mod tests {
             at: BAR * 16,
             bpm: alujo_time::MicroBpm::from_bpm(160.),
             linear: false,
+            ..Default::default()
         });
         let id = tracks(&p).remove(0);
         p.lanes.insert(

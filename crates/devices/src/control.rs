@@ -138,6 +138,7 @@ mod tests {
             at: PPQ * 2,
             bpm: alujo_time::MicroBpm::from_bpm(240.),
             linear: false,
+            ..Default::default()
         });
         let map = p.tempo_map().unwrap();
         let clock = TempoClock::new(&p, &map);
