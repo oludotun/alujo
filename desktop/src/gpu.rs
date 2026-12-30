@@ -1,10 +1,12 @@
 //! Persistent world-space rectangles. Each layer packs its instances once,
-//! then scroll and zoom change only the transform uniform.
+//! then uses a transform uniform or a compact row texture for dense grids.
+mod scene;
 use eframe::{
     egui::{self, Color32, Pos2, Rect, Vec2},
     egui_wgpu as backend,
     wgpu::{self, util::DeviceExt},
 };
+pub(crate) use scene::{Cached, Scene};
 use std::sync::{Arc, OnceLock};
 
 const SHADER: &str = r#"
