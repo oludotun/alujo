@@ -7,7 +7,7 @@ from pathlib import Path
 from time import perf_counter_ns
 
 
-def run(cli, project, notes, count, width):
+def create_fixture(cli, project, notes):
     subprocess.run([cli, "new", project], check=True, stdout=subprocess.DEVNULL)
     ops = []
     for t in range(100):
@@ -22,6 +22,10 @@ def run(cli, project, notes, count, width):
         ])
     subprocess.run([cli, "apply", project, "-"], input=json.dumps(ops), text=True,
                    check=True, stdout=subprocess.DEVNULL)
+
+
+def run(cli, project, notes, count, width):
+    create_fixture(cli, project, notes)
     with subprocess.Popen([cli, "mcp", project], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf8") as server:
         def send(method, params, request_id=None):

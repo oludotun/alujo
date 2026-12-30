@@ -243,7 +243,7 @@ Known limits, stated in the UI:
 
 ## 7. Phases
 
-Each product phase has an exit test. Phase 0 checks apply at the milestone that first depends on them. Confirm the proposed F10 budgets on the reference laptop before Phase 2.
+Each product phase has an exit test. Phase 0 checks apply at the milestone that first depends on them. Use the owner's HP ZBook Fury 16 G9 for current hardware and performance testing. Keep [F10](spec/foundations.md#f10-performance-budgets-proposed) provisional until a second laptop and time for the tests are available. Neither that retest nor the hands-on prototype review blocks Phase 2 development.
 
 ### Phase 0: Prove the risky parts
 
@@ -256,10 +256,11 @@ No catalogue features. Three experiments and the project skeleton.
 
 #### When each Phase 0 check is due
 
-| Before | Evidence required |
+| Milestone | Evidence and timing |
 | --- | --- |
 | **Phase 1 — headless studio** | Run a bounded graph with parallel mixing and effects. Match the saved PCM at all three rates across four targets, 1, 2, 8 and 24 workers, both arithmetic modes and all four device sizes. Measure block SIMD and full renders against scalar. Generate audio in the device callback and compare the capture with offline PCM. Keep native maths isolated in a combined UI and host build. |
-| **Phase 2 — desktop** | Select the 8-core, 16 GB reference laptop, confirm F10 and measure integrated graphics for five minutes with p99 below 8 ms. Complete screen-reader, IME, trackpad, pen, scaling and window checks. |
+| **Phase 2 — desktop** | Proceed using the [ZBook results](results/phase0/zbook.md). Measure integrated graphics for five minutes against the 8 ms p99 target. Record available [input, accessibility and scaling checks](../lab/ui-checks.md) as time permits. Keep untested devices open. |
+| **Deferred hardware review** | When a suitable laptop and time are available, choose the 8-core, 16 GB integrated-graphics model, repeat the same workloads and confirm or revise F10. Keep each machine’s measurements separate. |
 | **Phase 4 — plugins** | Confirm that the child is inside plugin processing when terminated. Repeat 100 times per backend across CLAP and VST3 while native playback continues. Require matching native audio and zero detected dropouts. |
 | **Public launch** | Complete the trademark search, including the Nigerian registry and similarity review. Record the name decision before launch. Keep Alujo and the personal repository during development. |
 
@@ -275,13 +276,13 @@ An agent can make and export a simple, complete song with no UI.
 
 **Gate:** from a written brief, an agent produces a 2-minute song with at least 6 tracks through MCP alone. Replaying its log on another operating system, offline, gives the same PCM hash.
 
-**Implementation status, 30 December 2026.** The headless CLI and MCP server are available. The [original song gate](results/phase1/README.md) and the [stronger arrangement trials](results/phase1/arrangements.md) each passed 10 of 10 runs, including offline replay. Future trials require linked patterns, different section arrangements and measurable insert, send, automation and master contributions. Live output and offline export now share the project graph. Retest [edit latency](results/phase1/edit-speed.md) and [render throughput](results/phase1/render-speed.md) on the reference laptop before accepting the provisional budgets. Include concurrent load because some ZBook edits exceeded 20 ms. The official EBU file comparison and 24-hour loader run remain open for task acceptance. Three listener reports will inform Phase 5. The [reference laptop and hands-on UI checks](#when-each-phase-0-check-is-due) remain due before Phase 2.
+**Implementation status, 30 December 2026.** The headless CLI and MCP server are available. The [original song gate](results/phase1/README.md) and the [stronger arrangement trials](results/phase1/arrangements.md) each passed 10 of 10 runs, including offline replay. Future trials require linked patterns, different section arrangements and measurable insert, send, automation and master contributions. Live output and offline export now share the project graph. Track [edit latency](results/phase1/edit-speed.md) and [render throughput](results/phase1/render-speed.md) on the ZBook now and repeat on the reference laptop later. Include concurrent load because some ZBook edits exceeded 20 ms. The official EBU file comparison and 24-hour loader run remain open for task acceptance. Three listener reports will inform Phase 5. [Reference testing and human prototype checks](#when-each-phase-0-check-is-due) are deferred as needed.
 
 ### Phase 2: First usable desktop app
 
 **Features:** TP-1, TP-3, TP-5, AR-1, AR-7, MI-1, MI-2, MI-3, MI-9, MX-1, MX-2, MX-5, MX-6, BR-1, UX-1, UX-2, UX-4, UX-12
 
-**Gate:** a producer builds a 16-bar beat without reading documentation. Playback with 50 tracks and 128-frame buffers runs 30 minutes with no dropout on the reference machine. Human and agent edit the same song at once with no lost changes. All controls carry accessibility labels from the start.
+**Gate:** a producer builds a 16-bar beat without reading documentation. Playback with 50 tracks and 128-frame buffers runs 30 minutes with no dropout on the ZBook. Repeat on the reference machine when available. Human and agent edit the same song at once with no lost changes. All controls carry accessibility labels from the start.
 
 ### Phase 3: Recording and audio editing
 

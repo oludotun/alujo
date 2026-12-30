@@ -24,6 +24,8 @@ Stress alternates CLAP and VST3 helpers 100 times per backend. Each plays five p
 
 ## UI
 
+On the ZBook, double-click [Check Alujo UI.cmd](../Check%20Alujo%20UI.cmd) in the repository root. See the [step-by-step instructions](ui-checks.md) and [current measurements](../docs/results/phase0/zbook.md).
+
 ```powershell
 cargo build --manifest-path lab/Cargo.toml --locked --release -p alujo-ui-lab
 lab/target/release/alujo-ui-lab.exe egui IntegratedGpu 300
@@ -33,6 +35,10 @@ lab/target/release/alujo-ui-lab.exe hybrid IntegratedGpu 300
 
 Repeat with `DiscreteGpu` where available. The benchmark prints the selected adapter and backend. The hybrid version uses egui for labels, meters and the selection rectangle, with one instanced wgpu draw for the clips, waveforms and notes. The clock includes CPU drawing, GPU submission and a fence waiting for GPU completion. It excludes the inter-frame sleep and desktop presentation. 12 warmup frames precede each sample. Scripted positions advance on a 60 Hz clock even if the renderer misses a frame.
 
+Run `powershell.exe -NoProfile -File lab/check-ui-scales.ps1` to capture all three renderers at all three scales on the integrated GPU. The script checks the dimensions and samples the title, clips and notes for blank regions. It writes images, logs and a CSV to a new folder under `target/ui-scales/`. Those one-second runs are for inspection. Use the five-minute commands for performance.
+
 For a scaled frame capture, append `1`, `1.5` or `2` and an unused PNG filename after the duration. For example, `lab/target/release/alujo-ui-lab.exe hybrid IntegratedGpu 2 1.5 target/hybrid-150.png` captures a 1920 × 1200 frame outside the timing loop.
+
+In an interactive Windows session, run `powershell.exe -NoProfile -STA -File lab/check-ui-controls.ps1` for a Windows UI Automation smoke test. It opens the egui and Slint prototypes in turn, checks their two windows, invokes each numbered button, enters text, changes three sliders and reads back their values. It closes only the instances it started. This is separate from the human checks.
 
 Use `egui inspect` or `slint inspect` in place of the timing arguments to launch the two-window input checks. Tab through the inspector with a screen reader and check the three item buttons and changing numbers. Enter a composed name in the text field. Use the trackpad and a pen on the scroll, zoom and selection sliders. Check focus transfer between windows. Record OS, device, scale, spoken output and failures. The inspector tests sample controls. It does not make thousands of painted items independently navigable.

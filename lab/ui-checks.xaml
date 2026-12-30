@@ -1,0 +1,58 @@
+<Window xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        Title="Alujo | UI checks" Width="840" Height="640" MinWidth="620" MinHeight="420"
+        WindowStartupLocation="CenterScreen" Background="#F1F5F7" Foreground="#172E40"
+        FontFamily="Segoe UI" FontSize="15" UseLayoutRounding="True">
+  <Window.Resources>
+    <Style TargetType="Button">
+      <Setter Property="Padding" Value="14,7"/><Setter Property="Margin" Value="4,0"/>
+      <Setter Property="MinHeight" Value="36"/><Setter Property="Background" Value="#E3EBEF"/>
+      <Setter Property="BorderBrush" Value="#BECFD7"/><Setter Property="Foreground" Value="#15364A"/>
+    </Style>
+    <Style TargetType="TextBlock"><Setter Property="TextWrapping" Value="Wrap"/></Style>
+  </Window.Resources>
+  <DockPanel Background="#F1F5F7">
+    <Border DockPanel.Dock="Top" Background="#15364A" Padding="21,14">
+      <DockPanel>
+        <Button Name="Launch" DockPanel.Dock="Right" Background="#76E2CB" FontWeight="SemiBold"
+                BorderThickness="0" VerticalAlignment="Center">Open prototype</Button>
+        <ComboBox Name="Toolkit" DockPanel.Dock="Right" AutomationProperties.Name="Prototype"
+                  Width="97" Padding="7" Margin="4" VerticalAlignment="Center"/>
+        <StackPanel>
+          <TextBlock Foreground="#8FE6D6" FontSize="12" FontWeight="Bold">ALUJO    /    WINDOWS</TextBlock>
+          <TextBlock Foreground="White" FontSize="23" FontWeight="SemiBold">Check the controls</TextBlock>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+    <Border DockPanel.Dock="Bottom" Background="White" Padding="16,12">
+      <DockPanel>
+        <Button Name="Done" DockPanel.Dock="Right">Save and close</Button>
+        <Button Name="Next" DockPanel.Dock="Right" Background="#17675E" Foreground="White"
+                BorderThickness="0" FontWeight="SemiBold">Next</Button>
+        <Button Name="Prev" DockPanel.Dock="Right">Back</Button>
+        <TextBlock Name="Progress" VerticalAlignment="Center" FontSize="13" Margin="5,0,6,0"/>
+      </DockPanel>
+    </Border>
+    <ScrollViewer Name="Page" VerticalScrollBarVisibility="Auto">
+      <StackPanel Margin="24,16,24,18">
+        <TextBlock Name="Step" Foreground="#12675F" FontWeight="SemiBold"/>
+        <TextBlock Name="Heading" FontSize="25" FontWeight="SemiBold" Margin="0,2,0,8"/>
+        <TextBlock Name="Action" LineHeight="23"/>
+        <Border Background="#DBEEE9" Margin="0,13,0,13" Padding="14,10" CornerRadius="4">
+          <StackPanel>
+            <TextBlock FontSize="12" FontWeight="Bold" Foreground="#135E55">WHAT TO CHECK</TextBlock>
+            <TextBlock Name="Expected" Margin="0,4,0,0" LineHeight="21"/>
+          </StackPanel>
+        </Border>
+        <WrapPanel VerticalAlignment="Center">
+          <Label Target="{Binding ElementName=Result}" VerticalAlignment="Center">_Result</Label>
+          <ComboBox Name="Result" AutomationProperties.Name="Result" Width="142" Padding="5"/>
+          <TextBlock Margin="12,0,0,0" FontSize="13" VerticalAlignment="Center">Leave Pending to come back later.</TextBlock>
+        </WrapPanel>
+        <Label Target="{Binding ElementName=Notes}" Margin="0,6,0,0">_Notes for this check</Label>
+        <TextBox Name="Notes" AutomationProperties.Name="Notes" AcceptsReturn="True" Height="76"
+                 Padding="8" TextWrapping="Wrap" VerticalScrollBarVisibility="Auto" BorderBrush="#9EAFBA"/>
+        <TextBlock Name="Location" FontSize="12" Foreground="#486478" Margin="0,6,0,0"/>
+      </StackPanel>
+    </ScrollViewer>
+  </DockPanel>
+</Window>

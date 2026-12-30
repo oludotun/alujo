@@ -20,6 +20,8 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo fmt --all --check
+      - name: Check the guided review and local save format
+        run: powershell.exe -NoProfile -STA -File ui-checks.ps1 -SelfTest
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: python ../tools/check_math_isolation.py
       - run: cargo test --workspace --locked

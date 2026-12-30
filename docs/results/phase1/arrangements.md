@@ -69,4 +69,4 @@ node tools/count_trial_tokens.mjs --arranged
 python tools/verify_trials.py --arranged
 ```
 
-The second command copies only the journal, receipt and WAV files for each project into a network-disabled Ubuntu container. It replays, verifies and audits each project there. The checks ran on a Windows ZBook. Timing budgets remain provisional pending the 8-core, 16 GB reference laptop and the hands-on UI checks before Phase 2.
+The second command copies only the journal, receipt and WAV files for each project into a network-disabled Ubuntu container. It replays, verifies and audits each project there. The checks ran on a Windows ZBook. Use the [ZBook baseline](../phase0/zbook.md) during Phase 2. Timing budgets remain provisional until a second laptop and time for the reference tests are available.

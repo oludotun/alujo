@@ -6,6 +6,10 @@ Alujo is an open-source digital audio workstation in development. The headless s
 
 **Phase 1 song trials passed 10/10.** Two models used the eight MCP tools to produce five songs each. Offline Linux replay verified every Windows master and stem. The [results and open acceptance checks](docs/results/phase1/README.md) cover the scope of that result. [Phase 0](docs/results/phase0/README.md) covers the earlier engine and hardware experiments.
 
+## Try the desktop prototypes
+
+On Windows, double-click [Check Alujo UI.cmd](Check%20Alujo%20UI.cmd) from a local checkout. The [walkthrough](lab/ui-checks.md) covers opening both prototypes, checking input and saving observations. The [ZBook report](docs/results/phase0/zbook.md) separates automated measurements from human checks.
+
 ## Make a first song
 
 Install [Rust with rustup](https://rustup.rs/) and the native build tools for your platform. The repository pins Rust 1.95.0. Run these commands from the repository root with a new output directory.

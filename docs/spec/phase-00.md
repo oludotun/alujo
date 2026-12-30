@@ -61,7 +61,7 @@ A separate process loads one CLAP and one VST3 plugin. Audio passes through shar
 | P0-12 | UI experiment, egui | – | P0-01 | 0.7 | Measurements recorded |
 | P0-13 | UI experiment, Slint | – | P0-01 | 0.6 | Measurements recorded |
 | P0-14 | Plugin experiment, both approaches | – | P0-11 | 0.8 | Record measurements. Verify mid-process termination before Phase 4 |
-| P0-15 | Choose the reference machine; confirm or change F10 (person) | – | P0-10, P0-12 | 0 | Confirm F10 before Phase 2 |
+| P0-15 | Choose the reference machine; confirm or change F10 (person) | – | P0-10, P0-12 | 0 | ZBook for current tests. Confirm F10 when the reference laptop and time are available |
 | P0-16 | Trademark searches (US, EU, UK, Nigeria), domain, organisation name (person) | – | – | 0 | Record searches and confirm the name before public launch |
 | P0-17 | Decision records: maths, UI, plugin host, public promise for D2 | – | P0-10, P0-12, P0-13, P0-14 | 0 | Merged, and the plan updated |
 
@@ -79,7 +79,9 @@ Three groups can run side by side: P0-03 to P0-11 (audio), P0-12 and P0-13 (UI),
 
 ### Before Phase 2
 
-Choose the reference 8-core, 16 GB laptop and confirm or update F10. Run the UI script for five minutes on integrated graphics. Require p99 below 8 ms. Complete the weighted UI assessment above, including hands-on input, screen-reader and multi-window checks.
+Phase 2 can proceed on the HP ZBook Fury 16 G9. Use the [ZBook measurements](../results/phase0/zbook.md) as the current baseline. Run the UI script for five minutes on integrated graphics and compare p99 with 8 ms. Record discrete GPU results separately.
+
+The owner deferred reference testing until a suitable laptop and time are available. Retain the 8-core, 16 GB integrated-graphics target and proposed F10 budgets. Repeat the workloads then and confirm or revise those budgets. Complete the [hands-on prototype checks](../../lab/ui-checks.md) as time and devices permit. Leave the weighted assessment incomplete until those observations exist. Neither deferred item blocks Phase 2 entry.
 
 ### Before Phase 4
 

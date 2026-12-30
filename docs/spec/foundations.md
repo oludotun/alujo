@@ -1,7 +1,7 @@
 # Foundations: shared by every phase
 
 This document defines what more than one phase relies on. The phase documents refer to it by section, for example "F4".
-The reasons behind the main choices are in the [plan](../02-implementation-plan.md). Confirm or update the proposed F10 budgets before Phase 2.
+The reasons behind the main choices are in the [plan](../02-implementation-plan.md). Use the ZBook for current F10 checks. Reference validation is deferred until equipment and time permit.
 
 ## F1. How the phase documents work
 
@@ -289,7 +289,7 @@ Live playback from the middle of a song follows quick-mode rules. Verified expor
 
 ## F10. Performance budgets (*proposed*)
 
-Reference machine: 8-core laptop with integrated graphics and 16 GB of memory. The owner retained this target on 30 December 2026 and explicitly deferred model selection. The 16-core, 64 GB ZBook is for preliminary measurements only. Keep the budgets proposed until the reference tests before Phase 2.
+The owner chose the HP ZBook Fury 16 G9 (16 cores, 64 GB, Intel UHD and RTX A5500 Laptop) for current testing on 30 December 2026. Record [results](../results/phase0/zbook.md) with the actual GPU, load and workload. Use Intel UHD for the integrated graphics check. Keep the proposed budgets below and the separate 8-core, 16 GB integrated-graphics target. Choose the exact model and repeat the tests when equipment and time permit. The deferral does not block desktop development.
 
 | Item | Budget |
 |---|---|

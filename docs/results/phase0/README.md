@@ -2,7 +2,7 @@
 
 30 December 2026 · [specification](../../spec/phase-00.md) · [reproduction commands](../../../README.md) · [Windows lab](../../../lab/README.md)
 
-**Phase 1 entry checks passed for the fixture.** The [headless engine checks](../../spec/phase-00.md#before-phase-1) cover parallel execution, SIMD performance, live synthesis and maths isolation. The reference laptop and hands-on UI review are due before Phase 2. Mid-call plugin crash tests are due before Phase 4. Complete the [name review](name.md) before public launch.
+**Phase 1 entry checks passed for the fixture.** The [headless engine checks](../../spec/phase-00.md#before-phase-1) cover parallel execution, SIMD performance, live synthesis and maths isolation. The [ZBook is the current test machine](zbook.md). The reference laptop comparison and pending [manual checks](../../../lab/ui-checks.md) are deferred until time and equipment permit. Phase 2 can proceed. Mid-call plugin crash tests are due before Phase 4. Complete the [name review](name.md) before public launch.
 
 ## Native audio
 
@@ -97,7 +97,7 @@ Each offscreen run used a 1280 × 800 Vulkan texture at 100% scale. After 12 war
 | Slint with FemtoVG | 133.145 ms | 119.621 ms |
 | egui with instanced wgpu grid | 4.131 ms standalone, 6.752 ms during concurrent work | No full run |
 
-The standalone hybrid run measured 17,999 frames in 300 seconds, with 1.845 ms median and 28.121 ms maximum. The 99th percentile was below 8 ms on the ZBook. This result does not close the reference hardware gate.
+The standalone hybrid run measured 17,999 frames in 300 seconds, with 1.845 ms median and 28.121 ms maximum. The 99th percentile was below 8 ms on the ZBook. The [later ZBook measurements](zbook.md) retain the separate reference hardware comparison for when a suitable laptop is available.
 
 Both initial renderers missed the proposed target. The hybrid draws waveform coverage in a shader and uses egui for meters, titles and selection. The first integrated hybrid test ran alongside the discrete egui test. Other development tasks and native window checks overlapped some baselines. Do not infer relative GPU speed from these timings.
 

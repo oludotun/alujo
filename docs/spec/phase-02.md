@@ -3,7 +3,7 @@
 **Outcome:** a producer can make a beat by hand, and see an agent's edits arrive in the same project.
 **Features:** TP-1, TP-3, TP-5, AR-1, AR-7, MI-1, MI-2, MI-3, MI-9, MX-1, MX-2, MX-5, MX-6, BR-1, UX-1, UX-2, UX-4, UX-12
 
-**[Entry checks](phase-00.md#before-phase-2)** — Select the reference laptop, confirm F10 and finish integrated GPU, accessibility and physical input checks.
+**[Entry checks](phase-00.md#before-phase-2)** — Development can start on the [HP ZBook Fury 16 G9](../results/phase0/zbook.md). The second-laptop comparison and outstanding [hands-on prototype checks](../../lab/ui-checks.md) can follow when equipment and time permit. Keep the Phase 2 product tests below separate.
 
 ## Design
 
@@ -107,7 +107,7 @@ Build order: shell and widgets first, then timeline, then piano roll and mixer i
 ## Gate procedure
 
 1. **Beat test (person):** 8 producers who have not seen Alujo build a 16-bar beat with drums, bass and chords. At least 6 succeed within 30 minutes without documentation.
-2. **Playback test:** 50 tracks, 128 frames, 48 kHz, 30 minutes on the reference machine while the UI scrolls. Zero dropouts.
+2. **Playback test:** 50 tracks, 128 frames, 48 kHz, 30 minutes on the ZBook while the UI scrolls. Zero dropouts. Repeat on the reference laptop when available and record that result separately.
 3. **Shared editing test:** a script makes 1,000 UI edits while an agent client makes 1,000 more. Every edit is either in the log or was visibly rejected. Both project copies have the same hash.
 4. **Accessibility check:** the tree has no unnamed controls. One blind tester creates a clip and enters 8 notes (person).
 

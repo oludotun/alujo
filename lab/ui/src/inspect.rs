@@ -60,35 +60,44 @@ struct Manual {
 impl eframe::App for Manual {
     fn ui(&mut self, ui: &mut egui::Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        let delta = ctx.input(|i| i.smooth_scroll_delta);
-        self.frame.scroll = (self.frame.scroll - delta.x - delta.y).clamp(0., 240.);
-        self.frame.tick = (self.start.elapsed().as_secs_f32() * 60.) as i32;
-        super::paint(ui, &self.frame, false);
-        ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("Inspector"),
-            egui::ViewportBuilder::default()
-                .with_title("Alujo · egui input check")
-                .with_inner_size([380., 320.]),
-            |ui, _| {
-                ui.vertical(|ui| {
-                    for (i, (label, count)) in [("Track", 100), ("Clip", 2000), ("Note", 10000)]
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if ui.button(format!("{label} {}", self.names[i])).clicked() {
-                            self.names[i] = self.names[i] % count + 1;
-                        }
+        // eframe 0.38 initializes AccessKit on the root viewport. Keep
+        // interactive controls there and paint the timeline in the child.
+        egui::CentralPanel::default().show(ui, |ui| {
+            ui.vertical(|ui| {
+                for (i, (label, count)) in [("Track", 100), ("Clip", 2000), ("Note", 10000)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    if ui.button(format!("{label} {}", self.names[i])).clicked() {
+                        self.names[i] = self.names[i] % count + 1;
                     }
-                    let title = ui.label("Rename track");
-                    ui.text_edit_singleline(&mut self.edit)
-                        .labelled_by(title.id);
-                    ui.add(egui::Slider::new(&mut self.frame.scroll, 0.0..=240.).text("Scroll"));
-                    ui.add(egui::Slider::new(&mut self.frame.zoom, 1.0..=1.5).text("Zoom"));
-                    ui.add(
-                        egui::Slider::new(&mut self.frame.selection, 0.0..=300.)
-                            .text("Selection width"),
-                    );
-                });
+                }
+                let title = ui.label("Rename track");
+                ui.text_edit_singleline(&mut self.edit)
+                    .labelled_by(title.id);
+                ui.add(egui::Slider::new(&mut self.frame.scroll, 0.0..=240.).text("Scroll"));
+                ui.add(egui::Slider::new(&mut self.frame.zoom, 1.0..=1.5).text("Zoom"));
+                ui.add(
+                    egui::Slider::new(&mut self.frame.selection, 0.0..=300.)
+                        .text("Selection width"),
+                );
+            });
+        });
+        ctx.show_viewport_immediate(
+            egui::ViewportId::from_hash_of("Timeline"),
+            egui::ViewportBuilder::default()
+                .with_title("Alujo · egui timeline")
+                .with_inner_size([1280., 800.])
+                .with_active(false),
+            |ui, _| {
+                if ui.input(|i| i.viewport().close_requested()) {
+                    ui.ctx()
+                        .send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
+                }
+                let delta = ui.input(|i| i.smooth_scroll_delta);
+                self.frame.scroll = (self.frame.scroll - delta.x - delta.y).clamp(0., 240.);
+                self.frame.tick = (self.start.elapsed().as_secs_f32() * 60.) as i32;
+                super::paint(ui, &self.frame, false);
             },
         );
         ctx.request_repaint_after(Duration::from_millis(16));
@@ -96,11 +105,11 @@ impl eframe::App for Manual {
 }
 pub fn egui_native() {
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default().with_inner_size([1280., 800.]),
+        viewport: egui::ViewportBuilder::default().with_inner_size([380., 320.]),
         ..Default::default()
     };
     eframe::run_native(
-        "Alujo · egui",
+        "Alujo · egui input check",
         options,
         Box::new(|_| {
             Ok(Box::new(Manual {
