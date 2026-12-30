@@ -16,7 +16,7 @@ blake3 = { version = "=1.8.9", features = ["pure"] }
 libm = { version = "=0.2.16", default-features = false }
 
 [workspace.lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 
 [workspace.lints.clippy]
 disallowed_methods = "deny"

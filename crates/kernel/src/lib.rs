@@ -1,4 +1,10 @@
 //! Phase 0 scalar render probe and canonical PCM hashing.
+mod devices;
+mod graph;
+pub mod phase0;
+#[path = "../../../tests/golden/phase0/score.rs"]
+mod score;
+pub mod trace;
 use alujo_dsp::math::wide::{exp, sin, tanh};
 use alujo_time::{Curve, MicroBpm, PPQ, TempoMap, TempoPoint, Tick};
 use std::f64::consts::TAU;
