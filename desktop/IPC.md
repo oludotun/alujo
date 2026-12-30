@@ -85,13 +85,23 @@ batches. On missing batches, wrong preconditions or a mismatched hash,
 discard the mirror and subscribe again. The initial snapshot is checked
 too.
 
-The client polls on its own thread at 16 ms intervals and immediately
-after edits. This build carries meter snapshots in the same local socket
-responses, with a latest-only queue on the UI side. The F9 shared-memory
-meter ring is outstanding. If the engine exits, the desktop reconnects
-or starts the engine again and re-subscribes. The engine checkpoints
-and exits after the last client has been absent for two seconds. The
-grace period is fixed in this build.
+The desktop polls on its own thread at 16 ms intervals and immediately
+after edits. The engine targets 60 reports per second, deferring reports
+when the audio queue needs attention. The desktop requests meter ring
+version 1. The engine publishes the left and right peaks, maximum, RMS
+and load in a three-frame shared mapping beside the private endpoint.
+Each frame has a slot per track in sorted ID order, then the master. The
+sync reply identifies a frame for that revision. The reader checks the
+sequence before and after copying atomic words, discards overwritten
+frames and queues only the latest sample. The journal never uses this
+lossy path. Socket replies still include meters for scripts, unavailable
+mappings, incomplete frames and projects exceeding 4,096 slots.
+
+If the engine exits, the desktop reconnects or starts it again and
+re-subscribes. The engine checkpoints and exits once the last client
+has been absent for the grace period. Set it in F10 from zero to 60
+seconds. The default is two seconds. The most recent setting sent by
+an attached window applies to the shared engine.
 
 ## Reproduction
 

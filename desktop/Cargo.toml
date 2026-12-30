@@ -22,6 +22,7 @@ blake3 = { version = "=1.8.9", features = ["pure"] }
 eframe = {version="=0.38.1",default-features=false,features=["wgpu","default_fonts","accesskit","x11","wayland"]}
 interprocess = "2.4"
 crossbeam-queue = "0.3"
+memmap2 = "0.9.12"
 cpal = "=0.18.2"
 rfd = "0.17"
 png = "0.18"

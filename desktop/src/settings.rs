@@ -52,6 +52,7 @@ impl Default for Layout {
 #[serde(default)]
 pub struct Prefs {
     pub layout: Layout,
+    pub disconnect_grace: Option<u64>,
     pub saved: BTreeMap<String, Layout>,
     pub keys: BTreeMap<String, String>,
     pub recent: Vec<PathBuf>,

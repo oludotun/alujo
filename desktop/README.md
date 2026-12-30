@@ -37,7 +37,7 @@ You can also pass a project folder after `--`. On first launch the app creates *
 | Alt+arrows / Alt+Shift+left or right | Move / resize |
 | Z / Shift+Z | Fit selection / fit project |
 
-Use Command for Control on macOS. The presets in F10 cover selected familiar keys. Open the command list for the active bindings. A detached panel is an independent native window. Docking choices persist when switching projects.
+Use Command for Control on macOS. F10 also sets how many seconds the engine keeps playing after the last client disconnects. The presets in F10 cover selected familiar keys. Open the command list for the active bindings. A detached panel is an independent native window. Docking choices persist when switching projects.
 
 - [Browser and mixer](WORKFLOWS.md)
 - [MIDI, piano roll and device parameters](../docs/results/phase2/piano.md)

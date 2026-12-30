@@ -8,7 +8,7 @@ Alujo is an open-source digital audio workstation in development. The headless s
 
 ## Try the desktop editor
 
-Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first project opens with a 16-bar beat template. Click steps in the Channel rack, press Space and use **Alt+I** for the collapsible Inspector. [Desktop guide](desktop/README.md) · [Audio tests](desktop/AUDIO.md) · [Connect MCP](desktop/IPC.md)
+Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first project opens with a 16-bar beat template. Click steps in the Channel rack, press Space and use **Alt+I** for the collapsible Inspector. The app remembers the Inspector’s width and visibility. [Phase 2 results and remaining checks](docs/results/phase2/README.md) · [Desktop guide](desktop/README.md) · [Audio tests](desktop/AUDIO.md) · [Connect MCP](desktop/IPC.md)
 
 ## Compare the earlier UI prototypes
 

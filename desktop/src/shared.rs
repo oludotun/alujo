@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 mod client;
+mod levels;
 mod wire;
 pub use client::Client;
 use wire::Session;
@@ -58,6 +59,7 @@ struct Delta {
 fn dispatch(
     store: &mut Store,
     live: &mut crate::live::Live,
+    levels: Option<&mut levels::Publisher>,
     method: &str,
     mut params: Value,
 ) -> Result<Value> {
@@ -82,7 +84,19 @@ fn dispatch(
                     hash: e.revision.is_multiple_of(100).then(|| e.hash.clone()),
                 })
                 .collect::<Vec<_>>();
-            Ok(json!({"batches":deltas,"head":store.revision(),"status":live.status()}))
+            let mut status = live.status();
+            let mut frame = None;
+            if params["meter_ring"] == 1
+                && revision + deltas.len() as u64 == store.revision()
+                && let Some(publisher) = levels
+                && let Some(seq) = publisher.publish(&store.project, &status["meters"])
+            {
+                frame = Some(seq);
+                status["meters"] = Value::Null;
+            }
+            Ok(
+                json!({"batches":deltas,"head":store.revision(),"status":status,"meter_frame":frame}),
+            )
         }
         "apply" => store.apply(params, false),
         "mcp.tool" => {
@@ -143,12 +157,14 @@ fn dispatch(
 pub fn serve(root: &Path) -> Result<()> {
     let mut store = Store::open(root, false)?;
     let listener = wire::listen(root)?;
+    let mut levels = levels::Publisher::create(root);
     let mut live = crate::live::Live::new();
     live.update(Arc::new(store.project.clone()), root);
     let (tx, rx) = mpsc::sync_channel::<wire::Request>(64);
     let peers = Arc::new(());
     let count = Arc::downgrade(&peers);
     thread::spawn(move || wire::accept(listener, tx, peers));
+    let mut grace = 2;
     let mut ever_connected = false;
     let mut active = Instant::now();
     let mut installed = store.revision();
@@ -162,7 +178,7 @@ pub fn serve(root: &Path) -> Result<()> {
         if count.strong_count() > 1 || request.is_some() {
             ever_connected = true;
             active = Instant::now();
-        } else if active.elapsed() > Duration::from_secs(if ever_connected { 2 } else { 15 }) {
+        } else if active.elapsed() > Duration::from_secs(if ever_connected { grace } else { 15 }) {
             break;
         }
         if installed != store.revision()
@@ -174,7 +190,16 @@ pub fn serve(root: &Path) -> Result<()> {
             last_update = Instant::now();
         }
         if let Some(r) = request {
-            let result = dispatch(&mut store, &mut live, &r.method, r.params);
+            let result = if r.method == "transport" && r.params["op"] == "disconnect_grace" {
+                if let Some(seconds) = r.params["seconds"].as_u64().filter(|s| *s <= 60) {
+                    grace = seconds;
+                    Ok(Value::Null)
+                } else {
+                    Err(error("Expected 0 to 60 seconds"))
+                }
+            } else {
+                dispatch(&mut store, &mut live, levels.as_mut(), &r.method, r.params)
+            };
             let _ = r.reply.send(result);
         }
     }

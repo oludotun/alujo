@@ -215,6 +215,7 @@ impl App {
         if self.client.connected && !self.connected_once {
             self.recovery = !self.client.warnings.is_empty();
             self.connected_once = true;
+            self.client.command(json!({"op":"disconnect_grace","seconds":self.prefs.disconnect_grace.unwrap_or(2).min(60)}));
             if let Some(id) = tracks(&self.client.project).first() {
                 self.pick_track(id)
             }

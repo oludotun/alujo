@@ -1,6 +1,6 @@
 # Contributing to Alujo
 
-Start with the [Phase 1 tasks](docs/spec/phase-01.md). Keep changes small and include a test that demonstrates the behaviour. For a design decision, copy the [template](docs/decisions/template.md) to `docs/decisions/NNNN-title.md`.
+See the [Phase 2 tasks](docs/spec/phase-02.md) and [open checks](docs/results/phase2/README.md). Keep changes small and include a test that demonstrates the behaviour. For a design decision, copy the [template](docs/decisions/template.md) to `docs/decisions/NNNN-title.md`.
 
 Sign off every commit with `git commit -s` to certify the [Developer Certificate of Origin](https://developercertificate.org/). Use a name and email you are comfortable publishing. A GitHub no-reply address is fine.
 
@@ -18,7 +18,7 @@ python tools/check_phase0.py
 cargo deny --locked --all-features check
 ```
 
-For the full studio checks, see [Phase 1 results](docs/results/phase1/README.md). The release suite runs 100,000 generated edit sequences. Debug builds run a shorter sample.
+Run the separate [desktop checks](desktop/README.md#development-checks) for the editor and shared engine. For the full studio checks, see [Phase 1 results](docs/results/phase1/README.md). The release suite runs 100,000 generated edit sequences. Debug builds run a shorter sample.
 
 The time, DSP, kernel and studio crates inherit the workspace Clippy rules. They ban platform maths, fused multiply-add, clock reads, thread IDs and unordered collection types. This deliberately rejects even non-iterating uses of the two hash collections in those crates. The CLI is outside the audio path. The negative fixture in `tests/f3` must fail to compile under the lint rules.
 

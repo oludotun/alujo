@@ -8,7 +8,7 @@ use std::io::{Read, Write};
 const MAX: usize = 128 * 1024 * 1024;
 const PROTOCOL: u64 = 1;
 
-fn endpoint(root: &Path) -> Result<PathBuf> {
+pub(super) fn endpoint(root: &Path) -> Result<PathBuf> {
     let path = root.canonicalize()?;
     let id = blake3::hash(path.as_os_str().as_encoded_bytes()).to_hex();
     #[cfg(windows)]

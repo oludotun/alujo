@@ -62,6 +62,7 @@ struct Work {
 struct Peer<'a> {
     session: Session,
     mirror: Mirror,
+    ring: Option<levels::Ring>,
     events: &'a mpsc::Sender<Event>,
     meters: &'a ArrayQueue<Value>,
 }
@@ -90,6 +91,7 @@ impl<'a> Peer<'a> {
         Ok(Self {
             session,
             mirror,
+            ring: levels::Ring::open(root),
             events,
             meters,
         })
@@ -97,9 +99,10 @@ impl<'a> Peer<'a> {
 
     fn pull(&mut self) -> Result<()> {
         loop {
-            let mut update = self
-                .session
-                .call("sync", json!({"revision":self.mirror.revision}))?;
+            let mut update = self.session.call(
+                "sync",
+                json!({"revision":self.mirror.revision,"meter_ring":u8::from(self.ring.is_some())}),
+            )?;
             let changes: Vec<Delta> = serde_json::from_value(update["batches"].take())?;
             if !changes.is_empty() {
                 let history = changes
@@ -115,6 +118,12 @@ impl<'a> Peer<'a> {
             if update["head"] == self.mirror.revision {
                 // Keep only the freshest status during OS modal dialogs,
                 // without dropping any committed project changes.
+                if let Some(seq) = update["meter_frame"].as_u64()
+                    && let Some(ring) = &self.ring
+                    && let Some(tracks) = self.mirror.doc["tracks"].as_object()
+                {
+                    update["status"]["meters"] = ring.read(seq, tracks).unwrap_or_default();
+                }
                 self.meters.force_push(update["status"].take());
                 return Ok(());
             }

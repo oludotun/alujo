@@ -606,6 +606,19 @@ impl App {
                                 .suffix(" pt"),
                         );
                     });
+                    let mut grace = self.prefs.disconnect_grace.unwrap_or(2);
+                    if ui
+                        .add(
+                            Slider::new(&mut grace, 0..=60)
+                                .text("Keep playing after disconnect")
+                                .suffix(" s"),
+                        )
+                        .changed()
+                    {
+                        self.prefs.disconnect_grace = Some(grace);
+                        self.client
+                            .command(json!({"op":"disconnect_grace","seconds":grace}));
+                    }
                     ui.horizontal(|ui| {
                         ui.add(
                             TextEdit::singleline(&mut self.layout_name).hint_text("Layout name"),

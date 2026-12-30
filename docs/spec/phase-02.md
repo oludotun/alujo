@@ -9,6 +9,8 @@
 
 ### Screen layout
 
+The [approved design](../decisions/0006-graphite.md) uses Option A's Playlist and floating Channel rack in Option B's Graphite colours. The right Inspector follows the selection. Remember its last visibility and preferred width between sessions, including when it was hidden before quitting. The editor can also dock below the Playlist as shown here. See [implementation and test results](../results/phase2/README.md).
+
 ```text
 ┌ Transport: play stop record loop | 1.1.0 | 120.00 | 4/4 | C minor | metronome | CPU | latency ┐
 ├──────────┬───────────────────────────────────────────────────────────┬──────────┤

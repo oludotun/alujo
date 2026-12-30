@@ -499,7 +499,7 @@ impl Feeder {
                     || now.duration_since(next) >= Duration::from_millis(100))
             {
                 let _ = tx.try_send(self.report());
-                next = Instant::now() + Duration::from_millis(32);
+                next = now + Duration::from_secs_f64(1.0 / 60.0);
             }
         }
     }
