@@ -51,6 +51,10 @@ fn mix_only(a: &Project, b: &Project) -> bool {
         && a.sample_rate == b.sample_rate
         && a.end_tick() == b.end_tick()
         && a.devices == b.devices
+        // A send, bus or master print can embed these strip controls. Do not
+        // patch the old PCM after the content key has changed.
+        && (!a.devices.values().any(|d| d.frozen.is_some())
+            || a.freeze_key() == b.freeze_key())
         && a.sends == b.sends
         && a.assets == b.assets
         && a.master == b.master
@@ -248,6 +252,15 @@ fn swap_and_check(rate: u32) {
     strip.gain_db = -21.;
     strip.mute = true;
     assert!(mix_only(&p, &changed));
+    let mut frozen = (*p).clone();
+    let key = frozen.freeze_key();
+    frozen.devices.values_mut().next().unwrap().frozen = Some(alujo_studio::model::Freeze {
+        key,
+        pcm: "b".repeat(64),
+    });
+    let mut moved = frozen.clone();
+    moved.tracks.get_mut("trk_00").unwrap().gain_db = -21.;
+    assert!(!mix_only(&frozen, &moved));
     let changed = Arc::new(changed);
     let root = Path::new(".");
     let mut player =

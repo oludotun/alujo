@@ -658,15 +658,26 @@ pub(super) fn compile(
     let frame = |t| map.frame_at(Tick(t)).0.max(0) as usize;
     for (track_id, track) in &project.tracks {
         let external = track.chain.iter().any(|id| {
-            project.devices[id]
-                .plugin
-                .as_ref()
-                .is_some_and(|r| r.instrument)
+            !project.devices[id].bypass
+                && project.devices[id]
+                    .plugin
+                    .as_ref()
+                    .is_some_and(|r| r.instrument)
         });
         let device = track.chain.iter().find(|id| {
             let d = &project.devices[*id];
             matches!(d.kind.as_str(), "synth" | "sampler" | "drums")
         });
+        // A bypassed hosted instrument should not turn into an implicit
+        // default synth. An explicitly selected native voice remains usable.
+        let implicit_bypassed = device.is_none()
+            && !external
+            && track.chain.iter().any(|id| {
+                project.devices[id]
+                    .plugin
+                    .as_ref()
+                    .is_some_and(|r| r.instrument)
+            });
         let instrument = Arc::new(
             device
                 .map(|id| project.devices[id].clone())
@@ -845,7 +856,7 @@ pub(super) fn compile(
                         )?;
                     }
                 }
-                if !instrument.bypass {
+                if external || (!implicit_bypassed && !instrument.bypass) {
                     for (key, n) in &data.notes {
                         let at = base + attack(n);
                         if n.mute || n.velocity == 0. || at >= stop || at + n.length <= begin {

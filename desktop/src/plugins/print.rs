@@ -5,12 +5,63 @@ use alujo_studio::{Error, Result};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
+/// A fresh performance of a varying processor can change even when the
+/// project key is identical. Invalidate later taps, returns and detectors
+/// in the same journal transaction. Never discard independent track prints.
+fn affected(p: &Project, ids: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut changed = ids.clone();
+    let mut inputs = BTreeSet::new();
+    let mut outputs = BTreeSet::new();
+    loop {
+        let previous = (changed.len(), inputs.len(), outputs.len());
+        for (name, chain) in p
+            .tracks
+            .iter()
+            .map(|(id, t)| (id.as_str(), &t.chain))
+            .chain([("master", &p.master)])
+        {
+            let mut dirty = inputs.contains(name);
+            for id in chain {
+                let d = &p.devices[id];
+                dirty |= ids.contains(id)
+                    || d.sidechain
+                        .as_ref()
+                        .is_some_and(|source| outputs.contains(source.as_str()));
+                if dirty && d.frozen.is_some() {
+                    changed.insert(id.clone());
+                }
+            }
+            if dirty {
+                outputs.insert(name);
+                if let Some(t) = p.tracks.get(name) {
+                    inputs.insert(t.output.as_str());
+                }
+            }
+        }
+        for s in p.sends.values() {
+            if (if s.before_fx { &inputs } else { &outputs }).contains(s.from.as_str()) {
+                inputs.insert(s.to.as_str());
+            }
+        }
+        if previous == (changed.len(), inputs.len(), outputs.len()) {
+            break;
+        }
+    }
+    changed
+}
+pub fn unfreeze_ops(p: &Project, id: &str) -> Vec<Value> {
+    affected(p, &BTreeSet::from([id.into()]))
+        .into_iter()
+        .map(|id| json!({"op":"device.update","id":id,"value":{"frozen":null}}))
+        .collect()
+}
+
 pub fn freeze(root: &Path, p: &Project, ids: &BTreeSet<String>) -> Result<Project> {
     let mut next = p.clone();
     if ids.is_empty() {
         return Ok(next);
     }
-    for id in ids {
+    for id in &affected(p, ids) {
         next.devices
             .get_mut(id)
             .ok_or_else(|| Error::new("E_UNKNOWN_ID", id, "Missing insert"))?
@@ -64,6 +115,14 @@ pub fn freeze_all(root: &Path, p: &Project) -> Result<Project> {
                 }
             }
         }
+    }
+    if !ids.is_empty() {
+        // If auto-print refreshes a dependency, also replace any valid
+        // downstream taps so the bundle captures one consistent performance.
+        ids.extend(affected(p, &ids).into_iter().filter(|id| {
+            let d = &p.devices[id];
+            !d.bypass && d.frozen.as_ref().is_some_and(|f| f.key == key)
+        }));
     }
     freeze(root, p, &ids)
 }

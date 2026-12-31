@@ -46,6 +46,11 @@ fn portable_instrument() {
         let e = scan(&file, &mut db, false).unwrap();
         devices.push(repeat::device(&e, &e.effects[0]));
     }
+    // A second application started scanning with an empty, stale catalog.
+    let mut stale = Catalog::new();
+    let blocked = scan(&trusted.join("crash.vst3"), &mut stale, false).unwrap();
+    assert!(blocked.blocked.is_some());
+    assert_eq!(catalog().unwrap().len(), 3);
     let gain = db.values().find(|e| e.format == "vst3").unwrap().effects[0].params[0]
         .id
         .to_string();
@@ -58,7 +63,46 @@ fn portable_instrument() {
         {"op":"clip.create","id":"clp_test","value":{"track":"trk_test","content":"cnt_test","length":1920}},
         {"op":"param.automate","id":"lan_gain","value":{"target":"dev_gain","param":gain,"points":[{"at":0,"value":0.25},{"at":960,"value":0.9}]}}
     ]),false).unwrap();
+    let mut multi = s.project.clone();
+    multi.tracks.get_mut("trk_test").unwrap().channels = 4;
+    let second = Device {
+        pins: Some(Pins {
+            input: 0,
+            output: 1,
+            mid_side: false,
+        }),
+        ..devices[1].clone()
+    };
+    multi.devices.insert("dev_pair".into(), second);
+    multi
+        .tracks
+        .get_mut("trk_test")
+        .unwrap()
+        .chain
+        .push("dev_pair".into());
+    let multi = freeze_all(&root, &multi).unwrap();
+    assert_eq!(
+        multi
+            .devices
+            .values()
+            .filter(|d| d.frozen.is_some())
+            .count(),
+        3
+    );
+    let reference = engine::render(&multi, &root, false).unwrap().master;
     let printed = freeze_all(&root, &s.project).unwrap();
+    let mut thaw = unfreeze_ops(&printed, "dev_voice");
+    assert_eq!(thaw.len(), 2, "The master still contains the old synth");
+    let thawed = alujo_studio::ops::edit(&printed, &mut thaw, 1).unwrap();
+    assert!(thawed.devices.values().all(|d| d.frozen.is_none()));
+    let reprinted = freeze(
+        &root,
+        &printed,
+        &std::collections::BTreeSet::from(["dev_voice".into()]),
+    )
+    .unwrap();
+    assert!(reprinted.devices["dev_gain"].frozen.is_none());
+    assert!(reprinted.devices["dev_voice"].frozen.is_some());
     let expected = engine::render(&printed, &root, false).unwrap().master;
     assert!(expected[..100].iter().flatten().all(|&v| v == 0.));
     assert!(expected.iter().flatten().any(|v| v.abs() > 0.00001));
@@ -77,6 +121,10 @@ fn portable_instrument() {
     for name in ["polysynth.clap", "varies.vst3"] {
         fs::rename(dir.join(name), dir.join(format!("{name}.offline"))).unwrap()
     }
+    assert_eq!(
+        engine::render(&multi, &root, false).unwrap().master,
+        reference
+    );
     let copy = dir.join("relocated");
     fs::rename(root, &copy).unwrap();
     export::verify(&copy.join("receipt.json")).unwrap();

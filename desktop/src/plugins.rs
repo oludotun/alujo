@@ -17,6 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+const SCANNER_VERSION: u32 = 4;
 const N: usize = 128;
 const TIMEOUT: Duration = Duration::from_secs(5);
 pub fn helper() -> io::Result<PathBuf> {
@@ -32,6 +33,8 @@ pub struct Entry {
     pub path: PathBuf,
     pub format: String,
     pub hash: String,
+    #[serde(default)]
+    scanner: u32,
     size: u64,
     modified: u128,
     pub effects: Vec<Descriptor>,
@@ -98,6 +101,7 @@ pub fn scan(path: &Path, db: &mut Catalog, retry: bool) -> io::Result<Entry> {
     let hash = hash(&path)?;
     if !retry
         && let Some(old) = db.get(&path)
+        && (old.scanner == SCANNER_VERSION || old.blocked.is_some())
         && old.hash == hash
         && old.size == size
         && old.modified == modified
@@ -111,6 +115,7 @@ pub fn scan(path: &Path, db: &mut Catalog, retry: bool) -> io::Result<Entry> {
         ));
     }
     let mut entry = Entry {
+        scanner: SCANNER_VERSION,
         format: format(&path),
         path: path.clone(),
         hash,
@@ -119,12 +124,31 @@ pub fn scan(path: &Path, db: &mut Catalog, retry: bool) -> io::Result<Entry> {
         ..Entry::default()
     };
     match Host::scan(&exe, &path) {
-        Ok(list) => entry.effects = list,
+        Ok(list) if self::hash(&path).is_ok_and(|h| h == entry.hash) => entry.effects = list,
+        Ok(_) => {
+            entry.blocked =
+                Some("File changed during scan. Retry after the update completes.".into())
+        }
         Err(e) => entry.blocked = Some(e.to_string()),
     }
-    db.insert(path, entry.clone());
+    // Two project windows can scan simultaneously. Merge the one entry
+    // under a short file lock, never while the scanner child is running.
     fs::create_dir_all(home())?;
-    atomic(&home().join("plugins-v2.json"), &serde_json::to_vec(db)?).map_err(io::Error::other)?;
+    let lock = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .read(true)
+        .open(home().join("plugins-v2.lock"))?;
+    fs2::FileExt::lock_exclusive(&lock)?;
+    let mut current = catalog()?;
+    current.insert(path, entry.clone());
+    atomic(
+        &home().join("plugins-v2.json"),
+        &serde_json::to_vec(&current)?,
+    )
+    .map_err(io::Error::other)?;
+    *db = current;
     Ok(entry)
 }
 pub fn find<'a>(db: &'a Catalog, r: &PluginRef) -> Option<(&'a Entry, &'a Descriptor)> {
@@ -278,7 +302,7 @@ mod integration;
 mod print;
 pub mod repeat;
 pub mod sharing;
-pub use print::{freeze, freeze_all, freeze_ops};
+pub use print::{freeze, freeze_all, freeze_ops, unfreeze_ops};
 struct Insert {
     host: Mutex<Host>,
     initial: Vec<Parameter>,
@@ -434,7 +458,9 @@ impl engine::ExternalInsert for Insert {
         let n = samples.len();
         let mut input = [0.; 1024];
         let mut output = [0.; 1024];
-        if !self.schedule(first, n) {
+        // Dropping an event batch can strand a note. Latch the fault until
+        // a fresh host is installed, instead of playing stale voices.
+        if self.failed.load(Relaxed) || !self.schedule(first, n) {
             self.failed.store(true, Relaxed);
             samples.fill([0.; 2]);
             return !self.printing;
@@ -684,6 +710,13 @@ mod tests {
             drop(s);
             fs::write(&file, b"changed binary").unwrap();
             assert!(alujo_studio::export::verify(&root.join("receipt.json")).is_ok());
+            if let Some(key) = d.plugin.as_ref().unwrap().state.as_deref() {
+                let path = root.join(format!("assets/{key}.plugin"));
+                let bytes = fs::read(&path).unwrap();
+                fs::write(&path, b"damaged but hidden by a valid freeze").unwrap();
+                assert!(alujo_studio::export::verify(&root.join("receipt.json")).is_err());
+                fs::write(path, bytes).unwrap();
+            }
             let mut s = Store::open(&root, true).unwrap();
             assert_eq!(render(&s.project, false), wet);
             let key = &s.project.devices["dev_fx"].frozen.as_ref().unwrap().pcm;

@@ -221,6 +221,13 @@ impl Effect {
         })
     }
 
+    fn check_latency(&mut self) -> io::Result<()> {
+        let h = self.instance.plugin_handle();
+        if h.get_extension::<PluginLatency>().map_or(0, |l| l.get(&h)) != self.latency {
+            return Err(error("CLAP latency changed during processing"));
+        }
+        Ok(())
+    }
     fn describe(&mut self, d: &mut Descriptor) -> io::Result<()> {
         let h = self.instance.plugin_handle();
         d.latency = self.latency;
@@ -298,10 +305,13 @@ impl Stage for Effect {
             .ok_or_else(|| error("no plugin state"))?;
         match kind {
             SAVE => {
-                let mut bytes = vec![0; alujo_plugin_bridge::MAX_STATE];
+                let mut bytes = vec![0; alujo_plugin_bridge::MAX_STATE + 1];
                 let mut w = io::Cursor::new(bytes.as_mut_slice());
                 state.save(&h, &mut w).map_err(|_| error("save failed"))?;
                 let len = w.position() as usize;
+                if len > alujo_plugin_bridge::MAX_STATE {
+                    return Err(error("oversized CLAP state"));
+                }
                 bytes.truncate(len);
                 Ok(bytes)
             }
@@ -309,6 +319,7 @@ impl Stage for Effect {
                 state
                     .load(&h, &mut data)
                     .map_err(|_| error("restore failed"))?;
+                self.check_latency()?;
                 Ok(vec![])
             }
             _ => Err(error("unsupported control")),
@@ -404,6 +415,7 @@ impl Stage for Effect {
                 None,
             )
             .map_err(|_| error("plugin process failed"))?;
+        self.check_latency()?;
         let start = self.bus * scratch.len();
         if self.mono {
             scratch[..n].copy_from_slice(&self.buffers[..n]);

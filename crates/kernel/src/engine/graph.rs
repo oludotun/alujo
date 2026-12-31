@@ -403,7 +403,10 @@ impl Node {
                     self.mute_left -= 1;
                 }
                 if self.mute_gain != 1. {
-                    x = x.map(|v| v * self.mute_gain as f32)
+                    x = x.map(|v| v * self.mute_gain as f32);
+                    // The dry export was captured separately. A pre-FX send
+                    // still follows strip mute, like the other send taps.
+                    temp.dry[j] = temp.dry[j].map(|v| v * self.mute_gain as f32);
                 }
                 temp.pre[j] = x;
                 let time = frame.saturating_sub(self.output_delay);
@@ -1062,10 +1065,57 @@ impl Graph {
         if graph.frames.saturating_mul(ids.len()) > 125_000_000 {
             return Err(Error::new("E_RANGE", "freeze", "Freeze budget exceeded"));
         }
+        // Trace the requested taps backwards. Printing a track must not
+        // start unrelated processors, including those after the tap and
+        // effects on a source that only contributes a pre-FX send.
+        let edges = routes(p);
+        let listen = mix::Listen::new(p);
+        let mut demand = Map::<usize>::new();
+        let mut needs_dry = BTreeSet::new();
+        for n in graph.nodes.iter().rev() {
+            let tap = n
+                .chain
+                .iter()
+                .rposition(|i| ids.contains(&i.id))
+                .map(|i| i + 1);
+            let Some(count) = tap.max(demand.get(&n.id).copied()) else {
+                continue;
+            };
+            demand.insert(n.id.clone(), count);
+            let prefix = &n.chain[..count.min(n.chain.len())];
+            // A stereo freeze replaces its main input, but downstream
+            // detectors still need their sidechains. A simultaneous dry
+            // send also needs the original signal feeding the strip.
+            let replaced = n.pairs == 1
+                && prefix.iter().any(|i| i.frozen.is_some())
+                && !needs_dry.contains(&n.id);
+            for edge in &edges[&n.id] {
+                if (replaced && !matches!(edge.kind, Route::Side(_)))
+                    || !listen.carries(&n.id, edge)
+                {
+                    continue;
+                }
+                let extent = match &edge.kind {
+                    Route::Side(id)
+                        if !prefix.iter().any(|i| i.id == *id && i.frozen.is_none()) =>
+                    {
+                        continue;
+                    }
+                    Route::Send(id) if p.sends[id].before_fx => {
+                        needs_dry.insert(edge.from.clone());
+                        0
+                    }
+                    _ => usize::MAX,
+                };
+                let needed = demand.entry(edge.from.clone()).or_default();
+                *needed = (*needed).max(extent);
+            }
+        }
         let mut count = 0;
         for n in &mut graph.nodes {
             let node = &mut **n;
-            for i in &mut node.chain {
+            let extent = demand.get(&node.id).copied().unwrap_or(0);
+            for i in node.chain.iter_mut().take(extent) {
                 if let Some(ext) = &mut i.external {
                     let mut processor = bind(&i.id, &i.device)?;
                     if i.device.plugin.as_ref().is_some_and(|p| p.instrument) {

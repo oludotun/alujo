@@ -5,7 +5,7 @@
 
 **[Entry checks](phase-00.md#before-phase-4)** — Killing a host inside plugin processing must preserve native audio. [Passed on Windows x64](../results/phase4/README.md) with the two instrumented fixtures.
 
-[Windows offline implementation and outstanding acceptance checks](../results/phase4/printing.md)
+[Windows offline implementation](../results/phase4/printing.md) · [Review, regressions and outstanding acceptance checks](../results/phase4/review.md)
 
 ## Design
 

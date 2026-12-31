@@ -15,16 +15,29 @@ use std::{
 };
 
 pub fn atomic(path: &Path, data: &[u8]) -> Result<()> {
-    let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .open(&tmp)?;
-    file.write_all(data)?;
-    file.sync_all()?;
-    drop(file);
-    fs::rename(tmp, path)?;
+    // Rendering, preset import and checkpoint workers can publish the same
+    // asset concurrently. Never truncate another worker's temporary file.
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static SERIAL: AtomicUsize = AtomicUsize::new(0);
+    let (tmp, mut file) = loop {
+        let id = SERIAL.fetch_add(1, Ordering::Relaxed);
+        let tmp = path.with_extension(format!("tmp-{}-{id}", std::process::id()));
+        match OpenOptions::new().write(true).create_new(true).open(&tmp) {
+            Ok(file) => break (tmp, file),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e.into()),
+        }
+    };
+    let publish = (|| {
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if let Err(e) = publish {
+        let _ = fs::remove_file(tmp);
+        return Err(e.into());
+    }
     #[cfg(unix)]
     if let Some(dir) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         File::open(dir)?.sync_all()?;
@@ -265,6 +278,57 @@ impl Store {
         json!({"revision":self.revision(),"project_hash":self.project.hash(),"warnings":self.warnings})
     }
     pub fn check_assets(&self) -> Result<()> {
+        // An audible later freeze can hide damaged earlier prints and state.
+        // Verify the entire saved device library without loading any plugin.
+        let mut seen = std::collections::BTreeSet::new();
+        for d in self
+            .project
+            .devices
+            .values()
+            .chain(self.project.presets.values())
+        {
+            for (kind, key, limit) in [
+                (
+                    "plugin",
+                    d.plugin.as_ref().and_then(|r| r.state.as_deref()),
+                    1_048_576u64,
+                ),
+                (
+                    "freeze",
+                    d.frozen.as_ref().map(|f| f.pcm.as_str()),
+                    1_000_000_000,
+                ),
+            ] {
+                let Some(key) = key else { continue };
+                if !seen.insert((kind, key)) {
+                    continue;
+                }
+                if key.len() != 64 || !key.bytes().all(|v| v.is_ascii_hexdigit()) {
+                    return Err(verification("assets", "Invalid device asset key"));
+                }
+                let path = self.root.join("assets").join(format!("{key}.{kind}"));
+                if !path.is_file() || path.is_symlink() {
+                    return Err(Error::new("E_ASSET_MISSING", "assets", key));
+                }
+                let file = File::open(path)?;
+                let size = file.metadata()?.len();
+                if size > limit || (kind == "freeze" && (size == 0 || size % 8 != 0)) {
+                    return Err(verification(
+                        "assets",
+                        format!("Invalid {kind} asset size {key}"),
+                    ));
+                }
+                let mut digest = blake3::Hasher::new();
+                if std::io::copy(&mut file.take(limit + 1), &mut digest)? != size
+                    || digest.finalize().to_hex().as_str() != key
+                {
+                    return Err(verification(
+                        "assets",
+                        format!("Damaged {kind} asset {key}"),
+                    ));
+                }
+            }
+        }
         for (id, asset) in &self.project.assets {
             let path = self.root.join("assets").join(format!("{id}.wav"));
             if !path.is_file() {
@@ -818,6 +882,35 @@ impl Drop for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn verify_hidden_assets_and_concurrent_immutable_writes() {
+        let dir = std::env::temp_dir().join(format!("alujo-asset-review-{}", std::process::id()));
+        let mut s = Store::create(&dir, Project::default()).unwrap();
+        let bytes = [7u8; 4096];
+        let key = blake3::hash(&bytes).to_hex().to_string();
+        let path = dir.join(format!("assets/{key}.freeze"));
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| atomic(&path, &bytes).unwrap());
+            }
+        });
+        s.project.presets.insert(
+            "saved".into(),
+            Device {
+                kind: "utility".into(),
+                frozen: Some(Freeze {
+                    key: "b".repeat(64),
+                    pcm: key,
+                }),
+                ..Default::default()
+            },
+        );
+        s.check_assets().unwrap();
+        fs::write(&path, [0; 4096]).unwrap();
+        assert!(s.check_assets().is_err());
+        drop(s);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn preview_matches_committed_audio_and_skips_invalid_batches() {
         let dir = std::env::temp_dir().join(format!("alujo-preview-{}", std::process::id()));

@@ -1276,3 +1276,210 @@ fn pins_sends_and_printed_native_inserts_are_aligned() {
         assert!(p.validate().is_err());
     }
 }
+
+fn review_plugin(instrument: bool) -> Device {
+    Device {
+        kind: "plugin".into(),
+        plugin: Some(PluginRef {
+            instrument,
+            format: "clap".into(),
+            id: "review".into(),
+            name: "Review".into(),
+            binary: "a".repeat(64),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+#[test]
+fn review_freeze_only_opens_plugins_feeding_the_requested_tap() {
+    let f = Fixture::new("tap", vec![[0.125; 2]; 600]);
+    let mut p = f.project.clone();
+    p.tracks.insert(
+        "trk_src".into(),
+        Track {
+            chain: vec!["dev_missing".into()],
+            ..Default::default()
+        },
+    );
+    p.tracks.insert(
+        "trk_bus".into(),
+        Track {
+            chain: vec!["dev_tap".into(), "dev_after".into()],
+            ..Default::default()
+        },
+    );
+    p.clips.insert(
+        "clp_a".into(),
+        Clip {
+            track: "trk_src".into(),
+            content: "cnt_sound".into(),
+            length: PPQ / 20,
+            ..Default::default()
+        },
+    );
+    p.devices.insert("dev_missing".into(), review_plugin(false));
+    p.devices.insert("dev_after".into(), review_plugin(false));
+    p.devices.insert(
+        "dev_tap".into(),
+        Device {
+            kind: "utility".into(),
+            ..Default::default()
+        },
+    );
+    p.sends.insert(
+        "snd_bus".into(),
+        Send {
+            from: "trk_src".into(),
+            to: "trk_bus".into(),
+            before_fx: true,
+            ..Default::default()
+        },
+    );
+    let print = |p: &Project| {
+        Graph::print(
+            p,
+            &f.root,
+            &std::collections::BTreeSet::from(["dev_tap".into()]),
+            |id, _| Err(Error::new("E_VERIFY", id, "missing")),
+        )
+    };
+    assert_eq!(print(&p).unwrap()["dev_tap"][30], [0.125; 2]);
+    p.tracks.get_mut("trk_src").unwrap().mute = true;
+    assert!(print(&p).unwrap()["dev_tap"].iter().all(|x| *x == [0.; 2]));
+    p.tracks.get_mut("trk_src").unwrap().mute = false;
+    p.sends.get_mut("snd_bus").unwrap().before_fx = false;
+    assert!(print(&p).is_err());
+    p.devices.insert(
+        "dev_first".into(),
+        Device {
+            kind: "utility".into(),
+            ..Default::default()
+        },
+    );
+    p.tracks
+        .get_mut("trk_bus")
+        .unwrap()
+        .chain
+        .insert(0, "dev_first".into());
+    let bytes = vec![
+        0;
+        p.tempo_map()
+            .unwrap()
+            .frame_at(alujo_time::Tick(p.end_tick()))
+            .0 as usize
+            * 8
+    ];
+    let pcm = blake3::hash(&bytes).to_hex().to_string();
+    fs::write(f.root.join(format!("assets/{pcm}.freeze")), bytes).unwrap();
+    let key = p.freeze_key();
+    p.devices.get_mut("dev_first").unwrap().frozen = Some(Freeze { key, pcm });
+    assert!(print(&p).is_ok());
+    let detector = p.devices.get_mut("dev_tap").unwrap();
+    detector.kind = "compressor".into();
+    detector.sidechain = Some("trk_src".into());
+    let key = p.freeze_key();
+    p.devices
+        .get_mut("dev_first")
+        .unwrap()
+        .frozen
+        .as_mut()
+        .unwrap()
+        .key = key;
+    let err = print(&p).unwrap_err();
+    assert_eq!(err.path, "dev_missing");
+}
+#[test]
+fn review_hosted_notes_ignore_bypassed_native_voice() {
+    struct Voice(bool);
+    impl ExternalInsert for Voice {
+        fn notes(&mut self, notes: &[PluginNote]) {
+            self.0 = !notes.is_empty()
+        }
+        fn process(&mut self, _: i64, frames: &mut [Stereo]) -> bool {
+            if self.0 {
+                frames.fill([0.125; 2]);
+            }
+            true
+        }
+    }
+    let mut p = Project::default();
+    p.tracks.insert(
+        "trk_src".into(),
+        Track {
+            chain: vec!["dev_host".into(), "dev_native".into()],
+            ..Default::default()
+        },
+    );
+    p.devices.insert("dev_host".into(), review_plugin(true));
+    p.devices.insert(
+        "dev_native".into(),
+        Device {
+            bypass: true,
+            ..Default::default()
+        },
+    );
+    p.contents.insert(
+        "cnt_notes".into(),
+        Content {
+            notes: Map::from([(
+                "not_a".into(),
+                Note {
+                    length: PPQ / 2,
+                    ..Default::default()
+                },
+            )]),
+            ..Default::default()
+        },
+    );
+    p.clips.insert(
+        "clp_a".into(),
+        Clip {
+            track: "trk_src".into(),
+            content: "cnt_notes".into(),
+            length: PPQ,
+            ..Default::default()
+        },
+    );
+    let mut live = Live::hosted(&p, std::path::Path::new("."), [0, PPQ], None, |_, _| {
+        Some(Box::new(Voice(false)))
+    })
+    .unwrap();
+    let mut data = [[0.; 2]; 128];
+    assert_eq!(live.pull(&mut data), 128);
+    assert_eq!(data[0], [0.125; 2]);
+    let mut bypass = p.clone();
+    bypass.devices.get_mut("dev_host").unwrap().bypass = true;
+    bypass.tracks.get_mut("trk_src").unwrap().chain.pop();
+    bypass.devices.remove("dev_native");
+    assert!(
+        render(&bypass, std::path::Path::new("."), false)
+            .unwrap()
+            .master
+            .iter()
+            .all(|s| *s == [0.; 2])
+    );
+    bypass
+        .devices
+        .insert("dev_native".into(), Device::default());
+    bypass
+        .tracks
+        .get_mut("trk_src")
+        .unwrap()
+        .chain
+        .push("dev_native".into());
+    assert!(
+        render(&bypass, std::path::Path::new("."), false)
+            .unwrap()
+            .master
+            .iter()
+            .any(|s| *s != [0.; 2])
+    );
+    // Source devices are compiled separately. They cannot serve as a
+    // frozen insert boundary that silently skips an earlier effect.
+    p.devices.get_mut("dev_native").unwrap().frozen = Some(Freeze {
+        key: "a".repeat(64),
+        pcm: "b".repeat(64),
+    });
+    assert!(p.validate().is_err());
+}

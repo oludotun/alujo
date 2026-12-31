@@ -57,6 +57,7 @@ $env:ALUJO_TEST_SYNTH = "$PWD/target/polysynth.clap"
 $env:ALUJO_TEST_CLAP = "$PWD/target/gain.clap"
 $env:ALUJO_TEST_VST3 = "$PWD/target/gain.vst3"
 $env:ALUJO_TEST_VST_STATE = python plugins/state_fixture.py
+$env:ALUJO_TEST_LATENCY = python plugins/state_fixture.py --variant latency
 $env:ALUJO_TEST_OFFSETS = python plugins/fixture.py
 $env:ALUJO_TEST_STALLED_CLAP = Join-Path (python lab/midcall_fixtures.py) 'gain.clap'
 cargo test --manifest-path plugins/Cargo.toml --locked --release -p alujo-plugin-host --test gain -- --ignored --nocapture --test-threads=1

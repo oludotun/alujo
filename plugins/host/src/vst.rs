@@ -189,6 +189,7 @@ impl IHostApplicationTrait for Application {
 }
 
 struct Instance {
+    latency: u32,
     instrument: bool,
     outputs: usize,
     bus: usize,
@@ -248,6 +249,7 @@ impl Instance {
         unsafe {
             check(component.initialize(context))?;
             let mut x = Self {
+                latency: 0,
                 instrument: false,
                 outputs: 1,
                 bus: p.bus,
@@ -335,9 +337,8 @@ impl Instance {
             }
             check(x.component.setActive(1))?;
             x.active = true;
-            if p.expected_latency
-                .is_some_and(|v| x.processor.getLatencySamples() != v)
-            {
+            x.latency = x.processor.getLatencySamples();
+            if p.expected_latency.is_some_and(|v| x.latency != v) {
                 return Err(error("uncompensated VST3 latency"));
             }
             let r = x.processor.setProcessing(1);
@@ -347,6 +348,13 @@ impl Instance {
             }
             Ok(x)
         }
+    }
+    fn check_latency(&self) -> io::Result<()> {
+        // SAFETY: processor is active, called serially on the host thread.
+        if unsafe { self.processor.getLatencySamples() } != self.latency {
+            return Err(error("VST3 latency changed during processing"));
+        }
+        Ok(())
     }
     fn describe(&self, d: &mut Descriptor) -> io::Result<()> {
         d.instrument = self.instrument;
@@ -516,6 +524,7 @@ impl Stage for Instance {
                 stream::restore(controller, |s| c.setState(s))?;
             }
         }
+        self.check_latency()?;
         Ok(vec![])
     }
     fn process(
@@ -578,6 +587,7 @@ impl Stage for Instance {
         };
         // SAFETY: both wrappers and both independent stereo buffers live through process.
         unsafe { check(self.processor.process(&mut block))? }
+        self.check_latency()?;
         replies.collect(stage, feedback)?;
         scratch.copy_from_slice(&self.buffers[self.bus * 2 * n..(self.bus + 1) * 2 * n]);
         if scratch.iter().any(|x| !x.is_finite()) {

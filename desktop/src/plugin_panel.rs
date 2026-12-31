@@ -105,6 +105,8 @@ impl Panel {
                 plugins::discover(&path, 0, &mut files)?
             }
             let mut failed = 0;
+            let mut skipped = 0;
+            let mut reason = String::new();
             for file in &files {
                 match plugins::scan(file, &mut db, retry) {
                     Ok(e) => {
@@ -114,12 +116,15 @@ impl Panel {
                         }
                     }
                     Err(e) => {
-                        return Err(std::io::Error::other(format!("{} · {e}", file.display())));
+                        skipped += 1;
+                        if reason.is_empty() {
+                            reason = format!(" · {} · {e}", file.display())
+                        }
                     }
                 }
             }
             let _ = tx.send(Update::Message(format!(
-                "{} files checked · {failed} blocked",
+                "{} files · {failed} blocked · {skipped} unreadable{reason}",
                 files.len()
             )));
             Ok(())

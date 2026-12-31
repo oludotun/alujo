@@ -332,3 +332,35 @@ fn polysynth_note_offsets_and_release() {
     }
     assert!(play(&[]).iter().all(|x| x.abs() < 1e-5));
 }
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires ALUJO_TEST_LATENCY with the dynamic VST3 fixture"]
+fn rejects_uncompensated_latency_changes() {
+    let mut p = plan("ALUJO_TEST_LATENCY", 128, 1);
+    let desc = Host::scan(Path::new(EXE), &p.chain[0].path)
+        .unwrap()
+        .remove(0);
+    p.chain[0].id = desc.id;
+    p.chain[0].expected_latency = Some(desc.latency);
+    assert_eq!(desc.latency, 0);
+    let mut h = Host::start(Path::new(EXE), p.clone(), Mode::Direct, LOAD).unwrap();
+    let state = [8u32.to_le_bytes().as_slice(), &0.5f64.to_le_bytes()].concat();
+    assert!(
+        h.restore(&state).is_err(),
+        "state shifted latency by 37 frames"
+    );
+    let mut h = Host::start(Path::new(EXE), p, Mode::Direct, LOAD).unwrap();
+    let mut out = [1.; 256];
+    let event = Parameter {
+        frame: 0,
+        stage: 0,
+        id: 0,
+        value: 0.5,
+    };
+    let status = h
+        .process(&[1.; 256], &[event], &mut out, Instant::now() + WAIT)
+        .unwrap();
+    assert_ne!(status, Status::Processed);
+    assert_eq!(out, [0.; 256]);
+}

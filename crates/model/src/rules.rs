@@ -376,11 +376,12 @@ impl Project {
                 }
                 if let Some(f) = &d.frozen {
                     check(
-                        [&f.key, &f.pcm].iter().all(|s| {
-                            s.len() == 64
-                                && s.bytes()
-                                    .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase())
-                        }),
+                        !matches!(d.kind.as_str(), "synth" | "drums" | "sampler")
+                            && [&f.key, &f.pcm].iter().all(|s| {
+                                s.len() == 64
+                                    && s.bytes()
+                                        .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase())
+                            }),
                         key,
                         "Invalid freeze digest",
                     )?;

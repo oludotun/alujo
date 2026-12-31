@@ -52,6 +52,12 @@ def build(variant="stable"):
     if variant == "fails":
         code = code.replace("self.gain.store(u64::from_le_bytes(bits), Ordering::Relaxed);",
                             "if n == 8 { return kResultFalse; }")
+    if variant == "latency":
+        a = code.index("    unsafe fn getLatencySamples(")
+        b = code.index("\n    }", a)
+        code = (code[:a] + "    unsafe fn getLatencySamples(&self) -> u32 {\n"
+                "        if self.gain.load(Ordering::Relaxed) == 1.0f64.to_bits() { 0 } else { 37 }"
+                + code[b:])
     if variant == "crash":
         code = code.replace("fn GetPluginFactory() -> *mut IPluginFactory {",
                             "fn GetPluginFactory() -> *mut IPluginFactory { std::process::exit(7);")
@@ -63,5 +69,5 @@ def build(variant="stable"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--variant", choices=("stable", "varies", "fails", "crash"), default="stable")
+    parser.add_argument("--variant", choices=("stable", "varies", "fails", "crash", "latency"), default="stable")
     print(build(parser.parse_args().variant))

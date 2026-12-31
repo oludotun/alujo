@@ -6,7 +6,7 @@ const RATE: u32 = 48000;
 const LEN: usize = 480000;
 
 pub fn identity(e: &Entry, d: &Descriptor) -> String {
-    blake3::hash(format!("v3/{}/{}/{}", e.format, e.hash, d.id).as_bytes())
+    blake3::hash(format!("v4/{}/{}/{}", e.format, e.hash, d.id).as_bytes())
         .to_hex()
         .to_string()
 }
@@ -144,7 +144,7 @@ fn measure(e: &Entry, info: &Descriptor) -> io::Result<Value> {
         if info.state {
             let restored = probe(&db, &d, true, true)?;
             restore = compare(&a, &restored);
-            if !varies && restore["equal"] != true {
+            if change["equal"] == true && restore["equal"] != true {
                 return Err(io::Error::other(
                     "Restored audio differs from stable edited reference",
                 ));

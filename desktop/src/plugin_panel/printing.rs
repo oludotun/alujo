@@ -37,6 +37,21 @@ fn prepare(
             .chain
     };
     if action == Action::Track {
+        if p.tracks.get(track).is_some_and(|t| t.channels > 2) {
+            // One stereo asset cannot represent every destination. Keep
+            // every stage so a later bus tap needs no installed plugin.
+            let ids: BTreeSet<_> = chain
+                .iter()
+                .filter(|id| {
+                    let d = &p.devices[*id];
+                    !d.bypass && !matches!(d.kind.as_str(), "synth" | "sampler" | "drums")
+                })
+                .cloned()
+                .collect();
+            if !ids.is_empty() {
+                return Ok(plugins::freeze_ops(p, &plugins::freeze(root, p, &ids)?));
+            }
+        }
         if let Some(id) = chain.iter().rev().find(|id| {
             !p.devices[*id].bypass
                 && !matches!(p.devices[*id].kind.as_str(), "synth" | "drums" | "sampler")
@@ -172,7 +187,7 @@ impl App {
                         self.submit_at(
                             "device_settings",
                             base,
-                            vec![json!({"op":"device.update","id":id,"value":{"frozen":null}})],
+                            plugins::unfreeze_ops(&self.client.project, &id),
                         );
                     }
                 }
