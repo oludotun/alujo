@@ -10,6 +10,8 @@ Alujo is an open-source digital audio workstation in development. The headless s
 
 Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first project opens with a 16-bar beat template. Click steps in the Channel rack, press Space and use **Alt+I** for the collapsible Inspector. The app remembers the Inspector’s width and visibility. [Phase 2 results and remaining checks](docs/results/phase2/README.md) · [Desktop guide](desktop/README.md) · [Audio tests](desktop/AUDIO.md) · [Connect MCP](desktop/IPC.md)
 
+The [Phase 3 desktop preview](desktop/README.md#record-standalone-audio-phase-3-preview) adds multi-input take recovery, grouped comping, audio and time edits, warp, retrospective capture and portable project copies. See the [software checks and remaining hardware tests](docs/results/phase3/README.md).
+
 ## Compare the earlier UI prototypes
 
 On Windows, double-click [Check Alujo UI.cmd](Check%20Alujo%20UI.cmd) from a local checkout. The [walkthrough](lab/ui-checks.md) covers opening both prototypes, checking input and saving observations. The [ZBook report](docs/results/phase0/zbook.md) separates automated measurements from human checks.

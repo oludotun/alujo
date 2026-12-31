@@ -50,6 +50,8 @@ def notices(dest, metadata):
     (dest / "DEPENDENCIES.txt").write_text("\n".join(sorted(items)) + "\n", encoding="utf-8")
     for src in ("LICENSE", "LICENSE-APACHE", "LICENSE-MIT"):
         shutil.copyfile(BASE.parent / src, dest / f"{src}.txt")
+    for path in (BASE.parent / "crates/analysis/notices").glob("Signalsmith-*.txt"):
+        shutil.copyfile(path, dest / path.name)
     libm = BASE.parent / "vendor/alujo-libm"
     for path in libm.glob("LICENSE*"):
         shutil.copyfile(path, dest / f"ALUJO-LIBM-{path.name}")

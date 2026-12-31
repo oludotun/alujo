@@ -91,16 +91,20 @@ struct Event {
 
 #[derive(Clone, Copy)]
 struct Fade {
-    start: usize,
+    start: i64,
     end: usize,
     fade_in: usize,
     fade_out: usize,
+    shape: u8,
 }
 impl Fade {
     fn gain(self, frame: usize) -> f64 {
         let mut v = 1.;
         if self.fade_in != 0 {
-            v = min(v, (frame - self.start) as f64 / self.fade_in as f64);
+            v = min(
+                v,
+                (frame as i64 - self.start).max(0) as f64 / self.fade_in as f64,
+            );
         }
         if self.fade_out != 0 {
             v = min(
@@ -108,12 +112,18 @@ impl Fade {
                 self.end.saturating_sub(frame) as f64 / self.fade_out as f64,
             );
         }
-        v
+        match self.shape {
+            1 => sin(v * TAU * 0.25),
+            2 => v * v,
+            3 => v * v * (3. - 2. * v),
+            _ => v,
+        }
     }
 }
 
 struct Sample {
-    data: Arc<Vec<Stereo>>,
+    data: Arc<stream::Pcm>,
+    line: Arc<Vec<(i64, f64)>>,
     start: usize,
     end: usize,
     step: f64,
@@ -224,6 +234,8 @@ impl Drum {
 
 #[derive(Clone)]
 struct Playing {
+    last: [f64; 2],
+    missing: usize,
     index: usize,
     osc: Option<synth::Voice>,
     level: f64,
@@ -282,11 +294,46 @@ impl Playing {
                 };
                 let pos = max(s.start as f64, pos) - s.start as f64;
                 let lp = looped.map(|(a, b)| (a - s.start, b - s.start));
-                let mut samples = if s.step == 1. {
-                    s.data[s.start + pos as usize].map(f64::from)
-                } else {
-                    sinc(&s.data[s.start..s.end], pos, s.step, lp, self.looped)
+                let mut missed = false;
+                let mut sample = |i: usize| {
+                    if i >= s.end - s.start {
+                        return None;
+                    }
+                    let v = s.data.sample(s.start + i, s.reverse);
+                    missed |= v.is_none();
+                    v
                 };
+                let mut samples = if s.step == 1. {
+                    sample(pos as usize).unwrap_or_default().map(f64::from)
+                } else {
+                    sinc_with(pos, s.step, lp, self.looped, sample)
+                };
+                if missed {
+                    if self.missing == 0 {
+                        s.data.miss();
+                    }
+                    self.missing = (self.missing + 1).min(32);
+                    samples = self.last.map(|x| x * (32 - self.missing) as f64 / 32.);
+                } else {
+                    self.last = samples;
+                    if self.missing > 0 {
+                        self.missing -= 1;
+                        samples = samples.map(|x| x * (32 - self.missing) as f64 / 32.);
+                    }
+                }
+                if !s.line.is_empty() {
+                    let frame = frame as i64;
+                    let index = s.line.partition_point(|(t, _)| *t <= frame);
+                    let (a, x) = s.line[index.saturating_sub(1)];
+                    let (b, y) = s.line.get(index).copied().unwrap_or((a, x));
+                    let g = if b > a {
+                        x + (y - x) * (frame - a) as f64 / (b - a) as f64
+                    } else {
+                        x
+                    };
+                    samples[0] *= g;
+                    samples[1] *= g;
+                }
                 self.pos += s.step;
                 if let Some(env) = s.env {
                     let gain = env.tick(&mut self.level, age, released);
@@ -417,6 +464,8 @@ impl Source {
             self.active.remove(victim);
         }
         self.active.push(Playing {
+            last: [0.; 2],
+            missing: 0,
             index,
             osc,
             level: 0.,
@@ -494,14 +543,31 @@ impl Source {
     }
 }
 
+pub(super) fn streamable(p: &Project, asset: &str) -> bool {
+    p.assets
+        .get(asset)
+        .is_some_and(|a| a.frames > p.sample_rate as usize * 2)
+        && !p
+            .contents
+            .values()
+            .any(|c| c.asset.as_deref() == Some(asset) && c.warp.is_some())
+}
 fn request(
-    cache: &mut Map<Arc<Vec<Stereo>>>,
+    cache: &mut stream::Bank,
     root: &Path,
     asset: &str,
     project: &Project,
-) -> Result<Arc<Vec<Stereo>>> {
-    if let Some(data) = cache.get(asset) {
+) -> Result<Arc<stream::Pcm>> {
+    if let Some(data) = cache.files.get(asset) {
         return Ok(data.clone());
+    }
+    if streamable(project, asset) {
+        return cache.load(
+            &root.join("assets").join(format!("{asset}.wav")),
+            asset,
+            project.sample_rate,
+            project.assets[asset].frames,
+        );
     }
     let (actual_rate, pcm) = crate::audio::read(&root.join("assets").join(format!("{asset}.wav")))
         .map_err(|e| Error::new("E_ASSET_MISSING", asset, e.message))?;
@@ -519,8 +585,8 @@ fn request(
             "PCM length, digest or sample rate differs",
         ));
     }
-    let arc = Arc::new(pcm);
-    cache.insert(asset.into(), arc.clone());
+    let arc = stream::Pcm::memory(pcm);
+    cache.files.insert(asset.into(), arc.clone());
     Ok(arc)
 }
 
@@ -554,9 +620,11 @@ pub(super) fn compile(
     map: &TempoMap,
     root: &Path,
     clock: &graph::control::TempoClock,
+    cache: &mut stream::Bank,
+    origin: usize,
 ) -> Result<Map<Source>> {
     let rate = project.sample_rate as f64;
-    let mut cache = Map::new();
+
     let mut event_budget = 500_000;
     let mut expr_budget = 2_000_000;
     let mut work_budget = 32_000_000usize;
@@ -603,16 +671,42 @@ pub(super) fn compile(
         {
             let data = &project.contents[&clip.content];
             let end = clip.at + clip.length;
-            let fade = Fade {
-                start: frame(clip.at),
-                end: frame(end),
-                fade_in: frame(clip.at + clip.fade_in.min(clip.length)) - frame(clip.at),
-                fade_out: frame(end) - frame(end - clip.fade_out.min(clip.length)),
+            let [left, right] = clip
+                .audio
+                .as_ref()
+                .and_then(|e| e.fade_trim)
+                .unwrap_or_default();
+            let start_tick = clip.at - left;
+            let end_tick = end + right;
+            let duration = end_tick - start_tick;
+            let absolute = |tick| map.frame_at(Tick(tick)).0;
+            let mut fade = Fade {
+                shape: clip.audio.as_ref().map_or(0, |a| a.shape),
+                start: absolute(start_tick),
+                end: frame(end_tick),
+                fade_in: (absolute(start_tick + clip.fade_in.min(duration)) - absolute(start_tick))
+                    .max(0) as usize,
+                fade_out: (absolute(end_tick) - absolute(end_tick - clip.fade_out.min(duration)))
+                    .max(0) as usize,
             };
             let step = clip.loop_ticks.unwrap_or(clip.length);
             let shift = clip.loop_ticks.map_or(clip.offset, |l| clip.offset % l);
             let mut base = clip.at - shift;
-            let gain = db(clip.gain_db);
+            let gain = db(clip.gain_db)
+                * if clip.audio.as_ref().is_some_and(|a| a.invert) {
+                    -1.
+                } else {
+                    1.
+                };
+            let delay = clip.audio.as_ref().map_or(0, |a| a.delay as usize);
+            fade.start += delay as i64;
+            let line = Arc::new(
+                clip.audio
+                    .iter()
+                    .flat_map(|a| &a.line)
+                    .map(|p| (absolute(clip.at + p.at) + delay as i64, db(p.value)))
+                    .collect::<Vec<_>>(),
+            );
             // Reject pathological loop and region products before expansion.
             // Bound even completely muted or out-of-range event scans.
             let loops = if clip.loop_ticks.is_some() {
@@ -639,11 +733,48 @@ pub(super) fn compile(
                 };
                 let begin = base.max(clip.at);
                 if let Some(asset) = &data.asset {
-                    let pcm = request(&mut cache, root, asset, project)?;
+                    let pcm = request(cache, root, asset, project)?;
+                    let warp = data
+                        .warp
+                        .as_ref()
+                        .map(|w| w.resolve(map, base))
+                        .transpose()?;
+                    let pcm = if let Some(w) = &warp {
+                        let mut h = blake3::Hasher::new();
+                        for pair in &w.markers {
+                            h.update(&(pair[1] as u64).to_le_bytes());
+                        }
+                        let key = format!("warp/{}/{}", clip.content, h.finalize());
+                        if let Some(v) = cache.files.get(&key) {
+                            v.clone()
+                        } else {
+                            cache.warp_budget = cache
+                                .warp_budget
+                                .checked_sub(w.markers.last().unwrap()[1])
+                                .ok_or_else(|| {
+                                    Error::new(
+                                        "E_RANGE",
+                                        "warp",
+                                        "Warped PCM exceeds sample budget",
+                                    )
+                                })?;
+                            let stretched = stream::Pcm::memory(crate::audio::warp::stretch(
+                                &pcm.ram,
+                                project.sample_rate,
+                                w,
+                            )?);
+                            cache.files.insert(key, stretched.clone());
+                            stretched
+                        }
+                    } else {
+                        pcm
+                    };
                     let offset =
                         (map.frame_at(Tick(begin)).0 - map.frame_at(Tick(base)).0) as usize;
-                    let mut end_frame = data.end_frame.unwrap_or(pcm.len()).min(pcm.len());
-                    let mut start_frame = data.start_frame;
+                    let offset = offset.saturating_sub(delay);
+                    let dst = |f| warp.as_ref().map_or(f, |w| w.destination(f));
+                    let mut end_frame = data.end_frame.map_or(pcm.len(), dst).min(pcm.len());
+                    let mut start_frame = dst(data.start_frame);
                     if data.reverse {
                         end_frame = end_frame.saturating_sub(offset);
                     } else {
@@ -653,7 +784,11 @@ pub(super) fn compile(
                         output.entry(track_id.clone()).or_default().add(
                             &mut event_budget,
                             Event {
-                                start: frame(begin),
+                                start: frame(begin)
+                                    + delay.saturating_sub(
+                                        (map.frame_at(Tick(begin)).0 - map.frame_at(Tick(base)).0)
+                                            as usize,
+                                    ),
                                 off: frame(stop),
                                 velocity: gain,
                                 key: 0.,
@@ -663,6 +798,7 @@ pub(super) fn compile(
                                 fade,
                                 kind: Kind::Sample(Sample {
                                     data: pcm,
+                                    line: line.clone(),
                                     start: start_frame,
                                     end: end_frame,
                                     step: exp2(clip.transpose as f64 / 12.),
@@ -764,7 +900,7 @@ pub(super) fn compile(
                     if track.mute && r.bus.is_some() {
                         continue;
                     }
-                    let data = request(&mut cache, root, &r.asset, project)?;
+                    let data = request(cache, root, &r.asset, project)?;
                     let end = r.end.unwrap_or(data.len()).min(data.len());
                     if r.start >= end {
                         return Err(Error::new(
@@ -794,6 +930,7 @@ pub(super) fn compile(
                         16.,
                     ));
                     let sample = Sample {
+                        line: Arc::default(),
                         data,
                         start: r.start,
                         end,
@@ -832,7 +969,119 @@ pub(super) fn compile(
             .reserve_exact(src.events.len().min(if only_synth { 16 } else { 128 }));
         src.events.sort_by_key(|e| e.start);
     }
+    for source in output.values() {
+        for event in &source.events {
+            if let Kind::Sample(s) = &event.kind
+                && event.off > origin
+                && event.start <= origin + rate as usize / 2
+            {
+                let shift = (origin.saturating_sub(event.start) as f64 * s.step) as usize;
+                let at = if s.reverse {
+                    s.end.saturating_sub(shift + 1)
+                } else {
+                    s.start.saturating_add(shift)
+                };
+                cache.prime(&s.data, at, s.reverse)?;
+            }
+        }
+    }
     Ok(output)
+}
+
+/// Worker-thread random access to the audible clip before track inserts and
+/// faders. Muted take lanes can still be inspected. Positions are clip-local.
+pub struct ClipReader {
+    source: Source,
+    start: usize,
+    frames: usize,
+    cursor: usize,
+    rate: u32,
+    misses: Arc<std::sync::atomic::AtomicUsize>,
+}
+impl ClipReader {
+    pub fn open(project: &Project, root: &Path, id: &str) -> Result<Self> {
+        let _fp = alujo_dsp::environment::AudioFp::enter();
+        let bad = || {
+            Error::new(
+                "E_RANGE",
+                id,
+                "Expected an audio clip with a registered asset",
+            )
+        };
+        let mut clip = project.clips.get(id).ok_or_else(bad)?.clone();
+        let content = project.contents.get(&clip.content).ok_or_else(bad)?;
+        let key = content.asset.as_ref().ok_or_else(bad)?;
+        let asset = project.assets.get(key).ok_or_else(bad)?;
+        let mut single = Project {
+            sample_rate: project.sample_rate,
+            tempo: project.tempo.clone(),
+            ..Default::default()
+        };
+        clip.mute = false;
+        let track = clip.track.clone();
+        single.tracks.insert(
+            track.clone(),
+            Track {
+                kind: "audio".into(),
+                ..Default::default()
+            },
+        );
+        single
+            .contents
+            .insert(clip.content.clone(), content.clone());
+        single.assets.insert(key.clone(), asset.clone());
+        single.clips.insert(id.to_owned(), clip.clone());
+        single.validate()?;
+        let map = single.tempo_map()?;
+        let start = map.frame_at(Tick(clip.at)).0 as usize;
+        let frames = (map.frame_at(Tick(clip.at + clip.length)).0 as usize).saturating_sub(start);
+        let clock = graph::control::TempoClock::new(&single, &map);
+        let mut bank = stream::Bank::new(false);
+        bank.warp_budget = 125_000_000usize.saturating_sub(asset.frames);
+        let source = compile(&single, &map, root, &clock, &mut bank, start)?
+            .remove(&track)
+            .unwrap_or_default();
+        Ok(Self {
+            source,
+            start,
+            frames,
+            cursor: 0,
+            rate: single.sample_rate,
+            misses: bank.misses,
+        })
+    }
+    pub fn frames(&self) -> usize {
+        self.frames
+    }
+    pub fn read(&mut self, start: usize, out: &mut [Stereo]) -> Result<usize> {
+        let _fp = alujo_dsp::environment::AudioFp::enter();
+        let n = out.len().min(self.frames.saturating_sub(start));
+        out[n..].fill([0.; 2]);
+        if n == 0 {
+            return Ok(0);
+        }
+        let rate = f64::from(self.rate);
+        if self.cursor != start {
+            self.source.next = 0;
+            self.source.active.clear();
+            self.source.chase(self.start + start, rate);
+        }
+        for (j, x) in out[..n].iter_mut().enumerate() {
+            *x = self
+                .source
+                .tick(self.start + start + j, rate)
+                .map(|s| s as f32);
+        }
+        self.cursor = start + n;
+        if self.misses.load(std::sync::atomic::Ordering::Relaxed) != 0 {
+            return Err(Error::new(
+                "E_VERIFY",
+                "clip",
+                "Failed to read verified clip data",
+            ));
+        }
+        Ok(n)
+    }
 }
 
 #[cfg(test)]

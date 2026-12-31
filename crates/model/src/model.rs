@@ -120,12 +120,95 @@ record!(Track{
     #[serde(skip_serializing_if="hard_right")] pan_right:f64=1.,
     parent:Option<String> =None,armed:bool=false,monitor:String="off".into(),channels:u8=2
 });
+record!(AudioEdit{
+    #[serde(skip_serializing_if="Option::is_none")] fade_trim:Option<[i64;2]> =None,
+    invert:bool=false,shape:u8=0,line:Vec<Point> =vec![],delay:u32=0,
+    group:String=String::new(),take:u32=0,lane:bool=false
+});
+fn zero_cents(x: &i32) -> bool {
+    *x == 0
+}
+fn disabled(x: &bool) -> bool {
+    !*x
+}
+record!(Warp{
+    #[serde(skip_serializing_if="zero_cents")] pitch_cents:i32=0,
+    #[serde(skip_serializing_if="zero_cents")] formant_cents:i32=0,
+    #[serde(skip_serializing_if="disabled")] preserve_formants:bool=false,
+    #[serde(skip_serializing_if="disabled")] transients:bool=false,
+    #[serde(skip_serializing_if="Vec::is_empty")] ticks:Vec<i64> =vec![],
+    mode:String="resample".into(),markers:Vec<[usize;2]> =vec![]
+});
+impl Warp {
+    /// Tick anchors are relative to the untrimmed clip start. Empty ticks
+    /// preserve the frame-locked interpretation of earlier project files.
+    pub fn resolve(&self, map: &TempoMap, origin: i64) -> Result<Self> {
+        let mut w = self.clone();
+        if !w.ticks.is_empty() {
+            if w.ticks.len() != w.markers.len() {
+                return Err(Error::new("E_RANGE", "warp", "Missing marker ticks"));
+            }
+            let start = map.frame_at(Tick(origin)).0;
+            for (pair, &tick) in w.markers.iter_mut().zip(&w.ticks) {
+                pair[1] =
+                    (map.frame_at(Tick(origin.saturating_add(tick))).0 - start).max(0) as usize;
+            }
+            if w.markers.windows(2).any(|m| m[0][1] >= m[1][1])
+                || w.markers.last().is_none_or(|m| m[1] > 67_108_864)
+            {
+                return Err(Error::new(
+                    "E_RANGE",
+                    "warp",
+                    "Tempo collapses adjacent markers or exceeds the stretch limit",
+                ));
+            }
+            w.ticks.clear();
+        }
+        Ok(w)
+    }
+    pub fn destination(&self, frame: usize) -> usize {
+        let i = self.markers.partition_point(|m| m[0] <= frame);
+        if i == 0 {
+            return 0;
+        }
+        let [a, b] = self.markers[i - 1];
+        let Some(&[x, y]) = self.markers.get(i) else {
+            return b;
+        };
+        b + (((frame - a) as u64 * (y - b) as u64 + (x - a) as u64 / 2) / (x - a) as u64) as usize
+    }
+}
 record!(Clip{
+    #[serde(skip_serializing_if="Option::is_none")] audio:Option<AudioEdit> =None,
     track:String=String::new(), content:String=String::new(),at:i64=0,length:i64=PPQ*4,
     offset:i64=0,loop_ticks:Option<i64> =None, gain_db:f64=0.,transpose:i32=0,
     fade_in:i64=0,fade_out:i64=0,mute:bool=false,name:String=String::new()
 });
+impl Clip {
+    /// Split without restarting the original fades or moving envelope anchors.
+    pub fn section(&self, a: i64, b: i64) -> Self {
+        let mut piece = self.clone();
+        let left = a - self.at;
+        let right = self.at + self.length - b;
+        piece.at = a;
+        piece.offset += left;
+        piece.length = b - a;
+        if self.fade_in > 0 || self.fade_out > 0 {
+            let audio = piece.audio.get_or_insert_default();
+            let trim = audio.fade_trim.get_or_insert([0, 0]);
+            trim[0] += left;
+            trim[1] += right;
+        }
+        if let Some(audio) = piece.audio.as_mut() {
+            for pt in &mut audio.line {
+                pt.at -= left;
+            }
+        }
+        piece
+    }
+}
 record!(Content{
+    #[serde(skip_serializing_if="Option::is_none")] warp:Option<Warp> =None,
     notes:Map<Note> =Map::new(),asset:Option<String> =None,reverse:bool=false,start_frame:usize=0,
     end_frame:Option<usize> =None,cc:Map<Vec<Point>> =Map::new()
 });

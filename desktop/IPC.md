@@ -67,6 +67,12 @@ Keep mine resubmits those operations at the revision that reported the
 conflict. A further overlap can conflict again. Choosing Keep theirs drops
 the pending request.
 
+## Desktop recording
+
+Playback status may include `callback_anchor` as a pair of Unix nanoseconds and the corresponding project frame. With repeat enabled, `cycle` contains the start and exclusive end frames. These local estimates are optional. A client should ignore absent, stale, preview or mismatched-rate observations.
+
+The desktop submits `record.commit` with a session ID, base revision and placement parameters. There is no microphone start command on the bridge. The engine accepts a completed or interrupted session under the open project's recording directory, checks the writer lock and reads the channels through their common complete frame. It stages PCM chunks before writing one desktop journal entry. A stale base or an origin already in the project rejects the request. Undo removes the project changes and leaves the original take available. As with large imports, staging can delay other requests.
+
 ## Process boundary
 
 The engine acquires the journal lock before creating the listener. On

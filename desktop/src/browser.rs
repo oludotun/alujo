@@ -755,7 +755,7 @@ impl App {
             })
             .response
             .on_hover_text(
-                "Resampling changes pitch and tempo together. Add a BPM or key tag for matching.",
+                "Tempo preserves pitch using spectral stretch. Key changes playback speed.",
             );
         }
         let speed = if s.audio() {
@@ -803,7 +803,11 @@ impl App {
             && previewable
             && let Some(speed) = speed
         {
-            self.client.command(s.preview(tonic, speed))
+            let mut cmd = s.preview(tonic, speed);
+            if b.mode == 1 && s.audio() {
+                cmd["stretch"] = json!(true);
+            }
+            self.client.command(cmd)
         }
         if add {
             if let Some(path) = &s.file {

@@ -8,6 +8,7 @@ pub struct Render {
     pub stems: Map<Vec<Stereo>>,
     pub dry: Map<Vec<Stereo>>,
 }
+pub use alujo_devices::fx::{Fx as MonitorEffect, latency as insert_latency};
 pub use alujo_devices::{has_preset, kits, presets};
 pub fn render(project: &Project, root: &Path, stems: bool) -> Result<Render> {
     Graph::compile(project, root, stems)?.finish()
@@ -23,7 +24,8 @@ pub fn render_quick(
     Graph::compile_window(project, root, stems, Some(range))?.finish()
 }
 mod events;
-pub use events::pad_defaults;
+mod stream;
+pub use events::{ClipReader, pad_defaults};
 pub use synth::synth_defaults;
 
 mod graph;

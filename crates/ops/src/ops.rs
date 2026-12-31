@@ -554,14 +554,9 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                                 .as_i64()
                                 .filter(|&x| x > at && x < end)
                                 .ok_or_else(|| bad("at", "Split must be inside the clip"))?;
-                            doc[map][k]["length"] = cut.saturating_sub(at).into();
-                            copy["at"] = cut.into();
-                            copy["length"] = end.saturating_sub(cut).into();
-                            copy["offset"] = copy["offset"]
-                                .as_i64()
-                                .unwrap_or(0)
-                                .saturating_add(cut.saturating_sub(at))
-                                .into();
+                            let original: Clip = serde_json::from_value(copy)?;
+                            doc[map][k] = json!(original.section(at, cut));
+                            copy = json!(original.section(cut, end));
                         } else {
                             copy["at"] = end.into();
                         }

@@ -99,6 +99,16 @@ fn dispatch(
                 .ok_or_else(|| error("Tool name required"))?;
             alujo_cli::mcp::call(store, name, args)
         }
+        "record.commit" => crate::recording::sessions::commit(
+            store,
+            params["id"]
+                .as_str()
+                .ok_or_else(|| error("Missing take ID"))?,
+            serde_json::from_value(params["placement"].clone())?,
+            params["base"]
+                .as_u64()
+                .ok_or_else(|| error("Missing revision"))?,
+        ),
         "import" => {
             let path = Path::new(
                 params["path"]

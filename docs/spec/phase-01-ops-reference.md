@@ -469,6 +469,17 @@ Place existing content on a track.
 | `op` | constant | — | "clip.create" | required | `"clip.create"` |
 | `value` | object | — | — | required | `{"at":0,"content":"cnt_a","fade_in":0,"fade_out":0,"gain_db":0.0,"length":61440,"loop_ticks":null,"mute":false,"name":"","offset":0,"track":"trk_a","transpose":0}` |
 | `value.at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio` | ["object","null"] | — | — | optional | `null` |
+| `value.audio.delay` | integer | — | 0…∞ | 0 | `0` |
+| `value.audio.fade_trim` | ["array","null"] | — | nonempty | optional | `null` |
+| `value.audio.group` | string | — | — | "" | `""` |
+| `value.audio.invert` | boolean | — | — | false | `false` |
+| `value.audio.lane` | boolean | — | — | false | `false` |
+| `value.audio.line` | array | — | — | [] | `[]` |
+| `value.audio.line[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio.line[].value` | number | — | -1000000…1000000 | 0.0 | `0.0` |
+| `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
+| `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | required | `"cnt_a"` |
 | `value.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
@@ -496,6 +507,17 @@ Change clip settings.
 | `op` | constant | — | "clip.update" | required | `"clip.update"` |
 | `value` | object | — | — | no overrides | `{"mute":true}` |
 | `value.at` | integer | ticks | 0…2000000000 | unchanged | `0` |
+| `value.audio` | ["object","null"] | — | — | unchanged | `null` |
+| `value.audio.delay` | integer | — | 0…∞ | 0 | `0` |
+| `value.audio.fade_trim` | ["array","null"] | — | nonempty | optional | `null` |
+| `value.audio.group` | string | — | — | "" | `""` |
+| `value.audio.invert` | boolean | — | — | false | `false` |
+| `value.audio.lane` | boolean | — | — | false | `false` |
+| `value.audio.line` | array | — | — | [] | `[]` |
+| `value.audio.line[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio.line[].value` | number | — | -1000000…1000000 | 0.0 | `0.0` |
+| `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
+| `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
@@ -537,6 +559,17 @@ Move a clip in time or between tracks.
 | `op` | constant | — | "clip.move" | required | `"clip.move"` |
 | `value` | object | — | — | no overrides | `{"at":15360}` |
 | `value.at` | integer | ticks | 0…2000000000 | unchanged | `15360` |
+| `value.audio` | ["object","null"] | — | — | unchanged | `null` |
+| `value.audio.delay` | integer | — | 0…∞ | 0 | `0` |
+| `value.audio.fade_trim` | ["array","null"] | — | nonempty | optional | `null` |
+| `value.audio.group` | string | — | — | "" | `""` |
+| `value.audio.invert` | boolean | — | — | false | `false` |
+| `value.audio.lane` | boolean | — | — | false | `false` |
+| `value.audio.line` | array | — | — | [] | `[]` |
+| `value.audio.line[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio.line[].value` | number | — | -1000000…1000000 | 0.0 | `0.0` |
+| `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
+| `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
@@ -564,6 +597,17 @@ Set the clip duration.
 | `op` | constant | — | "clip.resize" | required | `"clip.resize"` |
 | `value` | object | — | — | no overrides | `{"length":30720}` |
 | `value.at` | integer | ticks | 0…2000000000 | unchanged | `0` |
+| `value.audio` | ["object","null"] | — | — | unchanged | `null` |
+| `value.audio.delay` | integer | — | 0…∞ | 0 | `0` |
+| `value.audio.fade_trim` | ["array","null"] | — | nonempty | optional | `null` |
+| `value.audio.group` | string | — | — | "" | `""` |
+| `value.audio.invert` | boolean | — | — | false | `false` |
+| `value.audio.lane` | boolean | — | — | false | `false` |
+| `value.audio.line` | array | — | — | [] | `[]` |
+| `value.audio.line[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio.line[].value` | number | — | -1000000…1000000 | 0.0 | `0.0` |
+| `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
+| `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
@@ -593,6 +637,17 @@ Cut strictly inside the clip. Overrides affect the second half.
 | `op` | constant | — | "clip.split" | required | `"clip.split"` |
 | `value` | object | — | — | no overrides | `{"name":"Second"}` |
 | `value.at` | integer | ticks | 0…2000000000 | unchanged | `0` |
+| `value.audio` | ["object","null"] | — | — | unchanged | `null` |
+| `value.audio.delay` | integer | — | 0…∞ | 0 | `0` |
+| `value.audio.fade_trim` | ["array","null"] | — | nonempty | optional | `null` |
+| `value.audio.group` | string | — | — | "" | `""` |
+| `value.audio.invert` | boolean | — | — | false | `false` |
+| `value.audio.lane` | boolean | — | — | false | `false` |
+| `value.audio.line` | array | — | — | [] | `[]` |
+| `value.audio.line[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio.line[].value` | number | — | -1000000…1000000 | 0.0 | `0.0` |
+| `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
+| `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
@@ -621,6 +676,17 @@ Place a linked copy after the source, then apply overrides.
 | `op` | constant | — | "clip.duplicate" | required | `"clip.duplicate"` |
 | `value` | object | — | — | no overrides | `{"name":"Copy"}` |
 | `value.at` | integer | ticks | 0…2000000000 | unchanged | `0` |
+| `value.audio` | ["object","null"] | — | — | unchanged | `null` |
+| `value.audio.delay` | integer | — | 0…∞ | 0 | `0` |
+| `value.audio.fade_trim` | ["array","null"] | — | nonempty | optional | `null` |
+| `value.audio.group` | string | — | — | "" | `""` |
+| `value.audio.invert` | boolean | — | — | false | `false` |
+| `value.audio.lane` | boolean | — | — | false | `false` |
+| `value.audio.line` | array | — | — | [] | `[]` |
+| `value.audio.line[].at` | integer | ticks | 0…2000000000 | 0 | `0` |
+| `value.audio.line[].value` | number | — | -1000000…1000000 | 0.0 | `0.0` |
+| `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
+| `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
@@ -695,6 +761,14 @@ Create reusable note or audio content.
 | `value.notes.*.velocity` | number | — | 0…1 | 0.7559055118110236 | `0.7559055118110236` |
 | `value.reverse` | boolean | — | — | false | `false` |
 | `value.start_frame` | integer | frames | 0…∞ | 0 | `0` |
+| `value.warp` | ["object","null"] | — | — | optional | `null` |
+| `value.warp.formant_cents` | integer | — | — | optional | `null` |
+| `value.warp.markers` | array | — | — | [] | `[]` |
+| `value.warp.mode` | string | — | — | "resample" | `"resample"` |
+| `value.warp.pitch_cents` | integer | — | — | optional | `null` |
+| `value.warp.preserve_formants` | boolean | — | — | optional | `null` |
+| `value.warp.ticks` | array | — | — | optional | `null` |
+| `value.warp.transients` | boolean | — | — | optional | `null` |
 | `version` | constant | — | 1 | 1 | `1` |
 
 ```json
@@ -729,6 +803,14 @@ Replace selected content fields. Maps replace in full.
 | `value.notes.*.velocity` | number | — | 0…1 | 0.7559055118110236 | `0.7559055118110236` |
 | `value.reverse` | boolean | — | — | unchanged | `true` |
 | `value.start_frame` | integer | frames | 0…∞ | unchanged | `0` |
+| `value.warp` | ["object","null"] | — | — | unchanged | `null` |
+| `value.warp.formant_cents` | integer | — | — | optional | `null` |
+| `value.warp.markers` | array | — | — | [] | `[]` |
+| `value.warp.mode` | string | — | — | "resample" | `"resample"` |
+| `value.warp.pitch_cents` | integer | — | — | optional | `null` |
+| `value.warp.preserve_formants` | boolean | — | — | optional | `null` |
+| `value.warp.ticks` | array | — | — | optional | `null` |
+| `value.warp.transients` | boolean | — | — | optional | `null` |
 | `version` | constant | — | 1 | 1 | `1` |
 
 ```json

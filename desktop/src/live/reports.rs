@@ -34,6 +34,7 @@ struct Snapshot {
     load: f64,
     priority: bool,
     render_overruns: usize,
+    disk_dropouts: usize,
     allocations: u64,
     driver_failures: usize,
     worst: usize,
@@ -111,6 +112,7 @@ impl Reporter {
             load: 100. * f.work.as_secs_f64() * f.rate() as f64 / f.produced.max(1) as f64,
             priority: f.priority,
             render_overruns: f.render_overruns,
+            disk_dropouts: graph.map_or(0, |g| g.disk_dropouts()),
             allocations: f.taps.active.dsp_allocations,
             driver_failures: f.driver_failures,
             worst: std::mem::take(&mut f.worst),
@@ -222,7 +224,7 @@ impl History {
             "meters":meters,"analysis":analysis.value,"inserts":s.taps.devices_json,
             "frames":bus.frames.load(Relaxed),"callbacks":bus.callbacks.load(Relaxed),"buffer":buffer,
             "min_buffer":bus.min_buffer.load(Relaxed),"max_buffer":bus.max_buffer.load(Relaxed),
-            "dsp_allocations":AUDIT.then_some(s.allocations),"render_overruns":s.render_overruns,"priority":s.priority,
+            "dsp_allocations":AUDIT.then_some(s.allocations),"disk_dropouts":s.disk_dropouts,"render_overruns":s.render_overruns,"priority":s.priority,
             "dropouts":totals.iter().sum::<usize>(),"underruns":totals[0],"missed":totals[1],"driver_errors":totals[2],
             "incidents":self.incidents,"allocations":AUDIT.then_some(bus.allocations.load(Relaxed)),"peak_us":peak,"callback_us":peak_cb
         });
@@ -235,6 +237,17 @@ impl History {
             "estimated_output_us":AUDIT.then_some(bus.estimated_output_us.load(Relaxed)).filter(|n|*n!=0),
             "gap_frames":bus.gap_frames.load(Relaxed),"generation":bus.generation.load(Acquire)
         });
+        if s.playing && !s.preview {
+            status["callback_anchor"] = json!(bus.anchor());
+            if t.repeat
+                && let Ok(map) = s.project.tempo_map()
+            {
+                status["cycle"] = json!(
+                    t.bounds(&s.project)
+                        .map(|tick| map.frame_at(alujo_time::Tick(tick)).0)
+                );
+            }
+        }
         status
             .as_object_mut()
             .unwrap()

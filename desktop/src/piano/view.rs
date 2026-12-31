@@ -663,7 +663,7 @@ fn stationary_grid_reuses_its_texture_until_a_view_or_score_change() {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 800.))),
             ..Default::default()
         };
-        let out = ctx.run_ui(input, |ui| {
+        let mut out = ctx.run_ui(input, |ui| {
             let view = View::new(s, &clip, ui.max_rect());
             view.draw(ui, s, p, &clip, Color32::LIGHT_GREEN, (tick, false));
         });
@@ -677,10 +677,13 @@ fn stationary_grid_reuses_its_texture_until_a_view_or_score_change() {
             .scene
             .as_ref()
             .unwrap();
-        out.textures_delta
+        let uploaded = out
+            .textures_delta
             .set
             .iter()
-            .any(|(id, _)| *id == scene.texture_id())
+            .any(|(id, _)| *id == scene.texture_id());
+        out.textures_delta.clear();
+        uploaded
     };
     assert!(uploaded(&mut roll, &project, 0));
     roll.cursor = PPQ;

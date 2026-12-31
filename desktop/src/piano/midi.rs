@@ -4,6 +4,7 @@ use super::*;
 use alujo_time::{Frame, TempoMap, Tick};
 use crossbeam_queue::ArrayQueue;
 use midir::{MidiInput, MidiInputConnection};
+use std::collections::VecDeque;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -189,10 +190,14 @@ struct Capture {
     queue: Arc<ArrayQueue<(Instant, [u8; 3])>>,
     lost: Arc<AtomicBool>,
     recording: Recording,
+    history: VecDeque<(Instant, [u8; 3])>,
     bend: f64,
 }
 #[derive(Default)]
 pub(super) struct Midi {
+    mode: usize,
+    seconds: u32,
+    guesses: Vec<(u32, usize)>,
     capture: Option<Capture>,
     ports: Vec<String>,
     error: String,
@@ -257,6 +262,7 @@ impl Midi {
             socket: Some(socket),
             queue,
             lost,
+            history: VecDeque::new(),
             recording: Recording {
                 free: self.free,
                 anchor: if self.free { None } else { self.clock },
@@ -275,7 +281,26 @@ impl Midi {
     ) -> Vec<Value> {
         if !self.active() {
             ui.menu_button("MPE", |ui| {
-                ui.checkbox(&mut self.free, "Free take from first key press");
+                for (i, label) in [
+                    "Overdub",
+                    "Replace clip range",
+                    "Step input",
+                    "Retrospective capture",
+                ]
+                .iter()
+                .enumerate()
+                {
+                    ui.selectable_value(&mut self.mode, i, *label);
+                }
+                if self.mode == 3 {
+                    if self.seconds == 0 {
+                        self.seconds = 1800;
+                    }
+                    ui.add(egui::Slider::new(&mut self.seconds, 1..=1800).text("MIDI history (s)"));
+                }
+                if self.mode < 2 {
+                    ui.checkbox(&mut self.free, "Free take from first key press");
+                }
                 if !self.free {
                     ui.label("Arm, then play. Records only inside the selected clip.");
                 }
@@ -319,14 +344,34 @@ impl Midi {
         let Ok(map) = p.tempo_map() else {
             return vec![];
         };
-        if !capture.recording.free && !self.clock.is_some_and(|a| a.playing) {
+        if self.mode < 2 && !capture.recording.free && !self.clock.is_some_and(|a| a.playing) {
             ui.label("Armed · waiting for playback");
         }
         if capture.lost.load(Ordering::Acquire) {
             ui.colored_label(egui::Color32::LIGHT_RED, "MIDI queue overflow");
         }
+        if self.mode == 3 {
+            if ui.button("Estimate tempo").clicked() {
+                let events = note_times(&capture.history, p.sample_rate);
+                self.guesses = alujo_studio::audio::warp::tempo_guesses(&events, p.sample_rate);
+            }
+            for (bpm, start) in &self.guesses {
+                ui.label(format!(
+                    "{bpm} BPM • beat at {:.3}s",
+                    *start as f64 / p.sample_rate as f64
+                ));
+            }
+        }
         let finish = ui
-            .button(format!("Finish • {}", capture.recording.take.done.len()))
+            .button(format!(
+                "{} • {}",
+                if self.mode == 3 { "Capture" } else { "Finish" },
+                if self.mode >= 2 {
+                    capture.history.len()
+                } else {
+                    capture.recording.take.done.len()
+                }
+            ))
             .clicked();
         let mut capture = self.capture.take().unwrap();
         let finished_at = Instant::now();
@@ -337,6 +382,14 @@ impl Midi {
             if bytes[0] >> 4 == 9 && bytes[2] > 0 {
                 *audition = Some((bytes[1], f64::from(bytes[2]) / 127.));
             }
+            if self.mode >= 2 {
+                capture.history.push_back((stamp, bytes));
+                if capture.history.len() > 1_000_000 {
+                    capture.history.pop_front();
+                    capture.lost.store(true, Ordering::Release);
+                }
+                continue;
+            }
             if let Some(clock) = self.clock
                 && stamp >= clock.when
             {
@@ -346,13 +399,40 @@ impl Midi {
                 .recording
                 .observe(&map, p.sample_rate, c, stamp, Some(bytes), capture.bend);
         }
+        if self.mode == 3 {
+            while capture.history.front().is_some_and(|(t, _)| {
+                finished_at.saturating_duration_since(*t).as_secs() >= self.seconds as u64
+            }) {
+                capture.history.pop_front();
+            }
+        }
         capture.recording.reanchor(self.clock);
         capture
             .recording
             .observe(&map, p.sample_rate, c, finished_at, None, capture.bend);
         if finish {
+            if self.mode >= 2 {
+                return history_ops(
+                    c,
+                    &map,
+                    p.sample_rate,
+                    &capture.history,
+                    self.mode == 2,
+                    capture.bend,
+                );
+            }
             let notes = capture.recording.finish();
             if !notes.is_empty() {
+                if self.mode == 1 {
+                    let (a, b) = bounds(c);
+                    let mut relative = notes;
+                    for n in &mut relative {
+                        n.at -= a;
+                    }
+                    return vec![
+                        json!({"op":"notes.write","id":c.content,"at":a,"length":b-a,"notes":relative}),
+                    ];
+                }
                 return vec![add(&c.content, &notes)];
             }
         } else if !ui.button("Discard").clicked() {
@@ -510,4 +590,90 @@ fn transport_closes_held_notes_at_pattern_wrap() {
     let notes = r.finish();
     assert_eq!(notes[0].at, PPQ + PPQ / 2);
     assert_eq!(notes[0].length, PPQ / 2);
+}
+
+fn note_times(messages: &VecDeque<(Instant, [u8; 3])>, rate: u32) -> Vec<usize> {
+    let Some((first, _)) = messages.front() else {
+        return vec![];
+    };
+    messages
+        .iter()
+        .filter(|(_, b)| b[0] >> 4 == 9 && b[2] > 0)
+        .map(|(t, _)| (t.duration_since(*first).as_secs_f64() * rate as f64).round() as usize)
+        .collect()
+}
+fn history_ops(
+    c: &Clip,
+    map: &TempoMap,
+    rate: u32,
+    messages: &VecDeque<(Instant, [u8; 3])>,
+    step: bool,
+    bend: f64,
+) -> Vec<Value> {
+    let Some((first, _)) = messages.iter().find(|(_, b)| b[0] >> 4 == 9 && b[2] > 0) else {
+        return vec![];
+    };
+    let mut take = Take::default();
+    let (begin, end) = bounds(c);
+    let mut cursor = begin;
+    let origin = map.frame_at(Tick(c.at)).0;
+    for &(stamp, b) in messages {
+        if step {
+            if b[0] >> 4 == 9 && b[2] > 0 && cursor < end {
+                take.done.push(Note {
+                    key: b[1],
+                    velocity: f64::from(b[2]) / 127.,
+                    at: cursor,
+                    length: (PPQ / 4).min(end - cursor),
+                    ..Default::default()
+                });
+                cursor += PPQ / 4;
+            }
+        } else {
+            let samples = (stamp.saturating_duration_since(*first).as_secs_f64() * rate as f64)
+                .round() as i64;
+            let at = begin + map.tick_at(Frame(origin + samples)).0 - c.at;
+            if at >= end {
+                break;
+            }
+            take.event(at, b, bend);
+        }
+    }
+    take.release(end);
+    if take.done.is_empty() {
+        vec![]
+    } else {
+        vec![add(&c.content, &take.done)]
+    }
+}
+#[test]
+fn retrospective_and_step_capture_preserve_note_order() {
+    let p = Project::default();
+    let map = p.tempo_map().unwrap();
+    let c = Clip {
+        content: "cnt_keys".into(),
+        ..Default::default()
+    };
+    let t = Instant::now();
+    let mut h = VecDeque::new();
+    for i in 0..4 {
+        h.push_back((
+            t + std::time::Duration::from_millis(i * 500),
+            [0x90, 64, 90],
+        ));
+        h.push_back((
+            t + std::time::Duration::from_millis(i * 500 + 250),
+            [0x80, 64, 0],
+        ));
+    }
+    let steps = history_ops(&c, &map, 48000, &h, true, 48.);
+    let regular = history_ops(&c, &map, 48000, &h, false, 48.);
+    assert_eq!(steps[0]["notes"][1]["at"], PPQ / 4);
+    assert_eq!(regular[0]["notes"][1]["at"], PPQ);
+    assert_eq!(regular[0]["notes"][0]["length"], PPQ / 2);
+    assert!(
+        alujo_studio::audio::warp::tempo_guesses(&note_times(&h, 48000), 48000)
+            .iter()
+            .any(|g| g.0 == 120)
+    );
 }

@@ -926,7 +926,7 @@ mod tests {
                 screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(940., 800.))),
                 ..Default::default()
             };
-            let out = ctx.run_ui(input, |ui| {
+            let mut out = ctx.run_ui(input, |ui| {
                 CentralPanel::default().show(ui, |ui| {
                     ui.push_id(kind, |ui| {
                         assert!(parameter_grid(ui, &d, "dev_a", 2).is_none());
@@ -936,6 +936,7 @@ mod tests {
                     });
                 });
             });
+            out.textures_delta.clear();
             let nodes = out.platform_output.accesskit_update.unwrap().nodes;
             let mut sliders = 0;
             for (_, node) in &nodes {

@@ -114,7 +114,7 @@ impl Project {
             "tempo",
             "Tempo must be 10–999 bpm",
         )?;
-        self.tempo_map()?;
+        let warp_clock = self.tempo_map()?;
         check(
             self.meter.first().is_some_and(|m| m.at == 0)
                 && self.meter.windows(2).all(|m| m[0].at < m[1].at)
@@ -149,6 +149,30 @@ impl Project {
             span(c.at, c.length, id)?;
             exists(&self.tracks, &c.track, id)?;
             exists(&self.contents, &c.content, id)?;
+            if let Some(w) = &self.contents[&c.content].warp
+                && !w.ticks.is_empty()
+                && (0..=2_000_000_000).contains(&c.offset)
+                && w.ticks.iter().all(|&t| (0..=2_000_000_000).contains(&t))
+            {
+                w.resolve(&warp_clock, c.at - c.offset)?;
+            }
+            if let Some(a) = &c.audio {
+                check(
+                    a.shape < 4
+                        && a.delay <= self.sample_rate
+                        && a.group.len() <= 64
+                        && a.fade_trim
+                            .is_none_or(|t| t.iter().all(|n| (0..=2_000_000_000).contains(n)))
+                        && a.line.len() <= 4096
+                        && a.line.windows(2).all(|w| w[0].at < w[1].at)
+                        && a.line.iter().all(|q| {
+                            (-2_000_000_000..=2_000_000_000).contains(&q.at)
+                                && (-144.0..=48.).contains(&q.value)
+                        }),
+                    id,
+                    "Invalid clip envelope, group or alignment",
+                )?;
+            }
             check(
                 (0..=2_000_000_000).contains(&c.offset)
                     && c.loop_ticks
@@ -164,6 +188,33 @@ impl Project {
         for (id, c) in &self.contents {
             if let Some(asset) = &c.asset {
                 exists(&self.assets, asset, id)?;
+            }
+            if let Some(w) = &c.warp {
+                let n = c
+                    .asset
+                    .as_ref()
+                    .and_then(|k| self.assets.get(k))
+                    .map_or(0, |v| v.frames);
+                check(
+                    matches!(w.mode.as_str(), "resample" | "beats" | "tones" | "full")
+                        && (-2400..=2400).contains(&w.pitch_cents)
+                        && (-1200..=1200).contains(&w.formant_cents)
+                        && (w.ticks.is_empty()
+                            || (w.ticks.len() == w.markers.len()
+                                && w.ticks.first() == Some(&0)
+                                && w.ticks.last().is_some_and(|&t| t <= 2_000_000_000)
+                                && w.ticks.windows(2).all(|t| t[0] < t[1])))
+                        && (2..=4096).contains(&w.markers.len())
+                        && w.markers[0] == [0, 0]
+                        && w.markers
+                            .last()
+                            .is_some_and(|m| m[0] == n && m[1] <= 67_108_864)
+                        && w.markers
+                            .windows(2)
+                            .all(|m| m[0][0] < m[1][0] && m[0][1] < m[1][1]),
+                    id,
+                    "Expected increasing source and destination frames spanning the asset",
+                )?;
             }
             for points in c.cc.values() {
                 control(points, id)?;

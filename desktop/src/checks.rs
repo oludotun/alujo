@@ -11,11 +11,12 @@ fn frame(
         events,
         ..Default::default()
     };
-    let output = ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         app.shortcuts(ctx);
         app.shell(ui);
         app.dialogs(ctx);
     });
+    output.textures_delta.clear();
     output
         .platform_output
         .accesskit_update
@@ -124,6 +125,26 @@ pub fn run(dir: &Path) {
         "Inspector drag and persistence, keyboard creation of a clip and eight notes, linking and unlinking passed"
     );
     exercise_review_edits(&mut app, &ctx);
+    app.recorder.open = true;
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let _ = bounds(&mut app, &ctx, "Scan inputs");
+    assert!(!app.recorder.busy());
+    app.recorder.open = false;
+    app.audio_edit.open = true;
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let _ = bounds(&mut app, &ctx, "Razor");
+    app.audio_edit.open = false;
+    app.media.open = true;
+    for _ in 0..3 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let _ = bounds(&mut app, &ctx, "Collect and save copy");
+    app.media.open = false;
+    println!("Recorder, time editing and project files opened without starting input");
     let mut empty = 0;
     let mut seen = 0;
     let mut outputs = vec![];
@@ -196,6 +217,67 @@ pub fn run(dir: &Path) {
     .unwrap();
     assert!(seen > 100);
     assert_eq!(empty, 0);
+    let input = dir.join("dry.wav");
+    let mut samples = vec![[0.0; 2]; 12000];
+    samples[123] = [0.25, -0.25];
+    alujo_studio::audio::write(&input, 48000, &samples, 32, 0).unwrap();
+    app.client.import(&input);
+    wait(&mut app);
+    let p = &app.client.project;
+    let before = p.hash();
+    let id = p
+        .clips
+        .iter()
+        .find(|(_, c)| p.contents[&c.content].asset.is_some())
+        .unwrap()
+        .0
+        .clone();
+    app.pick(&id, false);
+    app.audio_edit.open = true;
+    click_named(&mut app, &ctx, "Reverse clip");
+    let p = &app.client.project;
+    assert!(p.contents[&p.clips[&id].content].reverse);
+    app.run("undo");
+    wait(&mut app);
+    assert_eq!(app.client.project.hash(), before);
+    println!("Imported synthetic audio, reversed through the editor and undid the change");
+    app.pick(&id, false);
+    app.audio_edit.open = true;
+    let scroll = |app: &mut App| {
+        let pos = bounds(app, &ctx, "Reverse clip").center();
+        // Scroll over the upper toolbar to reach the bottom of the editor.
+        frame(app, &ctx, vec![Event::PointerMoved(pos)]);
+        frame(
+            app,
+            &ctx,
+            vec![
+                Event::PointerMoved(pos),
+                Event::MouseWheel {
+                    unit: MouseWheelUnit::Point,
+                    phase: TouchPhase::Move,
+                    source: MouseWheelSource::Unknown,
+                    delta: vec2(0., -1500.),
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+        );
+        for _ in 0..12 {
+            frame(app, &ctx, vec![]);
+        }
+    };
+    scroll(&mut app);
+    click_named(&mut app, &ctx, "full");
+    let _ = bounds(&mut app, &ctx, "Preserve formants when pitching");
+    scroll(&mut app);
+    click_named(&mut app, &ctx, "Apply warp");
+    let p = &app.client.project;
+    let w = p.contents[&p.clips[&id].content].warp.as_ref().unwrap();
+    assert_eq!(w.mode, "full");
+    assert_eq!(w.ticks.len(), 2);
+    app.run("undo");
+    wait(&mut app);
+    assert_eq!(app.client.project.hash(), before);
+    println!("Signalsmith Full applied with tick markers and undone through the editor");
 }
 fn mouse(app: &mut App, ctx: &Context, position: Pos2, pressed: Option<bool>, mods: Modifiers) {
     let mut events = vec![Event::ModifiersChanged(mods), Event::PointerMoved(position)];

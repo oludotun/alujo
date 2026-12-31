@@ -39,11 +39,12 @@ pub fn report(s: &Value) -> String {
         s["driver_errors"]
     );
     text += &format!(
-        "DSP allocations {} · late render packets {}\n",
+        "DSP allocations {} · late render packets {} · disk dropouts {}\n",
         s["dsp_allocations"]
             .as_u64()
             .map_or_else(|| "audit off".to_owned(), |x| x.to_string()),
-        s["render_overruns"]
+        s["render_overruns"],
+        s["disk_dropouts"].as_u64().unwrap_or(0)
     );
     for row in s["incidents"].as_array().into_iter().flatten() {
         text += &format!(

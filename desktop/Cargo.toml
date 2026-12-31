@@ -30,6 +30,7 @@ png = "0.18"
 allocation-counter = { version = "0.8", optional = true }
 midir = "0.11"
 getrandom = "0.4"
+fs2 = "0.4.3"
 
 [target.'cfg(windows)'.dependencies]
 widestring = "1"

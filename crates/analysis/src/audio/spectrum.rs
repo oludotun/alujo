@@ -6,12 +6,12 @@ use std::collections::BTreeMap;
 
 type Complex = [f64; 2];
 
-struct Plan {
+pub(super) struct Plan {
     twiddles: Vec<Complex>,
     swaps: Vec<(usize, usize)>,
 }
 impl Plan {
-    fn new(n: usize) -> Self {
+    pub(super) fn new(n: usize) -> Self {
         let twiddles = (0..n / 2)
             .map(|k| {
                 let phase = -2. * PI * k as f64 / n as f64;
@@ -26,7 +26,7 @@ impl Plan {
             .collect();
         Self { twiddles, swaps }
     }
-    fn transform(&self, input: &mut [Complex], inverse: bool) {
+    pub(super) fn transform(&self, input: &mut [Complex], inverse: bool) {
         for &(i, j) in &self.swaps {
             input.swap(i, j);
         }

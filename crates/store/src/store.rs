@@ -692,15 +692,27 @@ impl Store {
     }
 
     pub fn imported(&mut self, p: Project, report: Value) -> Result<Value> {
+        self.commit_media(p, report, false)
+    }
+    pub fn recorded(&mut self, p: Project, report: Value) -> Result<Value> {
+        self.commit_media(p, report, true)
+    }
+    fn commit_media(&mut self, p: Project, report: Value, recorded: bool) -> Result<Value> {
+        self.active()?;
+        let (author, op) = if recorded {
+            ("desktop", "record.commit")
+        } else {
+            ("import", "asset.import")
+        };
         p.validate()?;
         let changes = ops::diff(&json!(self.project), &json!(p));
         self.finish(
             p,
             Entry {
-                author: "import".into(),
+                author: author.into(),
                 revision: self.revision() + 1,
                 base: self.revision(),
-                ops: vec![json!({"op":"asset.import","version":1,"report":report})],
+                ops: vec![json!({"op":op,"version":1,"report":report})],
                 changes,
                 undo_of: None,
                 hash: String::new(),

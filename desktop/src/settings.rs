@@ -350,8 +350,21 @@ pub fn editor_operations(id: &str) -> Option<&'static [&'static str]> {
     Some(match id {
         "track_properties" => &["track.update"],
         "clip_settings" => &["clip.update"],
+        "audio_edit" => &[
+            "param.automate",
+            "clip.create",
+            "clip.delete",
+            "clip.update",
+            "content.create",
+            "notes.add",
+            "automation.splice",
+            "automation.clear",
+            "track.create",
+            "device.insert",
+        ],
         "tempo_edit" => &["tempo.write"],
         "edit_notes" => &[
+            "notes.write",
             "notes.add",
             "notes.delete",
             "notes.update",

@@ -182,6 +182,16 @@ pub fn sinc(
     looped: Option<(usize, usize)>,
     wrapped: bool,
 ) -> [f64; 2] {
+    sinc_with(pos, step, looped, wrapped, |i| pcm.get(i).copied())
+}
+
+pub fn sinc_with(
+    pos: f64,
+    step: f64,
+    looped: Option<(usize, usize)>,
+    wrapped: bool,
+    mut sample: impl FnMut(usize) -> Option<Stereo>,
+) -> [f64; 2] {
     let mut mix = [0.; 2];
     let mut sum = 0.;
     let cutoff = min(1., 1. / step);
@@ -196,7 +206,7 @@ pub fn sinc(
         {
             index = lo as isize + (index - lo as isize).rem_euclid((hi - lo) as isize);
         }
-        if let Some(v) = pcm.get(index as usize) {
+        if let Some(v) = sample(index as usize) {
             mix[0] += v[0] as f64 * w;
             mix[1] += v[1] as f64 * w;
             sum += w;

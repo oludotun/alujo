@@ -102,80 +102,8 @@ pub fn exercise_loaders(bytes: &[u8]) {
     }
 }
 
-pub fn decode_wav(bytes: &[u8]) -> Result<(u32, Vec<Stereo>)> {
-    if bytes.len() < 12 || &bytes[8..12] != b"WAVE" || !matches!(&bytes[..4], b"RIFF" | b"RF64") {
-        return Err(invalid("Expected RIFF or RF64 WAVE"));
-    }
-    let rf64 = &bytes[..4] == b"RF64";
-    let size = le(&bytes[4..]) as usize;
-    if !rf64 && !(4..=bytes.len() - 8).contains(&size) {
-        return Err(invalid("Truncated RIFF"));
-    }
-    let mut chunks = if rf64 {
-        &bytes[12..]
-    } else {
-        &bytes[12..size + 8]
-    };
-    let (mut fmt, mut payload, mut data_size) = (None, None, None);
-    while !chunks.is_empty() {
-        if chunks.len() < 8 {
-            return Err(invalid("Short WAV chunk header"));
-        }
-        let name = &chunks[..4];
-        let mut n = le(&chunks[4..]) as usize;
-        chunks = &chunks[8..];
-        if name == b"data" && n == u32::MAX as usize {
-            n = data_size.ok_or_else(|| invalid("Missing ds64"))?;
-        }
-        let body = chunks
-            .get(..n)
-            .ok_or_else(|| invalid("Truncated WAV chunk"))?;
-        match name {
-            b"ds64" if rf64 && n >= 28 => {
-                let wide = u64::from_le_bytes(body[8..16].try_into().unwrap());
-                data_size =
-                    Some(usize::try_from(wide).map_err(|_| invalid("RF64 data too large"))?);
-            }
-            b"fmt " if fmt.is_none() && n >= 16 => fmt = Some(body),
-            b"data" if payload.is_none() => payload = Some(body),
-            b"fmt " | b"data" => return Err(invalid("Invalid or duplicate WAV chunk")),
-            _ => {}
-        }
-        chunks = chunks.get(n + n % 2..).unwrap_or_default();
-    }
-    let fmt = fmt.ok_or_else(|| invalid("Missing WAV format"))?;
-    let code = match u16le(fmt) {
-        0xfffe
-            if fmt.len() >= 40
-                && u16le(&fmt[16..]) >= 22
-                && fmt[26..40] == [0, 0, 0, 0, 16, 0, 128, 0, 0, 170, 0, 56, 155, 113] =>
-        {
-            u16le(&fmt[24..])
-        }
-        n => n,
-    };
-    let channels = u16le(&fmt[2..]);
-    let rate = le(&fmt[4..]);
-    let bits = u16le(&fmt[14..]);
-    if !matches!(code, 1 | 3)
-        || !valid_rate(rate)
-        || u16le(&fmt[12..]) as u32 != channels as u32 * bits as u32 / 8
-    {
-        return Err(invalid(
-            "Unsupported WAV encoding, sample rate or block alignment",
-        ));
-    }
-    Ok((
-        rate,
-        samples(
-            payload.ok_or_else(|| invalid("Missing WAV data"))?,
-            channels,
-            bits,
-            code == 3,
-            false,
-        )?,
-    ))
-}
+mod reader;
+pub use reader::{ClipReader, decode_wav};
 
 fn aiff(bytes: &[u8]) -> Result<(u32, Vec<Stereo>)> {
     if bytes.len() < 12 || &bytes[..4] != b"FORM" || &bytes[8..12] != b"AIFF" {
@@ -332,8 +260,23 @@ fn body(
     Ok(())
 }
 
-fn wav_header(out: &mut impl Write, rate: u32, frames: u64, bits: u16, wide: bool) -> Result<()> {
-    let stride = bits / 4;
+/// Start a mono float take. Update the three ds64 lengths at byte 20 after a flush.
+pub fn take_header(out: &mut impl Write, rate: u32, frames: u64) -> Result<()> {
+    if !valid_rate(rate) || frames > (u64::MAX - 72) / 4 {
+        return Err(invalid("Invalid recording rate or length"));
+    }
+    wav_header(out, rate, frames, 32, true, 1)
+}
+
+fn wav_header(
+    out: &mut impl Write,
+    rate: u32,
+    frames: u64,
+    bits: u16,
+    wide: bool,
+    channels: u16,
+) -> Result<()> {
+    let stride = channels * (bits / 8);
     let bytes = frames * stride as u64;
     if wide {
         out.write_all(b"RF64\xff\xff\xff\xffWAVEds64")?;
@@ -349,7 +292,7 @@ fn wav_header(out: &mut impl Write, rate: u32, frames: u64, bits: u16, wide: boo
     }
     out.write_all(b"fmt \x10\x00\x00\x00")?;
     out.write_all(&if bits == 32 { 3u16 } else { 1u16 }.to_le_bytes())?;
-    out.write_all(&2u16.to_le_bytes())?;
+    out.write_all(&channels.to_le_bytes())?;
     out.write_all(&rate.to_le_bytes())?;
     out.write_all(&(rate * stride as u32).to_le_bytes())?;
     out.write_all(&stride.to_le_bytes())?;
@@ -441,6 +384,7 @@ fn encode(
             pcm.len() as u64,
             bits,
             format == "rf64" || bytes + 36 > u32::MAX as u64,
+            2,
         )?;
     }
     body(out, pcm, bits, seed, big, dither)

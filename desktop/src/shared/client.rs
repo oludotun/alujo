@@ -437,6 +437,12 @@ impl Client {
     pub fn checkpoint(&mut self) {
         self.send("checkpoint", json!({}));
     }
+    pub fn commit_take(&mut self, id: &str, placement: &crate::recording::sessions::Placement) {
+        self.send(
+            "record.commit",
+            json!({"id":id,"placement":placement,"base":self.revision}),
+        );
+    }
     pub fn import(&mut self, path: &Path) {
         if let Some(path) = path.to_str() {
             self.send("import", json!({"path":path}));

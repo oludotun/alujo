@@ -323,6 +323,7 @@ impl Node {
 }
 
 pub struct Graph {
+    disk: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     nodes: Vec<workers::Task>,
     by_track: Map<usize>,
     by_device: Map<(usize, usize)>,
@@ -499,7 +500,17 @@ impl Graph {
         }
         let mut sample_budget = 125_000_000usize;
         for (key, a) in &p.assets {
-            sample_budget = sample_budget.checked_sub(a.frames).ok_or_else(|| {
+            let used = if events::streamable(p, key)
+                && (p.contents.values().any(|d| d.asset.as_ref() == Some(key))
+                    || p.devices
+                        .values()
+                        .any(|d| d.regions.iter().any(|r| r.asset == *key)))
+            {
+                p.sample_rate as usize * 2
+            } else {
+                a.frames
+            };
+            sample_budget = sample_budget.checked_sub(used).ok_or_else(|| {
                 Error::new(
                     "E_RANGE",
                     key,
@@ -508,7 +519,11 @@ impl Graph {
             })?;
         }
         let clock = TempoClock::new(p, &map);
-        let mut sources = events::compile(p, &map, root, &clock)?;
+        let mut bank = stream::Bank::new(live);
+        bank.warp_budget = sample_budget;
+        let disk = bank.misses.clone();
+        let mut sources = events::compile(p, &map, root, &clock, &mut bank, origin)?;
+        bank.start()?;
         let listen = mix::Listen::new(p);
         let routes = routes(p);
         let Order {
@@ -684,6 +699,7 @@ impl Graph {
                 .collect()
         };
         Ok(Self {
+            disk,
             by_track: nodes
                 .iter()
                 .enumerate()
@@ -819,6 +835,9 @@ impl Graph {
             run()?;
         } else {
             offline_pool(workers)?.install(run)?;
+        }
+        if self.disk.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return Err(Error::new("E_VERIFY", "stream", "A PCM page read failed"));
         }
         let master = self.nodes.pop().unwrap().into_node().output;
         let mut dry = Map::new();

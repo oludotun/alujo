@@ -1009,3 +1009,174 @@ fn pan_mode_automation_matches_live_and_legacy_fields_stay_absent() {
         "automation must resume at the current frame"
     );
 }
+
+#[test]
+fn clip_split_polarity_envelope_and_delay_follow_render() {
+    let mut f = Fixture::new(
+        "phase3-null",
+        (0..24000).map(|i| [(i % 97) as f32 / 128.; 2]).collect(),
+    );
+    let p = &mut f.project;
+    p.tracks.insert(
+        "trk_a".into(),
+        Track {
+            kind: "audio".into(),
+            ..Default::default()
+        },
+    );
+    let mut c = Clip {
+        content: "cnt_sound".into(),
+        track: "trk_a".into(),
+        length: PPQ,
+        ..Default::default()
+    };
+    p.clips.insert("clp_a".into(), c.clone());
+    let a = render(p, &f.root, true).unwrap().dry["trk_a"].clone();
+    let cut = PPQ / 3 + 17;
+    p.clips.get_mut("clp_a").unwrap().length = cut;
+    let mut right = c.clone();
+    right.at = cut;
+    right.offset = cut;
+    right.length -= cut;
+    p.clips.insert("clp_b".into(), right);
+    assert_eq!(render(p, &f.root, true).unwrap().dry["trk_a"], a);
+    p.clips.remove("clp_b");
+    c.audio = Some(AudioEdit {
+        invert: true,
+        delay: 5,
+        line: vec![
+            Point { at: 0, value: 0. },
+            Point {
+                at: PPQ,
+                value: -12.,
+            },
+        ],
+        ..Default::default()
+    });
+    c.fade_in = PPQ / 2;
+    c.fade_out = PPQ / 4;
+    p.clips.insert("clp_a".into(), c.clone());
+    let b = render(p, &f.root, true).unwrap();
+    p.clips.insert("clp_a".into(), c.section(0, cut));
+    p.clips.insert("clp_b".into(), c.section(cut, PPQ));
+    assert_eq!(
+        render(p, &f.root, true).unwrap().dry["trk_a"],
+        b.dry["trk_a"]
+    );
+    assert_eq!(&b.dry["trk_a"][..5], &[[0.; 2]; 5]);
+    assert!(b.dry["trk_a"][6][0] < 0.);
+    assert!((-a[18000][0] * 0.6..a[18000][0] * 0.6).contains(&b.dry["trk_a"][18005][0]));
+}
+#[test]
+fn warp_render_is_shared_by_live_and_offline() {
+    let mut f = Fixture::new(
+        "warp-modes",
+        (0..4800)
+            .map(|i| [sin(i as f64 * 0.1) as f32 * 0.125; 2])
+            .collect(),
+    );
+    let p = &mut f.project;
+    p.tracks.insert(
+        "trk_a".into(),
+        Track {
+            kind: "audio".into(),
+            ..Default::default()
+        },
+    );
+    for (i, mode) in ["beats", "tones", "full", "resample"]
+        .into_iter()
+        .enumerate()
+    {
+        let mut d = p.contents["cnt_sound"].clone();
+        d.warp = Some(Warp {
+            mode: mode.into(),
+            markers: vec![[0, 0], [2400, 2200], [4800, 5400]],
+            ..Default::default()
+        });
+        let content = format!("cnt_{i}");
+        p.contents.insert(content.clone(), d);
+        p.clips.insert(
+            format!("clp_{i}"),
+            Clip {
+                track: "trk_a".into(),
+                content,
+                at: i as i64 * PPQ / 4,
+                length: PPQ / 4,
+                ..Default::default()
+            },
+        );
+    }
+    let mix = render(p, &f.root, false).unwrap().master;
+    let mut live = Live::prepare(p, &f.root).unwrap();
+    let mut buf = vec![[0.; 2]; mix.len()];
+    assert_eq!(live.pull(&mut buf), mix.len());
+    assert_eq!(mix, buf);
+    assert_eq!(
+        crate::pcm_hash(p.sample_rate, &mix).to_string(),
+        "cc0f2929f9d0213ad7a8fba3e3395c5dd7ac3bd7ac929221b9bc11e52c5f433c"
+    );
+}
+
+#[test]
+fn processed_reader_chases_warp_and_retimes_after_tempo_edit() {
+    let mut f = Fixture::new(
+        "processed-clip",
+        (0..12000)
+            .map(|i| [sin(i as f64 * 0.037) as f32 * 0.25; 2])
+            .collect(),
+    );
+    let p = &mut f.project;
+    p.tracks.insert(
+        "trk_a".into(),
+        Track {
+            kind: "audio".into(),
+            ..Default::default()
+        },
+    );
+    p.contents.get_mut("cnt_sound").unwrap().warp = Some(Warp {
+        mode: "full".into(),
+        markers: vec![[0, 0], [6000, 6500], [12000, 12500]],
+        ticks: vec![0, PPQ / 4, PPQ / 2],
+        pitch_cents: 125,
+        preserve_formants: true,
+        ..Default::default()
+    });
+    p.clips.insert(
+        "clp_a".into(),
+        Clip {
+            at: PPQ / 4,
+            length: PPQ / 2,
+            track: "trk_a".into(),
+            content: "cnt_sound".into(),
+            gain_db: -3.,
+            fade_in: PPQ / 8,
+            fade_out: PPQ / 16,
+            audio: Some(AudioEdit {
+                invert: true,
+                delay: 7,
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+    );
+    for (bpm, n) in [(120., 12000), (100., 14400)] {
+        p.tempo[0] =
+            serde_json::from_value(serde_json::json!({"at":0,"bpm":bpm,"linear":false})).unwrap();
+        let mut reader = ClipReader::open(p, &f.root, "clp_a").unwrap();
+        assert_eq!(reader.frames(), n);
+        let dry = render(p, &f.root, true)
+            .unwrap()
+            .dry
+            .remove("trk_a")
+            .unwrap();
+        for start in [8500, 0, 733, 9500, 1, n - 40, n, n + 1] {
+            let mut buf = [[1.; 2]; 733];
+            let count = reader.read(start, &mut buf).unwrap();
+            assert_eq!(count, n.saturating_sub(start).min(buf.len()));
+            if count > 0 {
+                assert_eq!(buf[..count], dry[n / 2 + start..n / 2 + start + count]);
+            }
+            assert!(buf[count..].iter().all(|x| *x == [0.; 2]));
+        }
+    }
+}

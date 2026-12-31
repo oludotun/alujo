@@ -109,6 +109,9 @@ pub struct Player {
     pub latency: usize,
 }
 impl Player {
+    pub fn disk_dropouts(&self) -> usize {
+        self.graph.disk_dropouts()
+    }
     #[cfg(test)]
     fn new(
         project: Arc<Project>,
@@ -383,6 +386,9 @@ impl Player {
             self.expire(Instant::now());
         }
         packet.count = 0;
+        // A count-in or resampled driver has no one-to-one project position.
+        packet.anchor =
+            (self.count == 0 && rate == self.project.sample_rate).then(|| self.position());
         if rate == self.project.sample_rate {
             while packet.count < FRAMES {
                 if self.offset >= self.valid && !self.refill(metro, taps)? {
@@ -420,6 +426,12 @@ impl Player {
             packet.last = self.current.is_none();
         }
         packet.end_frame = self.position();
+        if packet
+            .anchor
+            .is_some_and(|a| a + packet.count != packet.end_frame)
+        {
+            packet.anchor = None;
+        }
         Ok(())
     }
 }
@@ -538,7 +550,21 @@ impl Auditions {
                 let result = if job.cmd["op"] == "audition" {
                     audition(&job.p, &job.root, &job.cmd)
                 } else if let Some(path) = job.cmd["path"].as_str() {
-                    audio::read(Path::new(path)).map_err(|e| e.to_string())
+                    audio::read(Path::new(path))
+                        .and_then(|(rate, pcm)| {
+                            if job.cmd["stretch"] != true || pcm.is_empty() {
+                                return Ok((rate, pcm));
+                            }
+                            let speed = job.cmd["speed"].as_f64().unwrap_or(1.).clamp(0.125, 8.);
+                            let n = (pcm.len() as f64 / speed).round().max(1.) as usize;
+                            let w = alujo_studio::model::Warp {
+                                mode: "full".into(),
+                                markers: vec![[0, 0], [pcm.len(), n]],
+                                ..Default::default()
+                            };
+                            audio::warp::stretch(&pcm, rate, &w).map(|data| (rate, data))
+                        })
+                        .map_err(|e| e.to_string())
                 } else {
                     Err("Choose an audio file".into())
                 };
@@ -552,7 +578,14 @@ impl Auditions {
     }
     pub fn start(&mut self, p: Arc<Project>, root: PathBuf, cmd: Value) {
         let (reply, rx) = mpsc::channel();
-        self.pending = Some((cmd["speed"].as_f64().unwrap_or(1.), rx));
+        self.pending = Some((
+            if cmd["stretch"] == true {
+                1.
+            } else {
+                cmd["speed"].as_f64().unwrap_or(1.)
+            },
+            rx,
+        ));
         let _ = self.jobs.send(Job {
             p,
             root,

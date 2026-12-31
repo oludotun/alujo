@@ -38,6 +38,9 @@ pub struct Live {
     fault: Option<Fault>,
 }
 impl Live {
+    pub fn disk_dropouts(&self) -> usize {
+        self.graph.disk.load(std::sync::atomic::Ordering::Relaxed)
+    }
     pub fn prepare(project: &Project, root: &Path) -> Result<Self> {
         Self::window(project, root, [0, project.end_tick()])
     }

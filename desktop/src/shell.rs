@@ -45,6 +45,19 @@ impl App {
                     }
                 }
                 ui.separator();
+                if ui.button("Record audio…").clicked() {
+                    self.recorder.open = true;
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("Audio and time editing…").clicked() {
+                    self.audio_edit.open = true;
+                    ui.close();
+                }
+                if ui.button("Project files…").clicked() {
+                    self.media.open = true;
+                    ui.close();
+                }
                 ui.label("Recent projects");
                 for path in self.prefs.recent.clone() {
                     if ui
@@ -543,6 +556,9 @@ impl App {
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
         self.delivery_dialogs(ctx);
+        self.recording_dialog(ctx);
+        self.audio_tools(ctx);
+        self.media_dialog(ctx);
         if self.palette {
             let mut open = true;
             Window::new("Commands")

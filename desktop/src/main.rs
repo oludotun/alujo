@@ -23,9 +23,12 @@ mod devices;
 mod mixer;
 mod shell;
 use mixer::Mix;
+mod audio_edit;
 mod checks;
 mod commands;
 mod delivery;
+mod inputs;
+mod library;
 
 const BAR: i64 = 4 * PPQ;
 const BACK: Color32 = Color32::from_rgb(14, 16, 19);
@@ -102,6 +105,9 @@ fn style(ctx: &Context) {
     });
 }
 struct App {
+    media: library::Media,
+    audio_edit: audio_edit::EditorState,
+    recorder: inputs::PanelState,
     delivery: delivery::Delivery,
     prefs: Prefs,
     last_saved: Prefs,
@@ -143,6 +149,9 @@ impl App {
         prefs.remember(root.clone());
         Self {
             prefs,
+            media: Default::default(),
+            audio_edit: Default::default(),
+            recorder: inputs::PanelState::new(&root),
             delivery: Default::default(),
             last_saved,
             client,
@@ -193,7 +202,11 @@ impl App {
         }
     }
     fn switch(&mut self, path: PathBuf, create: bool) {
-        if self.client.pending > 0 || self.delivery.busy() {
+        if self.recorder.busy() {
+            self.message = "Stop recording before switching projects.".into();
+            return;
+        }
+        if self.client.pending > 0 || self.delivery.busy() || self.media.busy() {
             self.message = "Finishing edits. Please try again shortly.".into();
             return;
         }
@@ -210,6 +223,18 @@ impl App {
         *self = Self::new(path, self.prefs.clone());
     }
     fn poll(&mut self, ctx: &Context) {
+        self.recorder.poll(
+            &self.root,
+            &self.client.status,
+            self.client
+                .connected
+                .then_some(self.client.project.as_ref()),
+        );
+        if ctx.input(|i| i.viewport().close_requested()) && self.recorder.busy() {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            self.recorder.stop();
+            self.message = "Finishing the take. Review the saved files before closing.".into();
+        }
         self.client.poll();
         self.delivery.poll(&mut self.message);
         self.latch();
@@ -254,13 +279,18 @@ impl App {
             self.message = e
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && (self.client.pending > 0 || self.delivery.busy())
+            && (self.client.pending > 0 || self.delivery.busy() || self.media.busy())
             && self.closing.is_none()
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             self.closing = Some(Instant::now());
         }
-        if self.closing.is_some() && self.client.pending == 0 && !self.delivery.busy() {
+        if self.closing.is_some()
+            && self.client.pending == 0
+            && !self.delivery.busy()
+            && !self.media.busy()
+            && !self.recorder.busy()
+        {
             ctx.send_viewport_cmd(ViewportCommand::Close)
         }
         if !ctx.input(|i| i.pointer.any_down()) {

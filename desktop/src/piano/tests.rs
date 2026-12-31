@@ -227,11 +227,12 @@ fn frame(
         ..Default::default()
     };
     let mut edits = vec![];
-    let output = ctx.run_ui(input, |ui| {
+    let mut output = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().show(ui, |ui| {
             edits = state.show(ui, p, "clp_a", Color32::LIGHT_GREEN, PPQ);
         });
     });
+    output.textures_delta.clear();
     let shapes = ctx.tessellate(output.shapes, output.pixels_per_point);
     std::hint::black_box(shapes);
     edits
@@ -322,7 +323,7 @@ fn accessible_grid_and_every_button_has_a_name() {
     ctx.enable_accesskit();
     let p = song();
     let mut s = Piano::default();
-    let out = ctx.run_ui(
+    let mut out = ctx.run_ui(
         egui::RawInput {
             screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1050., 400.))),
             ..Default::default()
@@ -333,6 +334,7 @@ fn accessible_grid_and_every_button_has_a_name() {
             });
         },
     );
+    out.textures_delta.clear();
     let tree = out.platform_output.accesskit_update.unwrap();
     let mut grid = false;
     for (_, node) in &tree.nodes {

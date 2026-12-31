@@ -8,8 +8,9 @@ use std::f64::consts::PI;
 mod codec;
 mod meter;
 mod spectrum;
+pub mod warp;
 
-pub use codec::{decode_wav, exercise_loaders, quantize, read, write};
+pub use codec::{ClipReader, decode_wav, exercise_loaders, quantize, read, take_header, write};
 pub use meter::{measure, normalize};
 pub use spectrum::{analyze, fft};
 

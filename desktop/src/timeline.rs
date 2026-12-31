@@ -28,6 +28,22 @@ pub struct Peaks {
     ready: BTreeMap<String, Levels>,
     pending: BTreeMap<String, std::sync::mpsc::Receiver<Levels>>,
 }
+fn read_peaks(path: &Path) -> alujo_studio::Result<Levels> {
+    let mut reader = alujo_studio::audio::ClipReader::open(path)?;
+    let mut pos = 0;
+    let mut out = Levels::default();
+    // Align chunks to all three resolutions (64, 512, 4096 frames).
+    let mut block = vec![[0.; 2]; 16384];
+    while pos < reader.frames() {
+        let n = reader.read(pos, &mut block)?;
+        for (dst, part) in out.iter_mut().zip(levels(&block[..n])) {
+            dst.extend(part);
+        }
+        pos += n as u64;
+    }
+    Ok(out)
+}
+
 fn levels(pcm: &[[f32; 2]]) -> Levels {
     let mut coarse = Vec::new();
     let mut layer = pcm
@@ -51,26 +67,60 @@ fn levels(pcm: &[[f32; 2]]) -> Levels {
     }
     [coarse.remove(0), coarse.remove(0), layer]
 }
+fn clip_peaks(p: &Project, root: &Path, id: &str) -> alujo_studio::Result<Levels> {
+    let mut reader = alujo_kernel::engine::ClipReader::open(p, root, id)?;
+    // Bound peak memory for pathological multi-hour loops.
+    if reader.frames() > 268_435_456 {
+        return Ok(Levels::default());
+    }
+    let mut out = Levels::default();
+    let mut buf = vec![[0.; 2]; 16384];
+    for start in (0..reader.frames()).step_by(buf.len()) {
+        let n = reader.read(start, &mut buf)?;
+        for (dst, part) in out.iter_mut().zip(levels(&buf[..n])) {
+            dst.extend(part);
+        }
+    }
+    Ok(out)
+}
 impl Peaks {
-    fn samples(&mut self, root: &Path, key: &str) -> Option<&Levels> {
-        if !self.ready.contains_key(key) {
-            if let Some(rx) = self.pending.get(key) {
-                if let Ok(data) = rx.try_recv() {
-                    self.ready.insert(key.into(), data);
-                    self.pending.remove(key);
-                }
-            } else if self.pending.len() < 2 {
-                let file = root.join("assets").join(format!("{key}.wav"));
-                let (tx, rx) = std::sync::mpsc::channel();
-                self.pending.insert(key.into(), rx);
-                std::thread::spawn(move || {
-                    let _ = tx.send(
-                        alujo_studio::audio::read(&file)
-                            .map(|(_, s)| levels(&s))
-                            .unwrap_or_default(),
-                    );
-                });
+    fn samples(
+        &mut self,
+        root: &Path,
+        key: &str,
+        processed: Option<(Arc<Project>, String)>,
+    ) -> Option<&Levels> {
+        self.pending.retain(|k, rx| match rx.try_recv() {
+            Ok(data) => {
+                self.ready.insert(k.clone(), data);
+                false
             }
+            Err(std::sync::mpsc::TryRecvError::Empty) => true,
+            Err(_) => false,
+        });
+        // The GPU layer owns the finished geometry. Bound peak storage across
+        // edits even when a small number of source files are very long.
+        if self.ready.len() > 256
+            || self.ready.values().flatten().map(Vec::len).sum::<usize>() > 16_777_216
+        {
+            self.ready.retain(|name, _| name == key);
+        }
+        if !self.ready.contains_key(key)
+            && !self.pending.contains_key(key)
+            && self.pending.len() < 2
+        {
+            let root = root.to_owned();
+            let name = key.to_owned();
+            let (tx, rx) = std::sync::mpsc::channel();
+            self.pending.insert(key.into(), rx);
+            std::thread::spawn(move || {
+                let data = if let Some((p, id)) = processed {
+                    clip_peaks(&p, &root, &id)
+                } else {
+                    read_peaks(&root.join("assets").join(format!("{name}.wav")))
+                };
+                let _ = tx.send(data.unwrap_or_default());
+            });
         }
         self.ready.get(key)
     }
@@ -114,6 +164,7 @@ fn waveform(
     frames: usize,
     peaks: &Levels,
     shade: Color32,
+    processed: bool,
 ) -> gpu::Layer {
     // Bounded per clip, independent of current zoom and scroll. The coarser
     // levels cover broad windows without skipping transients between columns.
@@ -126,7 +177,15 @@ fn waveform(
         if let Some(period) = c.loop_ticks.filter(|&len| len >= step) {
             x1 = x1.min(x + period - (x + c.offset) % period);
         }
-        let window = source_window(map, c, d, frames, c.at + x, c.at + x1);
+        let window = if processed {
+            let local = |dt| {
+                (map.frame_at(alujo_time::Tick(c.at + dt)).0
+                    - map.frame_at(alujo_time::Tick(c.at)).0) as usize
+            };
+            local(x)..local(x1)
+        } else {
+            source_window(map, c, d, frames, c.at + x, c.at + x1)
+        };
         let (layer, size) = match window.len() {
             0..=4095 => (0, 64),
             4096..=32767 => (1, 512),
@@ -214,7 +273,9 @@ impl App {
         let p = self.client.project.clone();
         let rows = tracks(&p);
         ui.horizontal(|ui| {
-            ui.strong("Playlist");
+            if ui.button("Audio edits").clicked() {
+                self.audio_edit.open = true;
+            }
             ui.separator();
             ui.selectable_value(&mut self.time.knife, false, "Select");
             ui.selectable_value(&mut self.time.knife, true, "Split");
@@ -524,9 +585,25 @@ impl App {
                             let cache = &mut self.time.previews;
                             if cache.get(cid).is_none_or(|(tint, _)| *tint != shade) {
                                 let layer = if let Some(asset) = &content.asset {
+                                    let processed = content.warp.is_some()
+                                        || c.fade_in > 0
+                                        || c.fade_out > 0
+                                        || c.gain_db != 0.
+                                        || c.audio.as_ref().is_some_and(|a| {
+                                            a.invert || a.delay > 0 || !a.line.is_empty()
+                                        });
+                                    let key = if processed {
+                                        format!("clip/{}/{cid}", self.time.preview_revision)
+                                    } else {
+                                        asset.clone()
+                                    };
                                     self.time
                                         .peaks
-                                        .samples(&self.root, asset)
+                                        .samples(
+                                            &self.root,
+                                            &key,
+                                            processed.then(|| (p.clone(), cid.clone())),
+                                        )
                                         .and_then(|peaks| {
                                             let map = tempo
                                                 .get_or_insert_with(|| p.tempo_map().ok())
@@ -538,6 +615,7 @@ impl App {
                                                 p.assets.get(asset)?.frames,
                                                 peaks,
                                                 shade,
+                                                processed,
                                             ))
                                         })
                                 } else {
@@ -829,6 +907,17 @@ mod tests {
         data.reverse = false;
         c.transpose = 12;
         assert_eq!(at(&c, &data, PPQ), 128 + beat..128 + beat * 3);
+    }
+    #[test]
+    fn streamed_peaks_match_all_layers_across_block_boundaries() {
+        let path = std::env::temp_dir().join(format!("alujo-peaks-{}.wav", std::process::id()));
+        let mut s = vec![[0., 0.]; 49157];
+        for (i, frame) in s.iter_mut().enumerate() {
+            *frame = [((i % 79) as f32) / 80., -((i % 31) as f32) / 32.];
+        }
+        alujo_studio::audio::write(&path, 48000, &s, 32, 0).unwrap();
+        assert_eq!(read_peaks(&path).unwrap(), levels(&s));
+        std::fs::remove_file(path).unwrap();
     }
     #[test]
     fn minmax() {

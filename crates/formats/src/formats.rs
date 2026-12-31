@@ -5,6 +5,27 @@ mod notes;
 mod sf2;
 mod sfz;
 pub use cache::collect;
+
+/// Stage verified local PCM without retaining a second copy of the raw take.
+pub fn stage_pcm(root: &Path, p: &mut Project, name: String, pcm: &[Stereo]) -> Result<String> {
+    if pcm.is_empty()
+        || pcm.len() > 64 * 1024 * 1024 - 16
+        || pcm.iter().flatten().any(|x| !x.is_finite())
+    {
+        return Err(Error::new("E_RANGE", "pcm", "Invalid PCM length or sample"));
+    }
+    let rate = p.sample_rate;
+    let hash = pcm_hash(rate, pcm).to_string();
+    cache::store(root, None, &hash, rate, pcm)?;
+    p.assets.entry(hash.clone()).or_insert_with(|| Asset {
+        name,
+        frames: pcm.len(),
+        rate,
+        tags: vec!["recording".into()],
+        ..Default::default()
+    });
+    Ok(hash)
+}
 pub use midi::midi;
 pub use notes::{parse_notes, print_notes};
 

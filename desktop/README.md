@@ -14,6 +14,41 @@ You can also pass a project folder after `--`. On first launch the app creates *
 
 Press **F12** while stopped to select an audio output and buffer size. Windows x64 packages include WASAPI exclusive and **Scan ASIO**. Shared playback is the default. See [audio setup and timing](AUDIO.md) for testing instructions.
 
+## Record standalone audio (Phase 3 preview)
+
+Open the project menu and choose **Record audio…**. Select **Scan inputs**, choose a device at the project sample rate and arm the channels you want. An ASIO-enabled Windows build offers a separate **Scan including ASIO** button. Start recording explicitly, then choose **Stop and save**. Each armed input has its own dry, mono RF64 WAV file in the project’s `recording/take-…/` folder.
+
+Use a test project and keep the original take folder. Capture runs on a separate clock from playback. Dry monitoring defaults to **Off**. **Auto** monitors while stopped or recording. **Always** also monitors during playback when buffering. Use headphones. Route each input to a new or existing audio track. The monitor sends an attenuated mix to the first output pair on the default float32 device at the project rate. It defaults to dry. **Monitor through destination inserts** uses the insert settings at capture start and lists bypassed devices. Each insert must fit the selected limit (3 ms by default) and the chain must fit the 64-frame software budget. The files always stay dry. **Retrospective capture** keeps a rolling 1–300 seconds in RAM, up to 1 GiB. Choose **Capture and stop** to save the retained audio or **Discard buffer** to drop it.
+
+### Calibrate and align a take
+
+**Measure cable loopback** is an explicit test for the shared default float32 output at the project rate. Play and stop to establish the output period. Disconnect speakers, disable direct monitoring, lower the gain and patch output 1 to the first armed line input. **Play test sweep and measure** emits a short sweep and checks the return. It saves the measured delay for matching input and output names, sample rate and observed periods. For other configurations use the return WAV workflow below. No sweep plays during normal recording.
+
+When ordinary recording begins during same-rate playback, the recorder can estimate where the first input callback fell on the timeline. The session stores that estimate and any loop bounds. **Follow recorded transport** restores it. **Align loop passes** compensates latency and starts at the first available loop boundary with a full pass. The initial partial pass remains in the take. Check placement and drift on the actual device. A punch mark takes precedence when opening a session.
+
+### Place, recover and comp
+
+1. During ordinary recording, use **Punch in** and **Punch out**, or press **F2** twice. A footswitch that sends F2 can use this shortcut. These marks sample the reported playhead and writer position. Save the take, then review the range. The files include audio on both sides.
+2. In **Takes and recovery**, select a session. The panel opens on startup for unplaced interrupted sessions. Each input can go to a new track or a distinct existing audio track. The preview samples the first input. **Archive take** renames the raw folder and keeps the files.
+3. Set a start tick, the number of source frames to skip and a punch length in frames. Zero length uses the remaining audio. Placement subtracts latency and adds the signed offset. **Song start** also clears latency. Check these values before placing. **Loopback calibration** saves a reference WAV and measures a separately captured, start-aligned return WAV. An estimate is used when no saved profile matches.
+4. To turn repeated passes into takes, set a punch length and enable **Split repeating punch range into grouped takes**. Select **Place all inputs in one edit**. The first pass plays. Select a clip and open **Audio edits** to swipe a different take across a range, or enter ticks and choose a take. One undo reverts the entire grouped swipe.
+
+### Edit audio and timing
+
+Select clips in the Playlist and choose **Audio edits**, also available as **Audio and time editing** on the project menu. Set the range in ticks and choose the ripple scope. Cutting retains clips and automation for **Paste at start**. An insert needs a ripple scope. The editor also offers a batch name prefix, gain and four fade shapes. Select two overlapping clips for an equal-power crossfade. Click the gain graph to add points and right-click to remove the nearest one.
+
+Choose **Analyse source audio** for source peak and loudness, transient detection, tempo guesses, silence removal, slicing, groove extraction and sixteenth-note quantisation. Analysis uses the entire underlying asset. Use forward audio without loops, warp or transposition for slicing to clips or stripping silence. To warp, set source frames and relative destination ticks. The frame pairs must increase strictly on both sides. Quantising fills in the marker table. Choose **Apply warp** to commit it. New markers follow relative ticks through tempo edits. Clear **Keep marker ticks aligned when tempo changes** to lock the destination frames. Existing frame-only projects keep their original timing.
+
+**Full** uses Signalsmith Stretch for playback, export and tempo-matched preview. It offers pitch up to ±2 octaves, formant shift up to ±1 octave and formant preservation. **Protect original attacks** is available with both shifts at zero. **Beats** can repeat short tails with crossfades. The Playlist prepares edited waveforms in the background. See the [reference measurements](../docs/results/phase3/signalsmith.md) for the tested range and limitations.
+
+In **Piano roll → MPE**, select overdub, replace the clip range, sixteenth-note step input or retrospective capture. Scan and select a MIDI input. Retrospective capture offers up to 30 minutes of history and a tempo estimate. Finish or capture to write notes into the selected clip.
+
+### Save a portable copy
+
+Use **Project files** to collect the current project, omit unused media from a copy or make a track and mixer template. Choose a new folder outside the current project. Copies have independent histories. The source retains raw recording folders and undo history. Open a template and save a new copy before editing it. For missing PCM files choose **Relink** and select matching audio. The app verifies the rate, frame count and decoded sample digest.
+
+See [recording limits, test evidence and open work](../docs/results/phase3/README.md) before relying on the preview.
+
 ## Make a beat
 
 1. First beat has seven silent instruments. In the Channel rack, click cells in the Kick, Snare and Hi-hats rows. Each block of four cells is a beat in 4/4. Press **Space**. Use **PAT** to repeat the selected pattern or **SONG** for the arrangement.

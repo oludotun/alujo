@@ -12,6 +12,7 @@ pub const DEPTH: usize = 24;
 pub struct Packet {
     pub audio: [Stereo; FRAMES],
     pub count: usize,
+    pub anchor: Option<usize>,
     pub end_frame: usize,
     pub revision: usize,
     pub submitted: Option<Instant>,
@@ -24,6 +25,7 @@ impl Default for Packet {
         Self {
             audio: [[0.; 2]; FRAMES],
             count: 0,
+            anchor: None,
             end_frame: 0,
             revision: 0,
             submitted: None,
@@ -31,6 +33,24 @@ impl Default for Packet {
             generation: 0,
             last: false,
         }
+    }
+}
+// One writer per stream. The reporter skips a busy or superseded snapshot.
+#[derive(Default)]
+struct Clock {
+    version: AtomicUsize,
+    generation: AtomicUsize,
+    frame: AtomicUsize,
+    time: AtomicU64,
+}
+impl Clock {
+    fn publish(&self, generation: usize, frame: usize) {
+        use std::sync::atomic::Ordering::SeqCst;
+        self.version.fetch_add(1, SeqCst);
+        self.time.store(crate::recording::clock_ns(), SeqCst);
+        self.frame.store(frame, SeqCst);
+        self.generation.store(generation, SeqCst);
+        self.version.fetch_add(1, SeqCst);
     }
 }
 /// Fixed-size evidence collected only on a short read. All times are
@@ -50,6 +70,7 @@ pub struct Bus {
     rendering: AtomicU64,
     ready: AtomicU64,
     pub gaps: ArrayQueue<Gap>,
+    clock: Clock,
     pub queue: ArrayQueue<Packet>,
     pub feeder: std::sync::OnceLock<thread::Thread>,
     pub applied: AtomicUsize,
@@ -78,6 +99,7 @@ pub struct Bus {
 impl Default for Bus {
     fn default() -> Self {
         Self {
+            clock: Clock::default(),
             epoch: Instant::now(),
             rendering: AtomicU64::new(0),
             ready: AtomicU64::new(0),
@@ -110,6 +132,17 @@ impl Default for Bus {
     }
 }
 impl Bus {
+    pub fn anchor(&self) -> Option<[u64; 2]> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let c = &self.clock;
+        let v = c.version.load(SeqCst);
+        let pair = [c.time.load(SeqCst), c.frame.load(SeqCst) as u64];
+        (v.is_multiple_of(2)
+            && pair[0] != 0
+            && c.generation.load(SeqCst) == self.generation.load(SeqCst)
+            && c.version.load(SeqCst) == v)
+            .then_some(pair)
+    }
     fn micros(&self) -> u64 {
         self.epoch.elapsed().as_micros() as u64 + 1
     }
@@ -196,6 +229,11 @@ impl Reader {
             if self.packet.count == 0 {
                 bus.done.store(true, Release);
                 break;
+            }
+            if rendered == 0
+                && let Some(start) = self.packet.anchor
+            {
+                bus.clock.publish(generation, start + self.index);
             }
             if self.index == 0 && self.packet.revision != bus.applied.load(Relaxed) {
                 if AUDIT && let Some(at) = self.packet.submitted {
@@ -410,6 +448,7 @@ mod tests {
             count: n,
             generation: bus.generation.load(Acquire),
             last,
+            anchor: Some(start),
             end_frame: start + n,
             ..Default::default()
         };
@@ -479,6 +518,9 @@ mod tests {
         let mut i = 0;
         for size in [17, 128, 127, 131, 480, 512, 16] {
             reader.callback(&bus, &mut out[..size * 2], 2, 48000);
+            if i < 12 * 117 {
+                assert_eq!(bus.anchor().unwrap()[1], i as u64);
+            }
             for f in out[..size * 2].chunks_exact(2) {
                 let x = if i < 12 * 117 {
                     (i % 117) as f32 / 128.

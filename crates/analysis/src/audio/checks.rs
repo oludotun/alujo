@@ -347,3 +347,75 @@ fn independent_lossy_decoders_agree() {
         assert!(n.abs_diff(decoded.len()) <= 128 && peak < 0.0001 && error < -95.);
     }
 }
+
+#[test]
+fn random_ranges_match_import_at_cache_boundaries_and_eof() {
+    let pcm: Vec<_> = (0..62007)
+        .map(|i| [(i % 251) as f32 / 256., -((i % 71) as f32) / 128.])
+        .collect();
+    for ext in ["wav", "rf64"] {
+        for bits in [16, 24, 32] {
+            let path = test_path(&format!("seek.{ext}"));
+            write(&path, 48000, &pcm, bits, 41).unwrap();
+            let (_, expected) = read(&path).unwrap();
+            let mut src = ClipReader::open(&path).unwrap();
+            assert_eq!((src.rate(), src.frames()), (48000, 62007));
+            for (start, len) in [
+                (9598, 9),
+                (33595, 22),
+                (60000, 4500),
+                (12, 40000),
+                (62007, 1),
+                (0, 62007),
+            ] {
+                let mut block = vec![[42.; 2]; len];
+                let n = src.read(start as u64, &mut block).unwrap();
+                assert_eq!(n, len.min(expected.len() - start));
+                assert_eq!(&block[..n], &expected[start..start + n]);
+                assert!(block[n..].iter().all(|x| *x == [0.; 2]));
+            }
+            assert_eq!(src.read(u64::MAX, &mut [[1.; 2]]).unwrap(), 0);
+            drop(src);
+            std::fs::remove_file(path).unwrap();
+        }
+    }
+}
+
+#[test]
+fn invalid_and_truncated_mono_takes_fail_without_large_reads() {
+    let path = test_path("take.wav");
+    for frames in [1, u32::MAX as u64] {
+        let mut bytes = vec![];
+        take_header(&mut bytes, 48000, frames).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        assert!(ClipReader::open(&path).is_err());
+        assert!(decode_wav(&bytes).is_err());
+    }
+    let mut bytes = vec![];
+    take_header(&mut bytes, 48000, 1).unwrap();
+    bytes.extend(f32::NAN.to_le_bytes());
+    std::fs::write(&path, &bytes).unwrap();
+    assert!(ClipReader::open(&path).is_err());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn independent_clip_cursors_match_memory() {
+    // A correctness fixture with a shared backing file, not a disk throughput test.
+    let path = test_path("cursors.wav");
+    let pcm: Vec<_> = (0..48000)
+        .map(|i| [i as f32 / 65536., -((i % 197) as f32) / 256.])
+        .collect();
+    write(&path, 48000, &pcm, 32, 0).unwrap();
+    let mut readers: Vec<_> = (0..200).map(|_| ClipReader::open(&path).unwrap()).collect();
+    let mut out = [[0.; 2]; 128];
+    for base in [0, 9500, 33500, 47000, 8150] {
+        for (i, reader) in readers.iter_mut().enumerate() {
+            let start = base + i * 3;
+            assert_eq!(reader.read(start as u64, &mut out).unwrap(), out.len());
+            assert_eq!(out, pcm[start..start + 128]);
+        }
+    }
+    drop(readers);
+    std::fs::remove_file(path).unwrap();
+}

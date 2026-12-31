@@ -347,3 +347,62 @@ fn connected_mcp_uses_the_desktop_journal_and_original_tool_validation() {
     assert_eq!(reopen(&root).revision(), 1);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+/// Interrupt between two channel header writes. One channel also has a torn
+/// sample. Recovery must commit only complete, aligned frames through real IPC.
+#[test]
+fn recovery_commit_replicates_and_undoes_as_one_edit() {
+    use alujo_desktop::recording::sessions::{Placement, list};
+    use std::fs;
+    let root = fixture("recover");
+    let id = "take-0000000000000001";
+    let dir = root.join("recording").join(id);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("session.json"),
+        json!({"version":1,"rate":48000,
+        "inputs":[1,2],"device":"synthetic"})
+        .to_string(),
+    )
+    .unwrap();
+    for ch in 1..=2 {
+        let mut file = fs::File::create_new(dir.join(format!("input-{ch:02}.wav"))).unwrap();
+        alujo_studio::audio::take_header(&mut file, 48000, if ch == 1 { 9600 } else { 0 }).unwrap();
+        for i in 0..9600 {
+            file.write_all(&((i * 2 + ch) as f32 / 32768.).to_le_bytes())
+                .unwrap();
+        }
+        if ch == 1 {
+            file.write_all(&[0; 7]).unwrap();
+        }
+    }
+    let take = list(&root).pop().unwrap();
+    assert!(take.interrupted);
+    assert_eq!(take.frames, 9600);
+    let mut ui = join(&root);
+    let mut observer = join(&root);
+    let previous = observer.project.hash();
+    ui.commit_take(id, &Placement::default());
+    wait(&mut ui, |c| c.pending == 0 && c.revision == 1);
+    wait(&mut observer, |c| c.revision == 1);
+    assert_eq!(ui.project.hash(), observer.project.hash());
+    assert_eq!(observer.project.clips.len(), 2);
+    assert_eq!(observer.project.assets.len(), 2);
+    assert!(
+        observer
+            .project
+            .markers
+            .values()
+            .any(|m| m.name.contains("9600"))
+    );
+    for a in observer.project.assets.values() {
+        assert_eq!(a.frames, 9600);
+    }
+    ui.edit_at(1, vec![json!({"op":"history.undo"})]);
+    wait(&mut observer, |c| c.revision == 2);
+    assert_eq!(previous, observer.project.hash());
+    drop(ui);
+    drop(observer);
+    assert_eq!(reopen(&root).project.hash(), previous);
+    fs::remove_dir_all(root).unwrap();
+}
