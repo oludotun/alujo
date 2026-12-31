@@ -12,6 +12,8 @@ Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first
 
 The [Phase 3 desktop preview](desktop/README.md#record-standalone-audio-phase-3-preview) adds multi-input take recovery, grouped comping, audio and time edits, warp, retrospective capture and portable project copies. See the [software checks and remaining hardware tests](docs/results/phase3/README.md).
 
+The [Phase 4 plugin host](plugins/README.md) runs headless CLAP effects in a separate process. The [first results](docs/results/phase4/host.md) cover isolation, automation and latency with controlled fixtures. Desktop inserts remain in development.
+
 ## Compare the earlier UI prototypes
 
 On Windows, double-click [Check Alujo UI.cmd](Check%20Alujo%20UI.cmd) from a local checkout. The [walkthrough](lab/ui-checks.md) covers opening both prototypes, checking input and saving observations. The [ZBook report](docs/results/phase0/zbook.md) separates automated measurements from human checks.

@@ -1,0 +1,16 @@
+{"blocks":2000,"budget_ns":1333333,"changed_blocks":0,"frames":64,"host_pid":25948,"instances":1,"max_ns":145000,"median_ns":17600,"over_budget":0,"p99_ns":66500,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":1333333,"changed_blocks":0,"frames":64,"host_pid":89428,"instances":10,"max_ns":286800,"median_ns":10700,"over_budget":0,"p99_ns":80300,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":1333333,"changed_blocks":0,"frames":64,"host_pid":97700,"instances":50,"max_ns":246600,"median_ns":13600,"over_budget":0,"p99_ns":56400,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":1333333,"changed_blocks":0,"frames":64,"host_pid":103668,"instances":100,"max_ns":163900,"median_ns":17800,"over_budget":0,"p99_ns":63700,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":2666666,"changed_blocks":0,"frames":128,"host_pid":94936,"instances":1,"max_ns":101400,"median_ns":7900,"over_budget":0,"p99_ns":31300,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":2666666,"changed_blocks":0,"frames":128,"host_pid":89812,"instances":10,"max_ns":125300,"median_ns":9400,"over_budget":0,"p99_ns":59700,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":2666666,"changed_blocks":0,"frames":128,"host_pid":92768,"instances":50,"max_ns":194900,"median_ns":15900,"over_budget":0,"p99_ns":108200,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":2666666,"changed_blocks":0,"frames":128,"host_pid":99384,"instances":100,"max_ns":467700,"median_ns":30400,"over_budget":0,"p99_ns":134500,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10000000,"changed_blocks":0,"frames":480,"host_pid":60284,"instances":1,"max_ns":201000,"median_ns":10600,"over_budget":0,"p99_ns":80600,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10000000,"changed_blocks":0,"frames":480,"host_pid":75476,"instances":10,"max_ns":247500,"median_ns":15100,"over_budget":0,"p99_ns":89900,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10000000,"changed_blocks":0,"frames":480,"host_pid":94824,"instances":50,"max_ns":247700,"median_ns":35400,"over_budget":0,"p99_ns":127000,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10000000,"changed_blocks":0,"frames":480,"host_pid":79508,"instances":100,"max_ns":574400,"median_ns":61500,"over_budget":0,"p99_ns":198500,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10666666,"changed_blocks":0,"frames":512,"host_pid":14600,"instances":1,"max_ns":217000,"median_ns":11100,"over_budget":0,"p99_ns":47500,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10666666,"changed_blocks":0,"frames":512,"host_pid":38068,"instances":10,"max_ns":224200,"median_ns":15000,"over_budget":0,"p99_ns":66000,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10666666,"changed_blocks":0,"frames":512,"host_pid":67120,"instances":50,"max_ns":368800,"median_ns":30300,"over_budget":0,"p99_ns":126800,"peak":0.24609375,"sample_rate":48000}
+{"blocks":2000,"budget_ns":10666666,"changed_blocks":0,"frames":512,"host_pid":101028,"instances":100,"max_ns":460500,"median_ns":58200,"over_budget":0,"p99_ns":157300,"peak":0.24609375,"sample_rate":48000}

@@ -1,0 +1,16 @@
+[package]
+name = "alujo-plugin-host"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+alujo-plugin-bridge = {path="../bridge",version="0.1"}
+clack-host = "=0.2.0"
+clack-extensions = {version="=0.2.0",features=["clack-host","audio-ports"]}
+serde_json = "1"
+
+[dev-dependencies]
+alujo-kernel = {path="../../crates/kernel",version="0.1"}

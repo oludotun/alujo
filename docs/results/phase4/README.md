@@ -1,5 +1,7 @@
 # Phase 4 entry check · plugin host isolation
 
+For the subsequent Phase 4 implementation, see the [first isolated CLAP host results](host.md).
+
 **Passed on Windows x64, 31 December 2026.** The [entry procedure](../../spec/phase-00.md#before-phase-4) requires 100 confirmed mid-call kills per backend. Two runs each completed 200 per backend in alternating order, 100 per format, giving 800 confirmed terminations in total. Every trial observed a native callback during the blocked call and another after process exit. The [first transcript](midcall.txt) and [repeat after the final desktop changes](midcall-repeat.txt) include every trial. Both used the same isolated host binaries.
 
 | Backend | CLAP | VST3 | Live frames | Callbacks | Peak callback | Active errors / gaps over 2 ms / overruns | PCM vs offline |

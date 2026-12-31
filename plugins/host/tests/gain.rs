@@ -1,0 +1,213 @@
+//! Real, opt-in tests. Load only the repository's pinned gain examples.
+// Control, worker and test deadlines are outside the deterministic graph.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+use alujo_plugin_bridge::*;
+use std::{
+    path::{Path, PathBuf},
+    time::{Duration, Instant},
+};
+const LOAD: Duration = Duration::from_secs(10);
+const WAIT: Duration = Duration::from_secs(1);
+const EXE: &str = env!("CARGO_BIN_EXE_alujo-plugin-host");
+
+fn plan(env: &str, frames: usize, count: usize) -> Plan {
+    let path = PathBuf::from(std::env::var_os(env).expect("set a path to the test gain library"))
+        .canonicalize()
+        .unwrap();
+    Plan {
+        rate: 48000,
+        frames,
+        channels: 2,
+        chain: vec![
+            Plugin {
+                path,
+                id: "org.rust-audio.clack.gain".into()
+            };
+            count
+        ],
+    }
+}
+
+#[test]
+#[ignore = "requires ALUJO_TEST_CLAP"]
+fn original_gain_at_block_boundary() {
+    let mut bad = plan("ALUJO_TEST_CLAP", 128, 1);
+    bad.chain[0].id = "not-the-selected-plugin".into();
+    assert!(Host::start(Path::new(EXE), bad, Mode::Direct, LOAD).is_err());
+    let mut wrong = plan("ALUJO_TEST_CLAP", 128, 1);
+    wrong.channels = 1;
+    assert!(Host::start(Path::new(EXE), wrong, Mode::Direct, LOAD).is_err());
+
+    check_chain("ALUJO_TEST_CLAP", 0, 0);
+}
+
+#[test]
+#[ignore = "requires ALUJO_TEST_OFFSETS from plugins/fixture.py"]
+fn sample_accurate_automation() {
+    check_chain("ALUJO_TEST_OFFSETS", 17, 31);
+}
+
+fn check_chain(key: &str, first: usize, second: usize) {
+    for (frames, count) in [(64, 1), (128, 2), (480, 10), (512, 100)] {
+        let p = plan(key, frames, count);
+        let mut host = Host::start(Path::new(EXE), p, Mode::Direct, LOAD).unwrap();
+        let input: Vec<_> = (0..frames * 2).map(|i| (i as f32 - 511.) / 1024.).collect();
+        let mut output = vec![0.; input.len()];
+        let a = Parameter {
+            frame: first as u32,
+            id: 1,
+            stage: 0,
+            value: 0.5,
+        };
+        let b = Parameter {
+            frame: second as u32,
+            id: 1,
+            stage: (count - 1) as u32,
+            value: 0.25,
+        };
+        let gain = if count == 1 { 0.25 } else { 0.125 };
+        for i in 0..16 {
+            let params = if i == 0 { &[a, b][..] } else { &[] };
+            let status = host
+                .process(&input, params, &mut output, Instant::now() + WAIT)
+                .unwrap();
+            assert_eq!(status, Status::Processed);
+            for (j, (&x, &y)) in input.iter().zip(&output).enumerate() {
+                let expected = if i > 0 || j % frames >= second {
+                    gain
+                } else if j % frames >= first {
+                    0.5
+                } else {
+                    1.
+                };
+                assert_eq!(
+                    y,
+                    x * expected,
+                    "stage count {count}, block {i}, sample {j}"
+                );
+            }
+        }
+        host.close().unwrap();
+        println!(
+            "{count} CLAP instances, {frames} frames, 16 sample-exact stereo blocks and clean exit"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires ALUJO_TEST_STALLED_CLAP"]
+fn interrupted_real_plugin_does_not_block_another_chain() {
+    let p = plan("ALUJO_TEST_STALLED_CLAP", 128, 1);
+    let mut stuck = Host::start(Path::new(EXE), p.clone(), Mode::Direct, LOAD).unwrap();
+    let mut other = Host::start(Path::new(EXE), p, Mode::Direct, LOAD).unwrap();
+    let dir = std::env::temp_dir().join(format!("alujo-midcall-{}", stuck.pid().unwrap()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut output = [0.; 256];
+    let mut trigger = [0.25; 256];
+    let mut healthy = [0.; 256];
+    assert_eq!(
+        stuck
+            .process(&trigger, &[], &mut output, Instant::now() + WAIT)
+            .unwrap(),
+        Status::Processed
+    );
+    trigger[63] = 0.8125;
+    for i in 1..=8 {
+        let status = stuck
+            .process(
+                &trigger,
+                &[],
+                &mut output,
+                Instant::now() + Duration::from_millis(10),
+            )
+            .unwrap();
+        assert_eq!(
+            status,
+            if i == 8 {
+                Status::Suspended
+            } else {
+                Status::Missed(i)
+            }
+        );
+        if i == 1 {
+            assert!(output[0] > 0. && output[127] == 0.);
+        } else {
+            assert_eq!(output, [0.; 256]);
+        }
+        let v = i as f32 / 32.;
+        assert_eq!(
+            other
+                .process(&[v; 256], &[], &mut healthy, Instant::now() + WAIT)
+                .unwrap(),
+            Status::Processed
+        );
+        assert_eq!(healthy, [v; 256]);
+    }
+    assert!(
+        dir.join("entered").is_file(),
+        "plugin did not reach the trap"
+    );
+    stuck.restart(true, LOAD).unwrap();
+    assert_eq!(
+        stuck
+            .process(&[0.25; 256], &[], &mut output, Instant::now() + WAIT)
+            .unwrap(),
+        Status::Processed
+    );
+    assert_eq!(output, [0.25; 256]);
+    assert_eq!(
+        other
+            .process(&[0.5; 256], &[], &mut healthy, Instant::now() + WAIT)
+            .unwrap(),
+        Status::Processed
+    );
+    assert_eq!(healthy, [0.5; 256]);
+    std::fs::remove_file(dir.join("entered")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    other.close().unwrap();
+    stuck.close().unwrap();
+}
+
+#[test]
+#[ignore = "requires ALUJO_TEST_STALLED_CLAP"]
+fn native_graph_survives_buffered_stall() {
+    use alujo_kernel::phase0::Live;
+    let plan = plan("ALUJO_TEST_STALLED_CLAP", 480, 1);
+    let (control, mut port) = Host::start(Path::new(EXE), plan, Mode::Direct, LOAD)
+        .unwrap()
+        .into_buffered()
+        .unwrap();
+    let dir = std::env::temp_dir().join(format!("alujo-midcall-{}", control.pid()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut trigger = [0.25; 960];
+    trigger[63] = 0.8125;
+    let mut plugin = [0.; 960];
+    let mut native = Live::new(48000, true);
+    let mut pcm = vec![[0.; 2]; 48000];
+    let mut state = port.cycle(&trigger, &[], &mut plugin);
+    assert_eq!(state, Status::Priming);
+    let start = Instant::now();
+    while !dir.join("entered").is_file() {
+        assert!(start.elapsed() < WAIT);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for frames in pcm.chunks_mut(480) {
+        native.pull(frames);
+        state = port.cycle(&[0.; 960], &[], &mut plugin);
+        assert_eq!(plugin, [0.; 960]);
+    }
+    assert_eq!(state, Status::Suspended);
+    drop(control);
+    std::fs::remove_file(dir.join("entered")).unwrap();
+    std::fs::remove_dir(dir).unwrap();
+    let mut reference = Live::new(48000, false);
+    let mut expected = vec![[0.; 2]; 48000];
+    for frames in expected.chunks_mut(64) {
+        reference.pull(frames)
+    }
+    assert!(pcm.iter().any(|v| *v != [0., 0.]));
+    assert_eq!(
+        alujo_kernel::pcm_hash(48000, &pcm),
+        alujo_kernel::pcm_hash(48000, &expected)
+    );
+}
