@@ -1,6 +1,7 @@
 use super::*;
 pub struct View {
     pub handler: vst3::ComPtr<IComponentHandler>,
+    pub gain: std::rc::Rc<Cell<f64>>,
     pub fail: bool,
 }
 impl Class for View {
@@ -44,8 +45,12 @@ impl IPlugViewTrait for View {
             "vst3",
         );
         assert_eq!(self.handler.beginEdit(0), kResultOk);
-        assert_eq!(self.handler.performEdit(0, 0.375), kResultOk);
-        self.handler.endEdit(0)
+        assert_eq!(self.handler.performEdit(0, 0.25), kResultOk);
+        assert_eq!(self.handler.endEdit(0), kResultOk);
+        // The final value is only visible through the controller refresh.
+        self.gain.set(0.375);
+        self.handler
+            .restartComponent(RestartFlags_::kParamValuesChanged)
     }
     unsafe fn onFocus(&self, _: TBool) -> tresult {
         kResultOk

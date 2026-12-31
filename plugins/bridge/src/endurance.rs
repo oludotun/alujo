@@ -20,13 +20,22 @@ fn tick(start: Instant, n: u32) -> Instant {
 #[derive(Default)]
 struct Timing {
     worst: Duration,
+    worst_block: u32,
+    max_wake: Duration,
+    max_work: Duration,
     late: Vec<(u32, Duration, Duration)>,
 }
 impl Timing {
     fn record(&mut self, n: u32, deadline: Instant, woke: Instant) {
         let finished = Instant::now();
         let target = deadline - PERIOD;
-        self.worst = self.worst.max(finished.duration_since(target));
+        let elapsed = finished.duration_since(target);
+        if elapsed > self.worst {
+            self.worst = elapsed;
+            self.worst_block = n;
+        }
+        self.max_wake = self.max_wake.max(woke.duration_since(target));
+        self.max_work = self.max_work.max(finished.duration_since(woke));
         if finished > deadline {
             self.late.push((
                 n,
@@ -36,6 +45,12 @@ impl Timing {
         }
     }
     fn report(&self, name: &str) -> usize {
+        println!(
+            "timing,{name},worst_block={},max_wake_us={},max_work_us={}",
+            self.worst_block,
+            self.max_wake.as_micros(),
+            self.max_work.as_micros()
+        );
         for (n, wake, work) in &self.late {
             println!(
                 "late,{name},block={n},wake_us={},work_us={}",
@@ -92,13 +107,17 @@ fn exercise(mut h: Host, lane: u8, start: Instant, victims: &[u8], step: u32) ->
             id: 1 - u32::from(lane),
             value: gain.into(),
         });
-        let process = |h: &mut Host, events: &[Parameter], out: &mut [f32]| {
-            h.process(&input, events, out, Instant::now() + LOAD)
-                .unwrap()
-        };
+        // Use the scheduled playout deadline in the supervisor too. A delayed
+        // wake must not grant the helper another full period.
+        let status = h
+            .process(&input, edit.as_slice(), &mut out, deadline)
+            .unwrap();
         assert_eq!(
-            process(&mut h, edit.as_slice(), &mut out),
-            Status::Processed
+            status,
+            Status::Processed,
+            "lane={lane},block={n},wake_us={},work_us={}",
+            woke.duration_since(deadline - PERIOD).as_micros(),
+            woke.elapsed().as_micros()
         );
         assert!(out.iter().all(|&x| x == input[0] * gain));
         if change {
@@ -117,9 +136,12 @@ fn exercise(mut h: Host, lane: u8, start: Instant, victims: &[u8], step: u32) ->
         assert!(age < Duration::from_secs(10));
         child.kill().unwrap();
         assert!(!child.wait().unwrap().success());
-        assert_eq!(process(&mut h, &[], &mut out), Status::Crashed);
+        let probe = |h: &mut Host, out: &mut [f32]| {
+            h.process(&input, &[], out, Instant::now() + LOAD).unwrap()
+        };
+        assert_eq!(probe(&mut h, &mut out), Status::Crashed);
         h.restart(false, LOAD).unwrap();
-        assert_eq!(process(&mut h, &[], &mut out), Status::Processed);
+        assert_eq!(probe(&mut h, &mut out), Status::Processed);
         assert!(out.iter().all(|&x| x == input[0] * gain));
         assert_eq!(h.save().unwrap(), saved);
         kills += 1;

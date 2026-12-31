@@ -39,6 +39,7 @@ pub(crate) struct Channel {
     receive: OwnedHandle,
     parent: Option<OwnedHandle>,
     job: Option<OwnedHandle>,
+    deadline: Option<OwnedHandle>,
 }
 
 fn owned(handle: HANDLE, create: bool) -> io::Result<OwnedHandle> {
@@ -106,6 +107,23 @@ impl Channel {
                 view,
                 _section: map,
                 job: None,
+                // One private auto-reset timer per supervisor. Older Windows
+                // versions can lack high-resolution timers. Keep the bounded
+                // event wait as a fallback without changing system resolution.
+                deadline: if create {
+                    owned(
+                        CreateWaitableTimerExW(
+                            ptr::null(),
+                            ptr::null(),
+                            CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                            TIMER_MODIFY_STATE | SYNCHRONIZATION_SYNCHRONIZE,
+                        ),
+                        false,
+                    )
+                    .ok()
+                } else {
+                    None
+                },
                 signal: event(if create { "request" } else { "reply" })?,
                 receive: event(if create { "reply" } else { "request" })?,
                 parent,
@@ -173,17 +191,116 @@ impl Channel {
                 .ok_or_else(|| invalid("no parent"))?
                 .as_raw_handle()
         };
-        let handles = [self.receive.as_raw_handle(), peer];
+        self.wait_peer(peer, timeout)
+    }
+    fn wait_peer(&self, peer: HANDLE, timeout: Duration) -> io::Result<bool> {
+        let mut handles = [self.receive.as_raw_handle(), peer, ptr::null_mut()];
         let ms = timeout
             .as_nanos()
             .div_ceil(1_000_000)
             .min(u128::from(u32::MAX - 1));
-        // SAFETY: event and process handles stay open through the call.
-        match unsafe { WaitForMultipleObjects(2, handles.as_ptr(), 0, ms as u32) } {
+        // A millisecond wait can occupy a whole scheduler tick. Arm only for
+        // short waits. A zero timeout must remain a nonblocking stale poll.
+        let mut count = 2;
+        if !timeout.is_zero()
+            && timeout <= Duration::from_millis(100)
+            && let Some(timer) = &self.deadline
+        {
+            let due = -(timeout.as_nanos().div_ceil(100) as i64);
+            handles[2] = timer.as_raw_handle();
+            // SAFETY: negative relative time in 100 ns units, no APC, no repeat.
+            if unsafe { SetWaitableTimer(handles[2], &due, 0, None, ptr::null(), 0) } != 0 {
+                count = 3;
+            }
+        }
+        // SAFETY: all handles remain live. The original timeout also bounds
+        // the fallback. A consumed reply must win a simultaneous timer signal.
+        let result = unsafe { WaitForMultipleObjects(count, handles.as_ptr(), 0, ms as u32) };
+        if result == WAIT_FAILED {
+            return Err(io::Error::last_os_error());
+        }
+        if count == 3 && result != WAIT_OBJECT_0 + 2 {
+            // SAFETY: this single-owner channel has no concurrent wait.
+            unsafe {
+                CancelWaitableTimer(handles[2]);
+            }
+        }
+        match result {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => Ok(false),
-            WAIT_FAILED => Err(io::Error::last_os_error()),
+            x if count == 3 && x == WAIT_OBJECT_0 + 2 => Ok(false),
             _ => Err(io::ErrorKind::BrokenPipe.into()),
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::disallowed_types, clippy::disallowed_methods)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn pair() -> (Channel, Channel) {
+        let mut nonce = [0; 16];
+        getrandom::fill(&mut nonce).unwrap();
+        let key = format!("{:032x}", u128::from_le_bytes(nonce));
+        let supervisor = Channel::open(&key, None).unwrap();
+        let child = Channel::open(&key, Some(std::process::id())).unwrap();
+        (supervisor, child)
+    }
+
+    #[test]
+    fn timeout_poll_rearm_and_fallback() {
+        let (mut supervisor, child) = pair();
+        let peer = child.parent.as_ref().unwrap().as_raw_handle();
+        for _ in 0..2 {
+            let wait = |ms| {
+                supervisor
+                    .wait_peer(peer, Duration::from_millis(ms))
+                    .unwrap()
+            };
+            assert!(!wait(1));
+            child.notify().unwrap();
+            assert!(wait(30));
+            assert!(!wait(0));
+            child.notify().unwrap();
+            assert!(wait(0));
+            assert!(!wait(2));
+            supervisor.deadline = None;
+        }
+    }
+
+    #[test]
+    #[ignore = "wall-clock comparison of Windows reply wait timeouts"]
+    fn measure_reply_timeout() {
+        let (mut supervisor, child) = pair();
+        let peer = child.parent.as_ref().unwrap().as_raw_handle();
+        let timer = supervisor
+            .deadline
+            .take()
+            .expect("high-resolution timer unavailable");
+        for mode in [None, Some(timer)] {
+            supervisor.deadline = mode;
+            for ms in [1, 3, 10, 40] {
+                let mut samples = [0; 51];
+                for us in &mut samples {
+                    let start = Instant::now();
+                    assert!(
+                        !supervisor
+                            .wait_peer(peer, Duration::from_millis(ms))
+                            .unwrap()
+                    );
+                    *us = start.elapsed().as_micros();
+                }
+                samples.sort_unstable();
+                println!(
+                    "timer={},budget_ms={ms},min_us={},median_us={},max_us={}",
+                    supervisor.deadline.is_some(),
+                    samples[0],
+                    samples[25],
+                    samples[50]
+                );
+            }
         }
     }
 }

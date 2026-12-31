@@ -1,5 +1,7 @@
 # Phase 4 software validation · Windows x64 · 31 December 2026
 
+This is the original baseline. See the [VST3 and timing retest](revalidation.md) for the production fixes and the repeat procedure.
+
 **Acceptance remains open.** These checks use release commit `026b0b0`, an extracted Windows package and separate local test executables. No device stream, user project, installed plugin, paid licence or external publication was used. The host SHA-256 was `e625f599747b441f76d181590b1e3159adc14e9c68ee22c08c1c29ba48c60252`. The [phase requirements](../../spec/phase-04.md) distinguish the release gate from development tests.
 
 ## One-hour crash exercise

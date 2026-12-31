@@ -2,6 +2,8 @@
 
 30 December 2026 · [Plan](../../spec/phase-02.md) · [Run Alujo](../../../desktop/README.md) · [Hands-on checks](sessions.md)
 
+**Deferred pending hardware.** When a physical MPE controller is connected, repeat P2-12 with independent per-note expression and compare live edits with the export. Repeat performance tests on the reference laptop when available. The [project plan](../../02-implementation-plan.md#7-phases) allows development to continue.
+
 **Acceptance remains open.** The editor runs on the HP ZBook Fury 16 G9. The [selected design](../../decisions/0006-graphite.md) combines the Option A Playlist and floating Channel rack with Graphite colours. Press **Alt+I** to show the selection Inspector. Drag its left edge to resize it. Its visibility and width persist separately from songs. The 8-core, 16 GB comparison laptop and earlier prototype walkthrough remain deferred by agreement.
 
 See the [cross-phase review and retest](independent-review.md), [31 December shared playback edit tests](edit-latency.md), [playback dropout investigation](../../../desktop/AUDIO.md#shared-playback-investigation-on-the-zbook-31-december-2026) and [0.2.1 review and retest](review.md). The following tables retain the initial preview results.

@@ -66,6 +66,10 @@ def build(variant="stable"):
                             "fn GetPluginFactory() -> *mut IPluginFactory {"
                             " std::thread::sleep(std::time::Duration::from_secs(60));")
     if variant == "editor":
+        # Require a counted short read of the eight-byte component state.
+        code = code.replace("let mut bits = [0u8; 8];", "let mut bits = [0u8; 16];")
+        code = code.replace("read(bits.as_mut_ptr().cast(), 8,", "read(bits.as_mut_ptr().cast(), 16,")
+        code = code.replace("u64::from_le_bytes(bits)", "u64::from_le_bytes(bits[..8].try_into().unwrap())")
         for module in ("window", "vst"):
             shutil.copyfile(ROOT / f"plugins/editor_fixture/{module}.rs",
                             path.parent / f"{module}.rs")
@@ -73,7 +77,8 @@ def build(variant="stable"):
 mod vst;
 struct GainController {
     handler: std::cell::RefCell<Option<vst3::ComPtr<IComponentHandler>>>,""")
-        code = code.replace("gain: Cell::new(1.0),", "gain: Cell::new(1.0), handler: Default::default(),")
+        code = code.replace("gain: Cell<f64>,", "gain: std::rc::Rc<Cell<f64>>,")
+        code = code.replace("gain: Cell::new(1.0),", "gain: Cell::new(1.0).into(), handler: Default::default(),")
         a = code.index("    unsafe fn setComponentHandler(")
         b = code.index("\n}", a)
         code = code[:a] + """
@@ -83,7 +88,7 @@ struct GainController {
     }
     unsafe fn createView(&self, _: *const c_char) -> *mut IPlugView {
         let handler = self.handler.borrow().clone().unwrap();
-        ComWrapper::new(vst::View { handler, fail: self.gain.get() == 0.5 })
+        ComWrapper::new(vst::View { handler, gain: self.gain.clone(), fail: self.gain.get() == 0.5 })
             .to_com_ptr::<IPlugView>().unwrap().into_raw()
     }""" + code[b:]
     path.write_text(code, encoding="utf-8")

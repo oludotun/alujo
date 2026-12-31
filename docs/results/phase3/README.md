@@ -4,6 +4,8 @@
 
 See the [cross-phase review and retest](../phase2/independent-review.md).
 
+**Deferred pending hardware.** Run the [16-input endurance and three-interface loopback checks](../../spec/phase-03.md#gate-procedure) as the respective interfaces and cables become available. Measure P3-14 MIDI jitter against a physical timing reference when connected. Keep these results separate from synthetic capture and continue development under the [project plan](../../02-implementation-plan.md#7-phases).
+
 **Acceptance remains open.** The software checks below used synthetic input and disposable projects. No new physical input, cable loopback or musician trial was performed. The [Phase 2 playback trials](../phase2/README.md) are separate.
 
 ## What can be tried

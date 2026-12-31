@@ -1,6 +1,6 @@
 # Alujo isolated plugin host
 
-The [software validation report](../docs/results/phase4/validation.md) covers release and diagnostic results separately.
+The [software validation report](../docs/results/phase4/validation.md) covers release and diagnostic results separately. The [VST3 and timing retest](../docs/results/phase4/revalidation.md) includes the current Windows crash-hour procedure.
 
 Phase 4 development build · [Design](../docs/spec/phase-04.md) · [Measurements and open checks](../docs/results/phase4/host.md)
 
@@ -39,7 +39,7 @@ Single-instance control messages describe the selected library, save or restore 
 
 [Two fixed slots](bridge/src/wire.rs) contain the request and response. Each has a 16-word header, 256 five-word parameter records and space for 64 × 4,096 samples. The engine initializes a bounded JSON hello with the plan before launch. The child acknowledges with a versioned ready header. The first processing request uses sequence 2. There is at most one outstanding block. A release store publishes the sequence after all fields. Only local validated dimensions determine offsets. Each peer copies atomic 32-bit words to private memory and verifies the sequence, rate, dimensions, timestamps, parameter targets and finite values. The plugin receives private slices only.
 
-[Windows](bridge/src/windows.rs) uses a page-file section and two auto-reset events with random session-local names. The child waits for the first signal until the engine has enrolled it in a private kill-on-close job. Both sides also wait on their peer's process handle. [Unix](bridge/src/unix.rs) uses POSIX shared memory with mode 0600 and an inherited socket pair. The child unlinks the name before loading code. Wait durations round up to milliseconds, so workers can wake late. The supervisor checks the actual deadline after waking. The callback never waits for the process.
+[Windows](bridge/src/windows.rs) uses a page-file section and two auto-reset events with random session-local names. The child waits for the first signal until the engine has enrolled it in a private kill-on-close job. Both sides also wait on their peer's process handle. For positive reply budgets up to 100 ms the supervisor includes a private high-resolution timer when available. It retains the bounded millisecond timeout as a fallback. Zero-time polls never arm the timer. [Unix](bridge/src/unix.rs) uses POSIX shared memory with mode 0600 and an inherited socket pair. The child unlinks the name before loading code. The supervisor checks the actual deadline after waking. The callback never waits for the process.
 
 ## Checks
 

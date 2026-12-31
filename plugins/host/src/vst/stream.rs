@@ -30,7 +30,9 @@ impl IBStreamTrait for Stream {
             }
         }
         b.offset += count;
-        if count == n as usize {
+        // Chunk readers can consume the last partial block when they receive
+        // its length. Never imply a fixed-size read succeeded at EOF.
+        if count == n as usize || (count > 0 && !done.is_null()) {
             kResultOk
         } else {
             kResultFalse
@@ -107,4 +109,27 @@ pub(super) fn restore(bytes: &[u8], call: impl FnOnce(*mut IBStream) -> tresult)
         false,
     ));
     check(call(s.to_com_ptr::<IBStream>().unwrap().as_ptr()))
+}
+
+#[test]
+fn short_reads_report_progress_and_stop_at_eof() {
+    restore(&[1, 2, 3], |raw| {
+        // SAFETY: restore owns the stream throughout this call. dst is four bytes.
+        unsafe {
+            let stream = ComRef::from_raw(raw).unwrap();
+            let mut dst = [99u8; 4];
+            let mut n = -1;
+            let p = dst.as_mut_ptr().cast();
+            assert_eq!(stream.read(p, 4, &mut n), kResultOk);
+            assert_eq!((dst, n), ([1, 2, 3, 99], 3));
+            assert_eq!(stream.read(p, 4, &mut n), kResultFalse);
+            assert_eq!(n, 0);
+            assert_eq!(stream.read(p, 0, &mut n), kResultOk);
+            assert_eq!(stream.seek(0, 0, ptr::null_mut()), kResultOk);
+            assert_eq!(stream.read(p, 1, ptr::null_mut()), kResultOk);
+            assert_eq!(stream.read(p, 3, ptr::null_mut()), kResultFalse);
+            kResultOk
+        }
+    })
+    .unwrap();
 }

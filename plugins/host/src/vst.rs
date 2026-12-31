@@ -5,11 +5,16 @@ use super::{
 };
 use libloading::Library;
 use std::{
+    collections::BTreeMap,
     ffi::{c_char, c_void},
     io,
     path::Path,
     ptr,
     rc::Rc,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface, Steinberg::Vst::*, Steinberg::*};
 mod changes;
@@ -131,10 +136,12 @@ impl Module {
     }
 }
 
-struct Application(
-    std::sync::atomic::AtomicBool,
-    std::sync::Mutex<std::collections::BTreeMap<u32, f64>>,
-);
+#[derive(Default)]
+struct Application {
+    reconfigure: AtomicBool,
+    refresh: AtomicBool,
+    edits: Mutex<BTreeMap<u32, f64>>,
+}
 impl IComponentHandlerTrait for Application {
     unsafe fn beginEdit(&self, _id: u32) -> tresult {
         kResultOk
@@ -143,7 +150,7 @@ impl IComponentHandlerTrait for Application {
         if !(0.0..=1.0).contains(&value) {
             return kResultFalse;
         }
-        let Ok(mut edits) = self.1.lock() else {
+        let Ok(mut edits) = self.edits.lock() else {
             return kResultFalse;
         };
         if edits.len() >= MAX_EVENTS && !edits.contains_key(&id) {
@@ -155,8 +162,14 @@ impl IComponentHandlerTrait for Application {
     unsafe fn endEdit(&self, _id: u32) -> tresult {
         kResultOk
     }
-    unsafe fn restartComponent(&self, _flags: i32) -> tresult {
-        self.0.store(true, std::sync::atomic::Ordering::Release);
+    unsafe fn restartComponent(&self, flags: i32) -> tresult {
+        // A controller value notification alone doesn't change the graph.
+        // Never clear a previously latched restart or swallow combined flags.
+        if flags == RestartFlags_::kParamValuesChanged {
+            self.refresh.store(true, Ordering::Release);
+        } else {
+            self.reconfigure.store(true, Ordering::Release);
+        }
         kResultOk
     }
 }
@@ -185,6 +198,61 @@ impl IHostApplicationTrait for Application {
             unsafe { *obj = ptr::null_mut() }
         }
         kNoInterface
+    }
+}
+
+fn visible_parameters(c: &ComPtr<IEditController>) -> io::Result<Vec<ParameterInfo>> {
+    use ParameterInfo_::ParameterFlags_::*;
+    let mut params = Vec::new();
+    // SAFETY: the COM reference remains live and each SDK record is writable.
+    unsafe {
+        let count = c.getParameterCount();
+        if !(0..=4096).contains(&count) {
+            return Err(error("invalid VST3 parameter count"));
+        }
+        for i in 0..count {
+            let mut p: ParameterInfo = std::mem::zeroed();
+            check(c.getParameterInfo(i, &mut p))?;
+            if p.flags & kIsProgramChange != 0 || p.flags & (kIsHidden | kIsReadOnly) == 0 {
+                params.push(p);
+            }
+        }
+    }
+    Ok(params)
+}
+
+fn editor_values(c: &ComPtr<IEditController>) -> io::Result<BTreeMap<u32, f64>> {
+    let mut values = BTreeMap::new();
+    for p in visible_parameters(c)? {
+        // SAFETY: the live controller supplied this parameter ID.
+        let v = unsafe { c.getParamNormalized(p.id) };
+        if !(0.0..=1.0).contains(&v) || values.insert(p.id, v).is_some() {
+            return Err(error("invalid VST3 controller values"));
+        }
+    }
+    Ok(values)
+}
+
+#[test]
+fn only_a_pure_value_refresh_can_continue() {
+    use RestartFlags_::*;
+    for flag in [
+        0,
+        kLatencyChanged,
+        kIoChanged,
+        kParamValuesChanged | kLatencyChanged,
+        -1,
+    ] {
+        let app = Application::default();
+        // SAFETY: the callback takes only scalar flags on a live handler.
+        unsafe {
+            app.restartComponent(kParamValuesChanged);
+            assert!(app.refresh.load(Ordering::Acquire));
+            assert!(!app.reconfigure.load(Ordering::Acquire));
+            app.restartComponent(flag);
+            app.restartComponent(kParamValuesChanged);
+            assert!(app.reconfigure.load(Ordering::Acquire));
+        }
     }
 }
 
@@ -239,7 +307,7 @@ impl Instance {
         let processor = component
             .cast::<IAudioProcessor>()
             .ok_or_else(|| error("missing processor"))?;
-        let app = ComWrapper::new(Application(false.into(), Default::default()));
+        let app = ComWrapper::new(Application::default());
         let context = app
             .to_com_ptr::<IHostApplication>()
             .unwrap()
@@ -350,9 +418,16 @@ impl Instance {
         }
     }
     fn check_latency(&self) -> io::Result<()> {
+        self.check_restart()?;
         // SAFETY: processor is active, called serially on the host thread.
         if unsafe { self.processor.getLatencySamples() } != self.latency {
             return Err(error("VST3 latency changed during processing"));
+        }
+        Ok(())
+    }
+    fn check_restart(&self) -> io::Result<()> {
+        if self.app.reconfigure.load(Ordering::Acquire) {
+            return Err(error("VST3 reconfiguration required"));
         }
         Ok(())
     }
@@ -366,22 +441,8 @@ impl Instance {
         };
         // SAFETY: records and UTF-16 title reads are bounded by SDK array sizes.
         unsafe {
-            let count = c.getParameterCount();
-            if !(0..=4096).contains(&count) {
-                return Err(error("invalid VST3 parameter count"));
-            }
-            for i in 0..count {
-                let mut p: ParameterInfo = std::mem::zeroed();
-                check(c.getParameterInfo(i, &mut p))?;
+            for p in visible_parameters(c)? {
                 let program = p.flags & ParameterInfo_::ParameterFlags_::kIsProgramChange != 0;
-                if !program
-                    && p.flags
-                        & (ParameterInfo_::ParameterFlags_::kIsHidden
-                            | ParameterInfo_::ParameterFlags_::kIsReadOnly)
-                        != 0
-                {
-                    continue;
-                }
                 let end = p
                     .title
                     .iter()
@@ -451,18 +512,19 @@ impl Instance {
 }
 impl Stage for Instance {
     fn service(&mut self) -> io::Result<()> {
-        if self.app.0.load(std::sync::atomic::Ordering::Acquire) {
-            return Err(error("VST3 reconfiguration required"));
-        }
-        Ok(())
+        self.check_restart()
     }
     fn control(&mut self, kind: u32, data: &[u8]) -> io::Result<Vec<u8>> {
         if kind == alujo_plugin_bridge::EDITOR {
-            self.app.1.lock().unwrap().clear();
+            self.app.edits.lock().unwrap().clear();
             let c = self
                 .controller
                 .as_ref()
                 .ok_or_else(|| error("no controller"))?;
+            // Only the editor caches controller values. During rendering the
+            // processor owns its state and automation stays authoritative.
+            self.app.refresh.store(false, Ordering::Release);
+            let before = editor_values(c)?;
             // SAFETY: the view is owned by this controller session. It detaches
             // while its parent and the module are both alive.
             unsafe {
@@ -493,14 +555,19 @@ impl Stage for Instance {
                 view.removed();
                 result?;
             }
-            let changes: Vec<_> = self
-                .app
-                .1
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(&id, &v)| (id, v))
-                .collect();
+            let mut changes = self.app.edits.lock().unwrap().clone();
+            if self.app.refresh.swap(false, Ordering::AcqRel) {
+                for (id, value) in editor_values(c)? {
+                    if before.get(&id) != Some(&value) {
+                        changes.insert(id, value);
+                    }
+                }
+            }
+            self.check_latency()?;
+            if changes.len() > MAX_EVENTS {
+                return Err(error("too many VST3 editor changes"));
+            }
+            let changes: Vec<_> = changes.into_iter().collect();
             return Ok(serde_json::to_vec(&changes)?);
         }
         if kind == SAVE {

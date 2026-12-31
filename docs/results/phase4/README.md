@@ -1,5 +1,9 @@
 # Phase 4 entry check · plugin host isolation
 
+See the [VST3 and timing retest](revalidation.md) for the follow-up to the first software hour.
+
+**Deferred pending hardware.** Repeat the [plugin crash exercise](../../spec/phase-04.md#gate-procedure) with an external output and independent loopback capture when connected. Verify the unaffected signal for gaps. Repeat the plugin-free transfer on a second computer when available. Development continues under the [project plan](../../02-implementation-plan.md#7-phases).
+
 See the [hardware-independent validation report](validation.md) for the later Windows and Linux evidence, including third-party failures and release gates.
 
 See the [Phase 4 review and regression results](review.md) for the latest Windows checks and remaining gates.

@@ -245,6 +245,8 @@ Known limits, stated in the UI:
 
 Each product phase has an exit test. Phase 0 checks apply at the milestone that first depends on them. Use the owner's HP ZBook Fury 16 G9 for current hardware and performance testing. Keep [F10](spec/foundations.md#f10-performance-budgets-proposed) provisional until a second laptop and time for the tests are available. Neither that retest nor the hands-on prototype review blocks Phase 2 development.
 
+**Hardware availability across all phases.** If a test needs hardware that is unavailable or not currently connected to this laptop, mark that check **deferred pending hardware** in the phase results. Record the missing equipment and the procedure to run when it becomes available. Continue development, including subsequent phases, and run all independent checks now. Keep the original acceptance criteria and record the physical result once tested. Simulations and software benchmarks count only toward their own checks.
+
 ### Phase 0: Prove the risky parts
 
 No catalogue features. Three experiments and the project skeleton.
