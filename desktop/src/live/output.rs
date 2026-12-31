@@ -33,7 +33,23 @@ impl Default for Packet {
         }
     }
 }
+/// Fixed-size evidence collected only on a short read. All times are
+/// monotonic. None means there was no preceding packet or active render.
+#[derive(serde::Serialize)]
+pub struct Gap {
+    time_us: u64,
+    callback: usize,
+    requested_frames: usize,
+    missing_frames: usize,
+    since_packet_us: Option<u64>,
+    rendering_us: Option<u64>,
+    callback_interval_us: Option<u64>,
+}
 pub struct Bus {
+    epoch: Instant,
+    rendering: AtomicU64,
+    ready: AtomicU64,
+    pub gaps: ArrayQueue<Gap>,
     pub queue: ArrayQueue<Packet>,
     pub feeder: std::sync::OnceLock<thread::Thread>,
     pub applied: AtomicUsize,
@@ -62,6 +78,10 @@ pub struct Bus {
 impl Default for Bus {
     fn default() -> Self {
         Self {
+            epoch: Instant::now(),
+            rendering: AtomicU64::new(0),
+            ready: AtomicU64::new(0),
+            gaps: ArrayQueue::new(12),
             queue: ArrayQueue::new(DEPTH),
             feeder: Default::default(),
             applied: AtomicUsize::new(0),
@@ -90,7 +110,21 @@ impl Default for Bus {
     }
 }
 impl Bus {
+    fn micros(&self) -> u64 {
+        self.epoch.elapsed().as_micros() as u64 + 1
+    }
+    pub fn begin_packet(&self) {
+        self.rendering.store(self.micros(), Release);
+    }
+    pub fn end_packet(&self) {
+        self.ready.store(self.micros(), Release);
+        self.cancel_packet();
+    }
+    pub fn cancel_packet(&self) {
+        self.rendering.store(0, Release);
+    }
     pub fn clear(&self) {
+        self.ready.store(0, Release);
         self.playing.store(false, Release);
         self.generation.fetch_add(1, AcqRel);
         while self.queue.pop().is_some() {}
@@ -104,6 +138,7 @@ impl Bus {
 /// unread portion exactly, and invalidate it on stop, locate or replacement.
 #[derive(Default)]
 struct Reader {
+    previous: Option<Instant>,
     packet: Packet,
     index: usize,
     zeros: usize,
@@ -121,6 +156,8 @@ impl Reader {
         if !bus.playing.load(Acquire) || bus.done.load(Acquire) {
             return;
         }
+        let now = Instant::now();
+        let previous = self.previous.replace(now);
         let mut rendered = 0;
         let mut longest = 0;
         let gain = bus.gain();
@@ -132,8 +169,21 @@ impl Reader {
                 }
                 let Some(packet) = bus.queue.pop() else {
                     if bus.playing.load(Acquire) {
-                        bus.starved.fetch_add(1, Relaxed);
-                        bus.gap_frames.fetch_add(out_size - rendered, Relaxed);
+                        let time_us = bus.micros();
+                        let age = |then| (then != 0).then_some(time_us.saturating_sub(then));
+                        let missing_frames = out_size - rendered;
+                        bus.gaps.force_push(Gap {
+                            time_us,
+                            callback: bus.callbacks.load(Relaxed) + 1,
+                            requested_frames: out_size,
+                            missing_frames,
+                            since_packet_us: age(bus.ready.load(Acquire)),
+                            rendering_us: age(bus.rendering.load(Acquire)),
+                            callback_interval_us: previous
+                                .map(|t| now.duration_since(t).as_micros() as u64),
+                        });
+                        bus.gap_frames.fetch_add(missing_frames, Relaxed);
+                        bus.starved.fetch_add(1, Release);
                     }
                     break;
                 };
@@ -369,6 +419,54 @@ mod tests {
         assert!(bus.queue.push(p).is_ok())
     }
     #[test]
+    fn shared_reserve_survives_delayed_refills_without_skipping_audio() {
+        // At 48 kHz a 480-frame callback can leave 96 frames in Reader.
+        // Model a delayed wake, then a long render after one more packet.
+        for (prior_underruns, periods, extra) in [(0, 3, 0), (2, 4, 1)] {
+            let mut feeder = Feeder::new();
+            feeder.project = Arc::new(Project {
+                sample_rate: 48000,
+                ..Default::default()
+            });
+            feeder.playing = true;
+            let bus = &feeder.bus;
+            bus.buffer.store(480, Relaxed);
+            bus.max_buffer.store(1056, Relaxed);
+            bus.latency.store(32_000, Relaxed);
+            bus.volume.store(1f32.to_bits(), Relaxed);
+            bus.frames.store(48000 * 60, Relaxed);
+            bus.starved.store(prior_underruns, Relaxed);
+            bus.playing.store(true, Release);
+            let mut reader = Reader::default();
+            packet(bus, 0, FRAMES, false);
+            reader.read(bus, &mut [0f32; 64], 2);
+            let reserve = feeder.prime_depth();
+            for i in 1..=reserve {
+                packet(bus, i * FRAMES, FRAMES, false);
+            }
+            let mut out = [0f32; 960];
+            for period in 0..periods {
+                reader.callback(bus, &mut out, 2, 48000);
+                if period == 0 && extra != 0 {
+                    packet(bus, (reserve + 1) * FRAMES, FRAMES, false);
+                }
+            }
+            eprintln!(
+                "{reserve} queued packets, {periods} callbacks, {} underruns, {} frames missing",
+                bus.starved.load(Relaxed) - prior_underruns,
+                bus.gap_frames.load(Relaxed)
+            );
+            assert_eq!(bus.gap_frames.load(Relaxed), 0);
+            assert_eq!(bus.starved.load(Relaxed), prior_underruns);
+            assert_eq!(bus.allocations.load(Relaxed), 0);
+            for (i, pair) in out.chunks_exact(2).enumerate() {
+                let sample = ((32 + (periods - 1) * 480 + i) % 117) as f32 / 128.;
+                assert_eq!(pair, [sample; 2]);
+            }
+        }
+    }
+
+    #[test]
     fn boundaries_are_gapless_and_driver_does_not_allocate() {
         let bus = Bus::default();
         bus.volume.store(1f32.to_bits(), Relaxed);
@@ -421,6 +519,12 @@ mod tests {
         assert_eq!(bus.silence.load(Relaxed), 76);
         assert_eq!(bus.starved.load(Relaxed), 1);
         assert_eq!(bus.gap_frames.load(Relaxed), 22);
+        let gap = bus.gaps.pop().unwrap();
+        assert_eq!(
+            (gap.callback, gap.requested_frames, gap.missing_frames),
+            (2, 100, 22)
+        );
+        assert!(gap.callback_interval_us.is_some());
         assert!(output.iter().all(|v| *v == 0.));
         assert_eq!(bus.allocations.load(Relaxed), 0);
     }

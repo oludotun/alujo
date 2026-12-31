@@ -12,7 +12,13 @@ Exclusive and ASIO outputs can interrupt other apps during playback or preview. 
 
 ## Playback and meters
 
-The project graph renders 64 frames per block. Independent tracks can run on persistent DSP workers. The feeder assembles packets of 128 frames and the callback retains partial packets. The packet queue has 24 slots. For shared playback its normal target is twice the observed period rounded up to packets, plus one packet, limited to 4–24. For periods of at least 8 ms the first 250 ms of delivered audio after a start or seek use four rounded periods capped at 24 packets. Playback starts when this reserve is ready or the stream ends. On a driver reporting at least 25 ms of output latency, steady playback targets one hardware period with a four-packet minimum. At 48 kHz with 480-frame callbacks this means four packets (10.67 ms). Starvation restores the wider margin. Device and graph delay add to this buffering.
+The project graph renders 64 frames per block. Independent tracks can run on persistent DSP workers. The feeder assembles 128-frame packets. The callback keeps partial packets between calls. The queue holds up to 24 packets.
+
+- **Shared startup.** For periods of at least 8 ms, prime four rounded periods for the first 250 ms of delivered audio after a start or seek. Playback starts when this reserve is ready or the stream ends.
+- **Interactive playback.** Target two rounded periods plus one packet, limited to 4–24 packets. With at least 25 ms of driver latency and no underrun since opening the stream, use one rounded period with a four-packet minimum. At 48 kHz with 480-frame callbacks, four packets give 10.67 ms.
+- **Sustained playback.** After two seconds of audio without interaction, shared streams that have requested at least 8 ms in a callback target 40 ms plus their largest observed request. Round up to packets and cap at 24. On the ZBook, 1,056 frames at 48 kHz brings this to 3,072 frames (64 ms). This is a target, not a guaranteed minimum. The callback drains packets while the feeder refills them. Device and graph delay add to this buffering.
+
+Pointer motion in the app sends `prepare_edit` when the sustained reserve is active. That signal, selection, gestures, previews and project updates return to the interactive target. Existing samples drain in order to avoid skipping audio. A sudden keyboard or remote edit after uninterrupted playback can still wait for the larger queue. The 50 ms edit-to-output target remains open.
 
 For WASAPI exclusive and ASIO, the queue targets four device periods during the first 250 ms and after starvation. Otherwise it targets two periods plus 64 frames. Alujo rounds this total up once to whole packets and limits the target to 3–24 packets. With 144 or 160 frames at 48 kHz, the steady target is three packets (8 ms). This is the software queue alone.
 
@@ -33,13 +39,14 @@ Run from the repository root.
 
 ```sh
 cargo test -j 4 --manifest-path desktop/Cargo.toml --locked --release --lib live
+cargo test -j 4 --manifest-path desktop/Cargo.toml --locked --release --features rt-audit --lib shared_output_tolerates_delayed_feeder -- --ignored --nocapture
 cargo run -j 4 --manifest-path desktop/Cargo.toml --locked --release --example soak -- --outputs
 cargo run -j 4 --manifest-path desktop/Cargo.toml --locked --release --features rt-audit --example edit_playback -- 12
 cargo run -j 4 --manifest-path desktop/Cargo.toml --locked --release --features rt-audit --example soak -- 1800 --scroll
 cargo run -j 4 --manifest-path desktop/Cargo.toml --locked --release --features rt-audit --example soak -- 28800
 ```
 
-The first probe only enumerates formats. On Windows it also queries minimum and aligned exclusive periods without opening exclusive playback. The timed runs use application gain zero and never change system volume or driver settings. The 50 continuously sounding tracks, each with EQ and compressor, come from the same fixture as the Phase 1 throughput test. With `--scroll`, an offscreen 1280 × 800 view scrolls 2,000 clips and 10,000 notes using the desktop GPU draw code. It exercises rendering separately from the full interactive app. UI p99 includes GPU completion and excludes pacing sleeps. For the 30-minute product gate, repeat with the full desktop app. Generate the project in a new folder with `soak --fixture folder`.
+The ignored device test needs a shared 48 kHz output with a 480-frame period. It pauses the feeder on purpose while the app is muted. The `--outputs` probe only enumerates formats. On Windows it also queries minimum and aligned exclusive periods without opening exclusive playback. The timed runs use application gain zero and never change system volume or driver settings. The 50 continuously sounding tracks, each with EQ and compressor, come from the same fixture as the Phase 1 throughput test. With `--scroll`, an offscreen 1280 × 800 view scrolls 2,000 clips and 10,000 notes using the desktop GPU draw code. It exercises rendering separately from the full interactive app. UI p99 includes GPU completion and excludes pacing sleeps. For the 30-minute product gate, repeat with the full desktop app. Generate the project in a new folder with `soak --fixture folder`.
 
 The edit test plays the 8-track subset and the full 50-track fixture at application gain zero. It applies a gain, mute or note edit every second. The per-edit clock starts at submission of the already committed project and measures plan handover and the first updated packet entering the callback. Where available, the estimated output time adds the driver timestamp delay and the packet offset within that callback. It does not measure UI or journal time, physical output, or the onset time of a scheduled note. The test fails on callback delays over 50 ms, queue resets, dropouts, missing samples, unexpected plan counts, an exact stereo zero run of at least 48 frames, or measured allocations. For a serial comparison set `ALUJO_AUDIT_WORKERS=1` for that process only. The override exists only in `rt-audit` builds.
 
@@ -62,6 +69,23 @@ With the shared soak still running, supply its directory and the exact endpoint 
 The worker snapshots the build and test projects, waits for the original process to exit and checks for a final record covering at least 28,800 seconds. A different negotiated period on that run does not block the comparison. It then requests 128 and 256 frames, adding 512 if neither passes. Each request covers 12 journalled edits on each of two projects (8 and 50 tracks), twice. The app verifies zero gain before playing. Read `result.json` for progress and `period-*.json` for observed periods, stream latency and per-project results.
 
 The test estimates time from server receipt through the journal, rendering, callback offset, graph and driver delay. Exclusive mode uses the larger of one device period and the reported WASAPI stream latency. If the latter is unavailable, the one-period estimate can miss additional delay. A passing request requires all 48 estimates strictly below 50 ms, no lost edits or queue resets, zero dropouts and missing frames, and zero measured callback and DSP allocations. This excludes UI input, acoustic latency and the scheduled onset of individual notes. It cannot certify the separate 128-frame endurance requirement.
+
+## Shared playback investigation on the ZBook, 31 December 2026
+
+The eight-hour run `20261230-203059-298` finished with four queue underruns in two clusters at 15,575.3 and 26,723.2 seconds of delivered audio. There were no callback deadline misses, driver errors or measured DSP or callback allocations. Windows delivered 480–1,056 frames despite the 128-frame request. This run failed the dropout check.
+
+| Cluster | Evidence in the original 10-second reports | Reproduction with the original queue |
+|---|---|---|
+| First | No new render overrun. The four-packet target held only 10.67 ms. | Three 480-frame reads with 96 frames left in the reader and no refill lost 832 frames across two calls. |
+| Second | A new 37.963 ms peak packet time exceeded the expanded 24 ms reserve. | Four 480-frame reads with 96 frames left, nine packets queued and one refill lost 544 frames across two calls. |
+
+These are plausible reproductions. The inferred deficits assume successive 480-frame requests between samples. The old reports lacked individual read sizes and wake times. A Windows snapshot event near the first cluster is only a timing correlation. The logs cannot identify the external cause or attribute a delay to any one instrument or effect. Driver latency is downstream of Alujo’s queue and cannot refill it.
+
+The regression test now delivers continuous PCM for both sequences. The muted 50-track Realtek test also checks three 20 ms and three 38 ms feeder pauses. The soak records `gap_frames` and the last 12 short reads in `recent_gaps`, including callback index, requested and missing frames, monotonic time in microseconds, interval from the previous read, age of the last refill and elapsed time inside a render if one was active. A missing timestamp means no such timing was available. Reports are assembled outside the audio threads.
+
+A 60-second muted scrolling run with 16 CPU workers in 250 ms bursts delivered 2,880,000 frames across 6,002 callbacks with zero missing frames, underruns, driver errors, deadline misses or measured DSP or callback allocations. Exit code 2 reflects the 480–1,056 frame periods. The concurrent offscreen UI measured 9.06 ms p99 under this load. This short test leaves the eight-hour repeat and 128-frame qualification open.
+
+In a separate muted probe, the first gain change after three seconds without interaction reached estimated output in 98.24 ms (8 tracks) and 104.58 ms (50 tracks). Sending `prepare_edit` 100 ms before that change reduced the estimates to 50.44 and 50.20 ms respectively. These are single engine measurements. They exclude the advance notice and do not measure acoustic output or the complete UI path.
 
 ## Live edit checks on the ZBook, 30 December 2026
 

@@ -355,6 +355,14 @@ impl App {
     }
     pub fn shortcuts(&mut self, ctx: &Context) {
         let events = ctx.input(|i| i.events.clone());
+        // Give the output time to drain its extra reserve before the click.
+        if self.client.status["sustained_reserve"] == true
+            && events
+                .iter()
+                .any(|event| matches!(event, Event::PointerMoved(_)))
+        {
+            self.client.command(json!({"op":"prepare_edit"}));
+        }
         for ev in events {
             let Event::Key {
                 key,

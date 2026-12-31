@@ -43,6 +43,7 @@ struct Snapshot {
     requested_frames: u32,
     active: bool,
     queue_target: usize,
+    sustained_reserve: bool,
     devices: Arc<Vec<String>>,
     edits: usize,
     fast: usize,
@@ -122,6 +123,7 @@ impl Reporter {
             requested_frames: f.requested_frames,
             active: f.driver.is_some(),
             queue_target: f.prime_depth() * FRAMES,
+            sustained_reserve: f.sustained_reserve().is_some(),
             devices: f.devices.clone(),
             edits: f.edits,
             fast: f.fast,
@@ -140,6 +142,7 @@ struct History {
     start: Instant,
     previous: [usize; 3],
     incidents: VecDeque<Value>,
+    gaps: VecDeque<output::Gap>,
     recent: VecDeque<(Instant, usize, usize)>,
 }
 impl Default for History {
@@ -148,6 +151,7 @@ impl Default for History {
             start: Instant::now(),
             previous: [0; 3],
             incidents: Default::default(),
+            gaps: VecDeque::with_capacity(12),
             recent: Default::default(),
         }
     }
@@ -167,7 +171,7 @@ impl History {
         let peak = self.recent.iter().map(|x| x.1).max().unwrap_or_default();
         let peak_cb = self.recent.iter().map(|x| x.2).max().unwrap_or_default();
         let totals = [
-            bus.starved.load(Relaxed),
+            bus.starved.load(Acquire),
             bus.deadlines.load(Relaxed),
             s.driver_failures,
         ];
@@ -189,6 +193,12 @@ impl History {
             }
         }
         self.previous = totals;
+        while let Some(gap) = bus.gaps.pop() {
+            if self.gaps.len() == 12 {
+                self.gaps.pop_front();
+            }
+            self.gaps.push_back(gap);
+        }
         let rate = s.rate;
         let buffer = bus.buffer.load(Relaxed);
         let device_ms = if bus.latency.load(Relaxed) > 0 {
@@ -217,8 +227,8 @@ impl History {
             "incidents":self.incidents,"allocations":AUDIT.then_some(bus.allocations.load(Relaxed)),"peak_us":peak,"callback_us":peak_cb
         });
         let mut extra = json!({
-            "requested_frames":s.requested_frames,"driver_open":s.active,"queue_target":s.queue_target,
-            "stream_latency_us":bus.stream_us.load(Relaxed),
+            "requested_frames":s.requested_frames,"driver_open":s.active,"queue_target":s.queue_target,"sustained_reserve":s.sustained_reserve,
+            "stream_latency_us":bus.stream_us.load(Relaxed),"recent_gaps":self.gaps,
             "edit_swaps":s.edits,"fast_edits":s.fast,"state_transfers":s.transfers,"edit_us":s.swap_us,
             "applied_revision":bus.applied.load(Acquire),"max_silence":AUDIT.then_some(bus.silence.load(Relaxed)),
             "edit_callback_us":AUDIT.then_some(bus.edit_callback_us.load(Relaxed)),

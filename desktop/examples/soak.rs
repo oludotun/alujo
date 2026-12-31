@@ -141,6 +141,7 @@ fn main() {
                 "{}",
                 json!({"tracks":50,"scroll_first_30":first_half_hour,"cpu_burst_workers":jobs,"feeder_priority":s["priority"],"render_overruns":s["render_overruns"],"ui_frames":scroll.as_ref().map(|s|s.times.len()),"ui_p99_us":scroll.as_ref().map(|s|s.p99()),"underruns":s["underruns"],"missed":s["missed"],"driver_errors":s["driver_errors"],"duration_s":frames as f64/rate as f64,"driver":s["device"],"rate":rate,"requested_frames":128,
             "observed_buffers":[min_buffer,max_buffer],"callbacks":s["callbacks"],"frames":frames,"peak_load_pct":peak,"mean_load_pct":momentum/reads as f64,
+            "gap_frames":s["gap_frames"],"recent_gaps":s["recent_gaps"],"queue_target":s["queue_target"],"queue_ms":s["queue_ms"],
             "peak_render_us":peak_us,"peak_callback_us":peak_cb,"dropouts":s["dropouts"],"incidents":s["incidents"],
             "dsp_allocations":s["dsp_allocations"],"callback_allocations":s["allocations"],"muted":s["volume"]==0.0,"final":done})
             );
@@ -152,6 +153,7 @@ fn main() {
             assert_eq!(s["allocations"], 0);
             assert_eq!(s["dsp_allocations"], 0);
             assert_eq!(s["dropouts"], 0);
+            assert_eq!(s["gap_frames"], 0);
             assert_eq!(rate, 48000);
             if min_buffer != 128 || max_buffer != 128 {
                 eprintln!(

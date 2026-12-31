@@ -231,7 +231,7 @@ fn crossfade_endpoints_and_duration() {
 
 #[cfg(test)]
 #[path = "../../../crates/studio/examples/support/fifty.rs"]
-mod fifty;
+pub(super) mod fifty;
 
 #[test]
 fn mix_patch_and_future_note_swap_keep_the_live_source_running() {

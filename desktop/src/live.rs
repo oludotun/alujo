@@ -44,6 +44,8 @@ fn audit(f: impl FnOnce()) -> u64 {
 }
 
 enum Request {
+    #[cfg(test)]
+    Stall(Duration, mpsc::Sender<usize>),
     Project(Arc<Project>, PathBuf, Instant, usize),
     Command(Value),
 }
@@ -149,6 +151,7 @@ struct Feeder {
     last_callback: Instant,
     callbacks: usize,
     start_frames: usize,
+    last_interaction: usize,
     driver_failures: usize,
     work: Duration,
     produced: usize,
@@ -196,6 +199,7 @@ impl Feeder {
             last_callback: now,
             callbacks: 0,
             start_frames: 0,
+            last_interaction: 0,
             driver_failures: 0,
             work: Duration::ZERO,
             produced: 0,
@@ -203,21 +207,33 @@ impl Feeder {
             render_overruns: 0,
         }
     }
+    // Driver latency is downstream of Reader and cannot feed its queue.
+    // During uninterrupted playback cover a 40 ms stall plus the largest
+    // callback seen on this stream, up to the fixed packet capacity.
+    fn sustained_reserve(&self) -> Option<usize> {
+        if !self.playing || output::is_dedicated(&self.choice) {
+            return None;
+        }
+        let rate = self.rate() as usize;
+        let quiet_since = self.start_frames.max(self.last_interaction);
+        let largest = self.bus.max_buffer.load(Relaxed);
+        if largest * 1000 < rate * 8
+            || self.bus.frames.load(Acquire).saturating_sub(quiet_since) < 2 * rate
+        {
+            return None;
+        }
+        let guard = (rate * 40).div_ceil(1000);
+        Some((guard + largest).div_ceil(FRAMES).min(DEPTH))
+    }
     fn prime_depth(&self) -> usize {
-        // With a long driver pipeline, keep a single hardware period
-        // available after startup. Retain two periods plus scheduling
-        // margin on short periods and after a starvation incident.
         let n = self.bus.buffer.load(Relaxed);
         let n = if n == 0 { 480 } else { n };
         // Shared-mode drivers can consume several periods in a burst
         // while the stream settles. Base this reserve on delivered frames,
         // not wall time spent compiling a project before the first callback.
         let rate = self.rate() as usize;
-        let played = self
-            .bus
-            .frames
-            .load(Acquire)
-            .saturating_sub(self.start_frames);
+        let delivered = self.bus.frames.load(Acquire);
+        let played = delivered.saturating_sub(self.start_frames);
         if output::is_dedicated(&self.choice) {
             // One period is already on the driver. Round only after
             // computing the complete reserve to avoid an extra packet per
@@ -233,9 +249,12 @@ impl Feeder {
         if played < rate / 4 && n * 1000 >= rate * 8 {
             return (4 * n.div_ceil(FRAMES)).min(DEPTH);
         }
+        if let Some(depth) = self.sustained_reserve() {
+            return depth;
+        }
         if self.bus.playing.load(Acquire)
             && self.bus.latency.load(Relaxed) >= 25_000
-            && self.bus.starved.load(Relaxed) == 0
+            && self.bus.starved.load(Relaxed) == self.baseline_starved
         {
             n.div_ceil(FRAMES).clamp(4, DEPTH)
         } else {
@@ -262,7 +281,15 @@ impl Feeder {
     }
     fn request(&mut self, req: Request) -> Result<(), String> {
         let cmd = match req {
+            #[cfg(test)]
+            Request::Stall(duration, reply) => {
+                let queued = self.bus.queue.len() * FRAMES;
+                thread::sleep(duration);
+                let _ = reply.send(queued);
+                return Ok(());
+            }
             Request::Project(p, path, submitted, revision) => {
+                self.last_interaction = self.bus.frames.load(Acquire);
                 if p.sample_rate != self.project.sample_rate {
                     self.driver = None;
                     self.locate(self.tick);
@@ -292,7 +319,17 @@ impl Feeder {
         };
         let tick = cmd["tick"].as_i64().unwrap_or(self.tick);
         let enabled = cmd["enabled"].as_bool().unwrap_or(true);
-        match cmd["op"].as_str().unwrap_or_default() {
+        let op = cmd["op"].as_str().unwrap_or_default();
+        if matches!(
+            op,
+            "prepare_edit" | "gesture" | "preview" | "audition" | "metronome" | "loop" | "select"
+        ) {
+            // Let the reader drain already-rendered audio in order. Clearing
+            // or truncating the queue would skip samples on the next edit.
+            self.last_interaction = self.bus.frames.load(Acquire);
+        }
+        match op {
+            "prepare_edit" => (),
             "play" => {
                 self.playing = true;
                 self.count = true;
@@ -505,6 +542,7 @@ impl Feeder {
             self.bus.playing.store(true, Release);
             return Ok(());
         }
+        self.bus.begin_packet();
         let mut packet = Packet {
             generation: self.bus.generation.load(Acquire),
             revision: self.applied,
@@ -557,6 +595,7 @@ impl Feeder {
         packet.last = self.preview.is_none() && self.graph.is_none();
         self.finished = packet.last;
         let _ = self.bus.queue.push(packet);
+        self.bus.end_packet();
         // Start only when the full reserve is available, even if WASAPI
         // requests a larger period than its nominal 10 ms.
         if self.finished || self.bus.queue.len() >= self.prime_depth() {
@@ -583,6 +622,7 @@ impl Feeder {
                 }
             }
             if let Err(e) = self.produce() {
+                self.bus.cancel_packet();
                 self.error = e.into();
                 if self.driver.is_some() {
                     self.playing = false;
@@ -646,4 +686,104 @@ fn startup_reserve_follows_delivered_audio_and_resets_on_seek() {
     assert_eq!(f.prime_depth(), 16);
     f.bus.buffer.store(128, Relaxed);
     assert_eq!(f.prime_depth(), 4);
+}
+
+#[test]
+fn shared_reserve_yields_to_edits_and_recovers_after_quiet_playback() {
+    let mut f = Feeder::new();
+    f.playing = true;
+    f.project = Arc::new(Project {
+        length: 16 * alujo_time::PPQ,
+        sample_rate: 48000,
+        ..Default::default()
+    });
+    f.bus.playing.store(true, Release);
+    f.bus.latency.store(32_000, Relaxed);
+    f.bus.buffer.store(480, Relaxed);
+    f.bus.max_buffer.store(1056, Relaxed);
+    f.bus.frames.store(96000, Release);
+    assert_eq!(f.prime_depth(), 24);
+    let generation = f.bus.generation.load(Acquire);
+    f.request(Request::Command(json!({"op":"prepare_edit"})))
+        .unwrap();
+    assert_eq!(f.prime_depth(), 4);
+    f.bus.frames.fetch_add(96000, Release);
+    assert_eq!(f.prime_depth(), 24);
+    f.request(Request::Command(
+        json!({"op":"gesture","track":"test","param":"pan","value":0.}),
+    ))
+    .unwrap();
+    assert_eq!(f.prime_depth(), 4);
+    assert_eq!(f.bus.generation.load(Acquire), generation);
+    f.bus.frames.fetch_add(96000, Release);
+    assert_eq!(f.prime_depth(), 24);
+    f.request(Request::Project(
+        f.project.clone(),
+        PathBuf::new(),
+        Instant::now(),
+        1,
+    ))
+    .unwrap();
+    assert_eq!(f.prime_depth(), 4);
+    f.bus.frames.fetch_add(96000, Release);
+    assert_eq!(f.prime_depth(), 24);
+    f.bus.buffer.store(128, Relaxed);
+    f.bus.max_buffer.store(128, Relaxed);
+    assert_eq!(f.prime_depth(), 4);
+}
+
+#[test]
+#[ignore = "opens the shared output muted, requires a 48 kHz device with 10 ms periods"]
+fn shared_output_tolerates_delayed_feeder() {
+    let mut live = Live::new();
+    live.command(json!({"op":"volume","value":0.0}));
+    live.update(Arc::new(plans::fifty::fixture(false)), Path::new("."));
+    live.command(json!({"op":"loop","enabled":true}));
+    live.command(json!({"op":"play"}));
+    let started = Instant::now();
+    loop {
+        let s = live.status();
+        if s["frames"].as_u64().unwrap_or_default() >= 144000 {
+            assert_eq!(s["volume"], 0.);
+            assert_eq!(s["rate"], 48000);
+            assert_eq!(s["buffer"], 480);
+            assert_eq!(s["dropouts"], 0);
+            eprintln!(
+                "{}: {} frames queued target",
+                s["device"], s["queue_target"]
+            );
+            break;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "{}",
+            s["error"]
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    for ms in [20, 38, 20, 38, 20, 38] {
+        let (reply, rx) = mpsc::channel();
+        live.tx
+            .send(Request::Stall(Duration::from_millis(ms), reply))
+            .unwrap();
+        live.feeder.unpark();
+        let frames = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        eprintln!("Paused producer for {ms} ms starting with {frames} queued frames");
+        thread::sleep(Duration::from_millis(400));
+    }
+    let _ = live.status();
+    thread::sleep(Duration::from_millis(100));
+    let s = live.status();
+    live.command(json!({"op":"stop"}));
+    eprintln!(
+        "{} callbacks, {} underruns, {} missing frames, gaps {}",
+        s["callbacks"], s["underruns"], s["gap_frames"], s["recent_gaps"]
+    );
+    assert_eq!(s["playing"], true);
+    assert_eq!(s["volume"], 0.);
+    assert_eq!(s["dropouts"], 0);
+    assert_eq!(s["gap_frames"], 0);
+    assert!(s["max_silence"].as_u64().unwrap() < 48);
+    assert_eq!(s["allocations"], 0);
+    assert_eq!(s["dsp_allocations"], 0);
 }
