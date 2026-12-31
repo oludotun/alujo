@@ -1180,3 +1180,99 @@ fn processed_reader_chases_warp_and_retimes_after_tempo_edit() {
         }
     }
 }
+
+#[test]
+fn pins_sends_and_printed_native_inserts_are_aligned() {
+    let mut pcm = vec![[0.; 2]; 600];
+    pcm[70] = [0.125, 0.0625];
+    let fixture = Fixture::new("pins", pcm);
+    for (pair, before) in [(1, false), (31, false), (31, true)] {
+        let mut p = fixture.project.clone();
+        p.tracks.insert(
+            "trk_src".into(),
+            Track {
+                channels: 64,
+                chain: vec!["dev_copy".into(), "dev_wait".into()],
+                ..Default::default()
+            },
+        );
+        p.tracks.insert(
+            "trk_bus".into(),
+            Track {
+                channels: 64,
+                chain: vec!["dev_back".into()],
+                ..Default::default()
+            },
+        );
+        p.clips.insert(
+            "clp_a".into(),
+            Clip {
+                track: "trk_src".into(),
+                content: "cnt_sound".into(),
+                length: PPQ / 20,
+                ..Default::default()
+            },
+        );
+        p.devices.insert(
+            "dev_copy".into(),
+            Device {
+                kind: "utility".into(),
+                pins: Some(Pins {
+                    input: 0,
+                    output: pair,
+                    mid_side: true,
+                }),
+                ..Default::default()
+            },
+        );
+        p.devices.insert(
+            "dev_wait".into(),
+            Device {
+                kind: "compressor".into(),
+                params: Map::from([("lookahead_ms".into(), 3.125), ("ratio".into(), 1.)]),
+                ..Default::default()
+            },
+        );
+        p.devices.insert(
+            "dev_back".into(),
+            Device {
+                kind: "utility".into(),
+                pins: Some(Pins {
+                    input: pair,
+                    output: 0,
+                    mid_side: false,
+                }),
+                ..Default::default()
+            },
+        );
+        p.sends.insert(
+            "snd_bus".into(),
+            Send {
+                from: "trk_src".into(),
+                to: "trk_bus".into(),
+                source_pair: if before { 0 } else { pair },
+                target_pair: pair,
+                before_fx: before,
+                ..Default::default()
+            },
+        );
+        let expected = render(&p, &fixture.root, false).unwrap().master;
+        for (i, x) in expected.iter().enumerate() {
+            assert_eq!(*x, if i == 70 { [0.25, 0.125] } else { [0.; 2] })
+        }
+        let ids = std::collections::BTreeSet::from(["dev_wait".into()]);
+        let printed = Graph::print(&p, &fixture.root, &ids, |_, _| unreachable!()).unwrap();
+        let bytes: Vec<u8> = printed["dev_wait"]
+            .iter()
+            .flatten()
+            .flat_map(|x| x.to_le_bytes())
+            .collect();
+        let hash = blake3::hash(&bytes).to_hex().to_string();
+        fs::write(fixture.root.join(format!("assets/{hash}.freeze")), bytes).unwrap();
+        let key = p.freeze_key();
+        p.devices.get_mut("dev_wait").unwrap().frozen = Some(Freeze { key, pcm: hash });
+        assert_eq!(render(&p, &fixture.root, false).unwrap().master, expected);
+        p.sends.get_mut("snd_bus").unwrap().target_pair = 32;
+        assert!(p.validate().is_err());
+    }
+}

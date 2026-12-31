@@ -68,6 +68,23 @@ fn copy_file(from: &Path, to: &Path) -> Result<()> {
     Ok(())
 }
 fn save(root: &Path, p: Project, dest: &Path, kind: Kind) -> Result<String> {
+    save_as(root, p, dest, kind, None)
+}
+pub fn verified(
+    root: &Path,
+    p: Project,
+    dest: &Path,
+    settings: &alujo_studio::export::Settings,
+) -> Result<String> {
+    save_as(root, p, dest, Kind::Collect, Some(settings))
+}
+fn save_as(
+    root: &Path,
+    p: Project,
+    dest: &Path,
+    kind: Kind,
+    verify: Option<&alujo_studio::export::Settings>,
+) -> Result<String> {
     if dest.try_exists()? || dest.is_symlink() {
         return Err(problem("Choose a new project name"));
     }
@@ -92,6 +109,19 @@ fn save(root: &Path, p: Project, dest: &Path, kind: Kind) -> Result<String> {
         {
             let data = alujo_desktop::plugins::state(root, key).map_err(problem)?;
             alujo_studio::store::atomic(&dir.join(format!("assets/{key}.plugin")), &data)?;
+        }
+        for key in p
+            .devices
+            .values()
+            .chain(p.presets.values())
+            .filter_map(|d| d.frozen.as_ref().map(|f| &f.pcm))
+            .collect::<BTreeSet<_>>()
+        {
+            if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(problem("Invalid frozen asset"));
+            }
+            let name = format!("assets/{key}.freeze");
+            copy_file(&root.join(&name), &dir.join(&name))?;
         }
         for key in p.assets.keys() {
             let name = format!("assets/{key}.wav");
@@ -122,8 +152,14 @@ fn save(root: &Path, p: Project, dest: &Path, kind: Kind) -> Result<String> {
         }
         let count = p.assets.len();
         formats::collect(&dir, p)?;
+        if let Some(settings) = verify {
+            alujo_studio::export::export(&store, settings, None)?;
+        }
         drop(store);
         Store::open(&dir, true)?.check_assets()?;
+        if verify.is_some() {
+            alujo_studio::export::verify(&dir.join("receipt.json"))?;
+        }
         fs::rename(&dir, dest)?;
         Ok(format!(
             "Saved and verified {count} assets in {}",

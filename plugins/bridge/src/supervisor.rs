@@ -142,7 +142,7 @@ impl Host {
     }
     fn control(&mut self, kind: u32, data: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
         let s = self.session.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
-        if s.pending || self.plan.chain.len() != 1 {
+        if s.pending || (kind < RESTORE_STAGE && self.plan.chain.len() != 1) {
             return Err(invalid("requires idle single host"));
         }
         let seq = next(s.seq);
@@ -171,6 +171,8 @@ impl Host {
             frames: 128,
             channels: 2,
             chain: vec![crate::Plugin {
+                bus: 0,
+                expected_latency: None,
                 path: path.into(),
                 id: crate::SCAN.into(),
             }],
@@ -191,6 +193,18 @@ impl Host {
         }
         host.close()?;
         Ok(list)
+    }
+    /// Restore a single stage during construction of a grouped live chain.
+    pub fn restore_stage(&mut self, index: usize, bytes: &[u8]) -> io::Result<()> {
+        if index >= self.plan.chain.len() {
+            return Err(invalid("invalid stage"));
+        }
+        self.control(RESTORE_STAGE + index as u32, bytes, Duration::from_secs(5))?;
+        Ok(())
+    }
+    pub fn editor(&mut self) -> io::Result<Vec<(u32, f64)>> {
+        let replies = self.control(EDITOR, &[], Duration::from_secs(1800))?;
+        Ok(serde_json::from_slice(&replies)?)
     }
     pub fn save(&mut self) -> io::Result<Vec<u8>> {
         let bytes = self.control(SAVE, &[], Duration::from_secs(5))?;

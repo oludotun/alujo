@@ -195,7 +195,11 @@ pub(super) struct Target {
     pub value: f64,
     pub unit: &'static str,
 }
-pub(super) fn automation_targets(p: &Project, track: &str) -> Vec<Target> {
+pub(super) fn automation_targets(
+    p: &Project,
+    track: &str,
+    cache: &alujo_desktop::plugins::Catalog,
+) -> Vec<Target> {
     let mut targets = vec![];
     let chain = if track == "master" {
         &p.master
@@ -220,6 +224,22 @@ pub(super) fn automation_targets(p: &Project, track: &str) -> Vec<Target> {
     };
     for (index, id) in chain.iter().enumerate() {
         let Some(d) = p.devices.get(id) else { continue };
+        if let Some(r) = &d.plugin
+            && let Some((_, info)) = alujo_desktop::plugins::find(cache, r)
+        {
+            for param in &info.params {
+                let key = param.id.to_string();
+                targets.push(Target {
+                    id: id.clone(),
+                    title: format!("{} · {}", r.name, param.name),
+                    min: param.min,
+                    max: param.max,
+                    value: d.params.get(&key).copied().unwrap_or(param.default),
+                    unit: "",
+                    key,
+                });
+            }
+        }
         for param in parameters(d, 36) {
             let key = param.key.as_str();
             // Only controls with per-voice modulation or a continuous insert path.

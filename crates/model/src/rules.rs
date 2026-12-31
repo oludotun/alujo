@@ -74,6 +74,19 @@ fn control(points: &[Point], id: &str) -> Result<()> {
     )
 }
 impl Project {
+    /// Conservative dependency key. Excludes the cache itself, project identity,
+    /// and annotations so copying a project preserves its frozen devices.
+    pub fn freeze_key(&self) -> String {
+        let mut source = self.clone();
+        source.id.clear();
+        source.name.clear();
+        source.versions.clear();
+        source.presets.clear();
+        for d in source.devices.values_mut() {
+            d.frozen = None;
+        }
+        source.hash()
+    }
     pub fn hash(&self) -> String {
         let mut v = serde_json::to_value(self).expect("project");
         v.as_object_mut().unwrap().remove("comments");
@@ -263,9 +276,10 @@ impl Project {
                     && (-1.0..=1.).contains(&t.pan)
                     && (-1.0..=1.).contains(&t.pan_right)
                     && matches!(t.pan_mode.as_str(), "balance" | "stereo" | "dual")
-                    && t.channels == 2,
+                    && (2..=64).contains(&t.channels)
+                    && t.channels.is_multiple_of(2),
                 id,
-                "Expected stereo track, valid kind, gain and pan",
+                "Expected 1 to 32 stereo pairs, valid kind, gain and pan",
             )?;
             if let Some(k) = &t.parent {
                 exists(&self.tracks, k, id)?;
@@ -331,6 +345,14 @@ impl Project {
                             && !info.id.contains('\0')
                             && !info.name.is_empty()
                             && info.name.len() <= 512
+                            && info.bus < 32
+                            && (!info.instrument
+                                || id != "master"
+                                    && (chain.first() == Some(key)
+                                        || info.bus != 0
+                                            && d.pins
+                                                .as_ref()
+                                                .is_some_and(|pins| pins.output != 0)))
                             && d.sidechain.is_none()
                             && d.regions.is_empty()
                             && d.params.len() <= 4096
@@ -342,11 +364,51 @@ impl Project {
                         "Invalid external effect metadata",
                     )?;
                 }
+                if let Some(pins) = &d.pins {
+                    let pairs = self.tracks.get(id).map_or(1, |t| t.channels as u32 / 2);
+                    check(
+                        pins.input < pairs
+                            && pins.output < pairs
+                            && !matches!(d.kind.as_str(), "synth" | "drums" | "sampler"),
+                        key,
+                        "Invalid device pins",
+                    )?;
+                }
+                if let Some(f) = &d.frozen {
+                    check(
+                        [&f.key, &f.pcm].iter().all(|s| {
+                            s.len() == 64
+                                && s.bytes()
+                                    .all(|v| v.is_ascii_hexdigit() && !v.is_ascii_uppercase())
+                        }),
+                        key,
+                        "Invalid freeze digest",
+                    )?;
+                }
                 check(
-                    d.kind != "plugin" || !self.lanes.values().any(|l| l.target == *key),
+                    if d.plugin.is_none() {
+                        !d.buffered && d.latency == 0
+                    } else {
+                        d.latency <= 384000
+                    },
                     key,
-                    "External automation lanes are not supported yet",
+                    "Invalid plugin latency",
                 )?;
+                if d.plugin.is_some() {
+                    let mut seen = BTreeSet::new();
+                    for l in self.lanes.values().filter(|l| l.target == *key) {
+                        check(
+                            l.param
+                                .parse::<u32>()
+                                .is_ok_and(|v| v != u32::MAX && v.to_string() == l.param)
+                                && seen.insert(&l.param)
+                                && seen.len() <= 16
+                                && !l.points.is_empty(),
+                            key,
+                            "Invalid plugin automation lane",
+                        )?;
+                    }
+                }
                 check(
                     d.params.values().all(|x| (-1e6..=1e6).contains(x)),
                     key,
@@ -394,6 +456,13 @@ impl Project {
                 (-144.0..=48.).contains(&s.gain_db),
                 id,
                 "Send gain outside supported range",
+            )?;
+            check(
+                s.source_pair < self.tracks[&s.from].channels as u32 / 2
+                    && s.target_pair < self.tracks[&s.to].channels as u32 / 2
+                    && (!s.before_fx || s.source_pair == 0),
+                id,
+                "Send outside available channel pairs",
             )?;
             deps.get_mut(&s.from).unwrap().insert(s.to.clone());
         }

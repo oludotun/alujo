@@ -56,7 +56,8 @@ fn render(
             ));
         }
     }
-    let mut mix = export::render_selection(root, project, settings)?;
+    let printed = alujo_desktop::plugins::freeze_all(root, project)?;
+    let mut mix = export::render_selection(root, &printed, settings)?;
     if let Some(lufs) = settings.lufs {
         audio::normalize(project.sample_rate, &mut mix.master, lufs, settings.tp)?;
     }
@@ -138,6 +139,8 @@ impl App {
                     }
                 }
             });
+            ui.checkbox(&mut options.verified,"Verified bundle · freeze effects and include project, master and receipt");
+            ui.weak("Active plug-ins are printed before rendering. Missing or failed effects stop export.");
             let mut normalize = options.lufs.is_some();
             if ui.checkbox(&mut normalize, "Normalise loudness").changed() {
                 options.lufs = normalize.then_some(-14.);
@@ -150,7 +153,7 @@ impl App {
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
                 start = ui
-                    .add_enabled(self.client.pending == 0, Button::new("Choose location…"))
+                    .add_enabled(self.client.pending == 0 && !self.plugins.busy() && self.delivery.job.is_none(), Button::new("Choose location…"))
                     .clicked();
             });
         });
@@ -158,6 +161,26 @@ impl App {
             self.delivery.open = false;
         }
         if !start {
+            return;
+        }
+        if options.verified {
+            let Some(parent) = rfd::FileDialog::new()
+                .set_title("Parent folder for new verified bundle")
+                .pick_folder()
+            else {
+                return;
+            };
+            let path = parent.join(format!("Alujo-{}", fresh("export")));
+            let root = self.root.clone();
+            let p = self.client.project.clone();
+            let settings = options.clone();
+            self.delivery.open = false;
+            self.message = "Printing effects and verifying bundle…".into();
+            self.delivery.job = Some(thread::spawn(move || {
+                let printed = alujo_desktop::plugins::freeze_all(&root, &p)?;
+                library::verified(&root, printed, &path, &settings)?;
+                Ok(path)
+            }));
             return;
         }
         let ext = &options.format;

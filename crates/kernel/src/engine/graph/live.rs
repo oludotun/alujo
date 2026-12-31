@@ -57,6 +57,7 @@ impl Live {
             Some(range),
             true,
             None,
+            false,
         )?)
     }
     /// Prepare a replacement at an absolute sample without replaying four
@@ -74,6 +75,7 @@ impl Live {
             Some([0, end_tick]),
             true,
             Some(start_frame),
+            false,
         )?)?;
         // Align partial latency too. The retiring reader has already run
         // the block containing the next audible sample when it is mid-block.
@@ -91,11 +93,17 @@ impl Live {
         start: Option<usize>,
         mut bind: impl FnMut(&str, &Device) -> Option<Box<dyn ExternalInsert>>,
     ) -> Result<Self> {
-        let mut graph = Graph::compile_mode(project, root, false, Some(range), true, start)?;
-        for node in &mut graph.nodes {
+        let mut graph = Graph::compile_mode(project, root, false, Some(range), true, start, false)?;
+        for task in &mut graph.nodes {
+            let node = &mut **task;
             for insert in &mut node.chain {
                 if let Some(ext) = &mut insert.external {
                     ext.processor = bind(&insert.id, &insert.device);
+                    if let Some(processor) = &mut ext.processor
+                        && insert.device.plugin.as_ref().is_some_and(|p| p.instrument)
+                    {
+                        processor.notes(&node.source.plugin_notes)
+                    }
                 }
             }
         }
@@ -393,6 +401,7 @@ mod tests {
                     to: "trk_room".into(),
                     gain_db: -9.,
                     pre: false,
+                    ..Default::default()
                 },
             );
             p.lanes.insert(

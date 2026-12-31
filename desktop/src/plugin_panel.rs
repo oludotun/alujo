@@ -1,32 +1,74 @@
 //! Background library scans and transactional edits for the Devices panel.
 use super::*;
-use alujo_desktop::plugins::{self, Catalog, Entry};
+use alujo_desktop::plugins::{self, Catalog, Entry, repeat};
 use std::{sync::mpsc, thread};
 
+mod presets;
+mod printing;
+pub(crate) mod routing;
 enum Update {
+    Batch(u64, Vec<Value>),
     Entry(Entry),
     Message(String),
     Commit(u64, String, Value),
 }
 #[derive(Default)]
 pub struct Panel {
-    db: Catalog,
+    sharing: plugins::sharing::Sharing,
+    pub(super) db: Catalog,
+    results: BTreeMap<String, Value>,
+    check: Option<thread::JoinHandle<(String, Value)>>,
+    queue: std::collections::VecDeque<(Entry, alujo_plugin_bridge::Descriptor)>,
     rx: Option<mpsc::Receiver<Update>>,
     editing: bool,
     message: String,
     filter: String,
+    presets: presets::Browser,
+    tail: i64,
 }
 impl Panel {
     pub fn load() -> Self {
         match plugins::catalog() {
-            Ok(db) => Self {
-                db,
-                ..Self::default()
-            },
+            Ok(db) => {
+                let mut panel = Self {
+                    sharing: plugins::sharing::Sharing::load(),
+                    ..Default::default()
+                };
+                for entry in db.into_values() {
+                    panel.install(entry, false)
+                }
+                panel
+            }
             Err(e) => Self {
                 message: e.to_string(),
                 ..Self::default()
             },
+        }
+    }
+    fn install(&mut self, e: Entry, update: bool) {
+        let replaced = update && self.db.get(&e.path).is_some_and(|old| old.hash != e.hash);
+        for d in &e.effects {
+            let key = repeat::identity(&e, d);
+            if let Some(report) = repeat::cached(&key) {
+                self.results.insert(key, report);
+            } else if replaced {
+                self.queue.push_back((e.clone(), d.clone()))
+            }
+        }
+        self.db.insert(e.path.clone(), e);
+    }
+    fn check_pending(&mut self) {
+        if self.check.as_ref().is_some_and(|job| job.is_finished())
+            && let Ok((key, report)) = self.check.take().unwrap().join()
+        {
+            self.results.insert(key, report);
+        }
+        if self.check.is_none()
+            && let Some((e, d)) = self.queue.pop_front()
+        {
+            self.check = Some(thread::spawn(move || {
+                (repeat::identity(&e, &d), repeat::test(&e, &d))
+            }));
         }
     }
     pub fn busy(&self) -> bool {
@@ -85,6 +127,7 @@ impl Panel {
     }
     fn browse(&mut self, ui: &mut Ui) -> Option<Device> {
         let mut retry = None;
+        let mut retest = None;
         let mut insert = None;
         ui.collapsing("Plug-ins  ·  CLAP / VST3", |ui| {
             ui.weak("Scan trusted effects only. Plug-ins run with your account permissions.");
@@ -135,30 +178,42 @@ impl Panel {
                                     .on_hover_text(&path)
                                     .clicked()
                                 {
-                                    insert = Some(Device {
-                                        kind: "plugin".into(),
-                                        plugin: Some(PluginRef {
-                                            format: e.format.clone(),
-                                            id: d.id.clone(),
-                                            name: d.name.clone(),
-                                            binary: e.hash.clone(),
-                                            state: None,
-                                        }),
-                                        ..Default::default()
-                                    })
+                                    insert = Some(repeat::device(e, d));
+                                    if !self.results.contains_key(&repeat::identity(e, d)) {
+                                        retest = Some((e.clone(), d.clone()))
+                                    }
                                 }
+                                let key = repeat::identity(e, d);
+                                let state = self
+                                    .results
+                                    .get(&key)
+                                    .and_then(|v| v["result"].as_str())
+                                    .unwrap_or("Untested");
                                 ui.weak(format!(
-                                    "{} {} · {} · {} · compatible · reproducibility untested",
+                                    "{} {} · {} · {} · {} · {state}",
                                     d.vendor,
                                     d.version,
                                     e.format.to_uppercase(),
-                                    std::env::consts::ARCH
+                                    std::env::consts::ARCH,
+                                    if d.instrument { "Instrument" } else { "Effect" }
                                 ));
+                                if ui
+                                    .small_button("Test")
+                                    .on_hover_text(
+                                        "Compare independent ten-second renders and state recall",
+                                    )
+                                    .clicked()
+                                {
+                                    retest = Some((e.clone(), d.clone()))
+                                }
                             });
                         }
                     }
                 });
         });
+        if let Some(pair) = retest {
+            self.queue.push_back(pair)
+        }
         if let Some(path) = retry {
             self.scan(vec![path], true)
         }
@@ -167,10 +222,17 @@ impl Panel {
     fn controls(&self, ui: &mut Ui, d: &Device) -> Option<Device> {
         let r = d.plugin.as_ref()?;
         ui.strong(format!("{} · {}", r.name, r.format.to_uppercase()));
-        let Some((_, info)) = plugins::find(&self.db, r) else {
+        let Some((entry, info)) = plugins::find(&self.db, r) else {
             ui.label("Unavailable. Scan the original version to recover this effect. Its settings are preserved.");
             return None;
         };
+        if let Some(result) = self.results.get(&repeat::identity(entry, info)) {
+            ui.label(format!(
+                "Repeatability · {}  {}",
+                result["result"].as_str().unwrap_or("Unknown"),
+                result["error"].as_str().unwrap_or("")
+            ));
+        }
         ui.weak(if r.state.is_some() {
             "State saved in project"
         } else {
@@ -186,8 +248,10 @@ impl Panel {
                     let value = d.params.get(&key).copied().unwrap_or(p.default);
                     ui.push_id(p.id, |ui| {
                         ui.horizontal(|ui| {
-                            ui.label(&p.name)
-                                .on_hover_text(format!("Parameter {}", p.id));
+                            ui.label(&p.name).on_hover_text(format!(
+                                "Parameter {} · Default {} {}",
+                                p.id, p.display, p.unit
+                            ));
                             let v = controls::number(ui, &p.name, value, p.min..=p.max, "");
                             let reset = ui
                                 .small_button("Reset")
@@ -212,14 +276,25 @@ impl Panel {
 }
 impl App {
     pub fn plugin_updates(&mut self) {
+        self.plugins.check_pending();
         if let Some(rx) = &self.plugins.rx {
             match rx.try_recv() {
                 Ok(Update::Entry(e)) => {
-                    self.plugins.db.insert(e.path.clone(), e);
+                    self.plugins.install(e, true);
                 }
                 Ok(Update::Message(msg)) => {
                     self.message = msg.clone();
                     self.plugins.message = msg
+                }
+                Ok(Update::Batch(base, ops)) => {
+                    self.plugins.message.clear();
+                    if self.client.revision != base {
+                        self.message = "Project changed while rendering. Retry.".into()
+                    } else if ops.is_empty() {
+                        self.message = "Already frozen.".into()
+                    } else {
+                        self.submit_at("device_settings", base, ops)
+                    }
                 }
                 Ok(Update::Commit(base, id, op)) => {
                     self.plugins.message.clear();
@@ -241,7 +316,46 @@ impl App {
     pub fn plugin_editor(&mut self, ui: &mut Ui, index: usize, selected: Option<&Device>) {
         let ready = self.plugins.rx.is_none() && self.client.pending == 0;
         let mut action = None;
+        let mut editor = false;
         ui.add_enabled_ui(ready, |ui| {
+            ui.menu_button("Host sharing", |ui| {
+                use plugins::sharing::{Policy, Sharing};
+                ui.weak("Applies to adjacent direct effects on next graph load. Routed and automated effects stay isolated.");
+                let mut prefs = self.plugins.sharing.clone();
+                let choices = [
+                    (Policy::Type, "By plug-in type"),
+                    (Policy::Instance, "Separate instances"),
+                    (Policy::Maker, "By maker"),
+                    (Policy::Together, "Together"),
+                ];
+                for (value, label) in choices {
+                    ui.radio_value(&mut prefs.default, value, label);
+                }
+                if let Some(r) = selected.and_then(|d| d.plugin.as_ref()) {
+                    ui.separator();
+                    ui.label(&r.name);
+                    let key = Sharing::key(r);
+                    let mut policy = prefs.overrides.get(&key).copied();
+                    ui.radio_value(&mut policy, None, "Use default");
+                    for (value, label) in choices {
+                        ui.radio_value(&mut policy, Some(value), label);
+                    }
+                    if let Some(p) = policy {
+                        prefs.overrides.insert(key, p);
+                    } else {
+                        prefs.overrides.remove(&key);
+                    }
+                }
+                if prefs != self.plugins.sharing {
+                    match prefs.save() {
+                        Ok(()) => self.plugins.sharing = prefs,
+                        Err(e) => self.message = e.to_string(),
+                    }
+                }
+            });
+            self.routing(ui, selected);
+            self.prints(ui, selected);
+            self.preset_browser(ui, selected);
             if let Some(new) = self.plugins.browse(ui) {
                 action = Some((fresh("dev"), new, true))
             }
@@ -260,11 +374,18 @@ impl App {
                     self.client
                         .command(json!({"op":"locate","tick":self.tick()}))
                 }
+                if cfg!(windows) && ui.button("Open plug-in window…").on_hover_text("Edit in a separate host. Close within 30 minutes to apply changes as one undoable edit.").clicked(){
+                    editor=true;
+                    action=Some((self.device.clone(),d.clone(),false));
+                }
                 if let Some(next) = self.plugins.controls(ui, d) {
                     action = Some((self.device.clone(), next, false))
                 }
             }
         });
+        if self.plugins.check.is_some() {
+            ui.weak("Checking plug-in repeatability…");
+        }
         if !self.plugins.message.is_empty() {
             ui.weak(&self.plugins.message);
         }
@@ -274,7 +395,8 @@ impl App {
             let base = self.client.revision;
             let track = self.track.clone();
             self.plugins.start(true, move |tx| {
-                let d = plugins::checkpoint(&root, rate, d)?;
+                let d = plugins::edit_plugin(&root, rate, d,editor)?;
+                let index=if d.plugin.as_ref().is_some_and(|p|p.instrument){0}else{index};
                 let op = if insert {
                     json!({"op":"device.insert","track":track,"index":index,"id":id,"value":d})
                 } else {

@@ -1,4 +1,5 @@
 """Give a disposable copy of the pinned VST3 example a nonempty component state."""
+import argparse
 import json
 from pathlib import Path
 import shutil
@@ -8,7 +9,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def build():
+def build(variant="stable"):
     metadata = json.loads(subprocess.check_output(
         ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
          "--manifest-path", "plugins/Cargo.toml", "--filter-platform", "x86_64-pc-windows-msvc"],
@@ -44,6 +45,16 @@ def build():
         if stream.tell(&mut end) != kResultOk || end != 8 { return kResultFalse; }
         stream.seek(0, 0, ptr::null_mut())
     }""" + code[b:]
+    if variant == "varies":
+        code = code.replace("let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;",
+                            "let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32"
+                            " + (std::process::id() as f32 / 1000000.0);")
+    if variant == "fails":
+        code = code.replace("self.gain.store(u64::from_le_bytes(bits), Ordering::Relaxed);",
+                            "if n == 8 { return kResultFalse; }")
+    if variant == "crash":
+        code = code.replace("fn GetPluginFactory() -> *mut IPluginFactory {",
+                            "fn GetPluginFactory() -> *mut IPluginFactory { std::process::exit(7);")
     path.write_text(code, encoding="utf-8")
     subprocess.run(["cargo", "build", "--release", "--example", "gain", "--offline",
                     "-j", "1", "--target-dir", work / "build"], cwd=project, check=True)
@@ -51,4 +62,6 @@ def build():
 
 
 if __name__ == "__main__":
-    print(build())
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--variant", choices=("stable", "varies", "fails", "crash"), default="stable")
+    print(build(parser.parse_args().variant))

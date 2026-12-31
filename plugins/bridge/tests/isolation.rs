@@ -35,6 +35,8 @@ fn plan() -> Plan {
         frames: 128,
         channels: 2,
         chain: vec![Plugin {
+            bus: 0,
+            expected_latency: None,
             path: std::env::current_exe().unwrap(),
             id: "echo".into(),
         }],

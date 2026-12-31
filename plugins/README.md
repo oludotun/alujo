@@ -2,7 +2,7 @@
 
 Phase 4 development build · [Design](../docs/spec/phase-04.md) · [Measurements and open checks](../docs/results/phase4/host.md)
 
-The [desktop preview](../desktop/README.md#use-a-third-party-effect) uses this workspace for stereo CLAP effects and Windows VST3 effects. The helper can also run headless against synthetic input. It never opens the audio device. See [desktop checks and limits](../docs/results/phase4/desktop.md).
+The [desktop preview](../desktop/README.md#use-a-third-party-effect) uses this workspace for CLAP and Windows VST3 instruments and effects. The helper can also run headless against synthetic input. It never opens the audio device. See [desktop checks and limits](../docs/results/phase4/desktop.md).
 
 ## Run a trusted gain example
 
@@ -26,14 +26,14 @@ The positional arguments are library path, exact CLAP ID, frames, repeated insta
 - [Supervisor](bridge/src/supervisor.rs) launches, waits, stops, reaps and restarts the child. Use `Host::process` only on workers. Direct mode returns the current period. Buffered mode primes with silence and returns the previous period. The graph must account for `latency_frames()`. Consume `parameters()` before the next call.
 - [Device adapter](bridge/src/buffered.rs) moves a new direct host to its own worker via `into_buffered()`. Keep `Control` on the control thread. Give the device side only `Port` and preallocated input and output slices. Call `cycle` once per period. Three reusable packets circulate between the port and worker. The port accepts only the immediately preceding period. Its one-period delay is the same as worker-side buffered mode. Use one buffering method at a time.
 - Missing audio fades the last sample of each channel to zero over one period. Each further miss stays silent. Eight consecutive misses suspend the chain. The supervisor discards a late return before submitting again. A crash or malformed reply stops processing. An explicit `restart(false, timeout)` allows at most three consecutive faults before a manual restart is required. A successful block clears the streak. Restart reloads the last successful single-instance save or restore checkpoint. The desktop rebuilds from the committed device and reapplies stable parameter IDs. For a buffered port, retire and recreate the pair on a control thread.
-- [Child](host/src/main.rs) matches the exact CLAP ID, checks one input and one output bus, activates once and processes the chain in order. Parameter IDs and offsets are preserved. Global parameter feedback is bounded and ordered. The child services main-thread callbacks between blocks and while idle. Dynamic reconfiguration fails closed.
+- [Child](host/src/main.rs) matches the exact CLAP ID, checks the input, note ports and requested output bus, activates once and processes the chain in order. Parameter IDs and offsets are preserved. Global parameter feedback is bounded and ordered. The child services main-thread callbacks between blocks and while idle. Dynamic reconfiguration fails closed.
 
 - [Windows VST3](host/src/vst.rs) enumerates audio classes and binds the selected 16-byte ID encoded as uppercase hex in ABI byte order. The child owns the module, processor and optional controller, passes normalized parameter queues with sample offsets and uses bounded streams for component and controller state. The VST3 test fixture without any state bytes uses parameter recall.
-- [Desktop](../desktop/src/plugins.rs) launches one helper per active insert. Registration is local. A journal device records format, ID, display name, binary digest, parameter map and optional state digest. Each edit builds a candidate in a disposable worker before publishing the immutable asset and submitting a revision-checked operation. The desktop blocks offline rendering with active effects.
+- [Desktop](../desktop/src/plugins.rs) can group adjacent direct effects by type, maker or track chain. Individual hosting remains available. Registration is local. A journal device records format, ID, display name, binary digest, parameter map and optional state digest. Each edit builds a candidate in a disposable worker before publishing the immutable asset and submitting a revision-checked operation. Desktop export prints the required audio in 512-frame periods first. Deterministic verification reads frozen PCM and never opens an executable. See [offline checks](../docs/results/phase4/printing.md).
 
-## Protocol version 2
+## Protocol version 3
 
-The single-instance control requests describe the selected library, save state and restore state. Each reuses the idle slots with a bounded byte count of at most 1 MiB. Scans have a 30-second startup and description budget. Audio and control requests cannot overlap.
+Single-instance control messages describe the selected library, save or restore state and open a Windows editor. Indexed restore initializes grouped stages. Parameter ID 0xffffffff identifies a packed note event with key, gate, velocity and voice ID. The receiver checks the range and rejects noninteger payloads. Each reuses the idle slots with a bounded byte count of at most 1 MiB. Scans have a 30-second startup and description budget. Audio and control requests cannot overlap.
 
 [Two fixed slots](bridge/src/wire.rs) contain the request and response. Each has a 16-word header, 256 five-word parameter records and space for 64 × 4,096 samples. The engine initializes a bounded JSON hello with the plan before launch. The child acknowledges with a versioned ready header. The first processing request uses sequence 2. There is at most one outstanding block. A release store publishes the sequence after all fields. Only local validated dimensions determine offsets. Each peer copies atomic 32-bit words to private memory and verifies the sequence, rate, dimensions, timestamps, parameter targets and finite values. The plugin receives private slices only.
 
@@ -51,6 +51,9 @@ cargo deny --manifest-path plugins/Cargo.toml --locked check
 For opt-in Windows integration tests use the pinned checkout, normal gain library and cached dependencies prepared by `lab/fixtures.ps1`. The Python scripts build fresh disposable copies.
 
 ```powershell
+cargo build --manifest-path target/fixture-clack/Cargo.toml --locked --release -p clack-plugin-polysynth
+Copy-Item "$env:CARGO_TARGET_DIR/release/clack_plugin_polysynth.dll" target/polysynth.clap
+$env:ALUJO_TEST_SYNTH = "$PWD/target/polysynth.clap"
 $env:ALUJO_TEST_CLAP = "$PWD/target/gain.clap"
 $env:ALUJO_TEST_VST3 = "$PWD/target/gain.vst3"
 $env:ALUJO_TEST_VST_STATE = python plugins/state_fixture.py

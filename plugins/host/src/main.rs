@@ -3,17 +3,21 @@
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod vst;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod window;
 use alujo_plugin_bridge::{DESCRIBE, Descriptor, ParamInfo, RESTORE, SAVE, SCAN};
 use alujo_plugin_bridge::{MAX_EVENTS, Parameter, Plan, Plugin, Processor, serve};
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
 use clack_extensions::{
     latency::PluginLatency,
+    note_ports::{NoteDialect, NotePortInfoBuffer, PluginNotePorts},
     params::{ParamInfoBuffer, ParamInfoFlags, PluginParams},
     state::PluginState,
 };
 use clack_host::{
     events::{
-        event_types::ParamValueEvent,
+        event_types::{MidiEvent, NoteOffEvent, NoteOnEvent, ParamValueEvent},
         io::{OutputEventBuffer, TryPushError},
         spaces::CoreEventSpace,
     },
@@ -100,6 +104,13 @@ trait Stage {
 }
 
 struct Effect {
+    mono: bool,
+    instrument: bool,
+    midi: bool,
+    latency: u32,
+    output_count: usize,
+    bus: usize,
+    buffers: Vec<f32>,
     processor: Option<StartedPluginAudioProcessor<Handlers>>,
     instance: PluginInstance<Handlers>,
     inputs: AudioPorts,
@@ -142,16 +153,38 @@ impl Effect {
         let ports = handle
             .get_extension::<PluginAudioPorts>()
             .ok_or_else(|| error("no audio ports"))?;
+        let instrument = ports.count(&handle, true) == 0;
+        let output_count = ports.count(&handle, false) as usize;
+        if ports.count(&handle, true) > 1 || output_count > 32 || plugin.bus >= output_count {
+            return Err(error("unsupported audio layout"));
+        }
+        let mut mono = false;
         for input in [true, false] {
-            let mut buf = AudioPortInfoBuffer::new();
-            if ports.count(&handle, input) != 1
-                || ports
-                    .get(&handle, 0, input, &mut buf)
-                    .is_none_or(|p| p.channel_count as usize != plan.channels)
-            {
-                return Err(error(
-                    "this host requires one matching input and output bus",
-                ));
+            for i in 0..ports.count(&handle, input) {
+                let mut buf = AudioPortInfoBuffer::new();
+                let count = ports
+                    .get(&handle, i, input, &mut buf)
+                    .ok_or_else(|| error("no bus"))?
+                    .channel_count as usize;
+                if instrument && output_count == 1 && count == 1 && plan.channels == 2 {
+                    mono = true
+                } else if count != plan.channels {
+                    return Err(error("nonmatching audio bus"));
+                }
+            }
+        }
+        let mut midi = false;
+        if instrument {
+            let extension = handle
+                .get_extension::<PluginNotePorts>()
+                .ok_or_else(|| error("no note input"))?;
+            let mut buf = NotePortInfoBuffer::new();
+            let notes = extension
+                .get(&handle, 0, true, &mut buf)
+                .ok_or_else(|| error("no note port"))?;
+            midi = !notes.supported_dialects.supports(NoteDialect::Clap);
+            if midi && !notes.supported_dialects.supports(NoteDialect::Midi) {
+                return Err(error("unsupported note dialect"));
             }
         }
         let processor = instance
@@ -167,23 +200,32 @@ impl Effect {
             .start_processing()
             .map_err(|_| error("start processing"))?;
         let h = instance.plugin_handle();
-        if h.get_extension::<PluginLatency>()
-            .is_some_and(|l| l.get(&h) != 0)
-        {
+        let latency = h.get_extension::<PluginLatency>().map_or(0, |l| l.get(&h));
+        if plugin.expected_latency.is_some_and(|v| v != latency) {
             instance.deactivate(processor.stop_processing());
             return Err(error("uncompensated plugin latency"));
         }
         Ok(Self {
+            mono,
+            instrument,
+            midi,
+            latency,
+            output_count,
+            bus: plugin.bus,
+            buffers: vec![0.; output_count * plan.channels * plan.frames],
             processor: Some(processor),
             instance,
             inputs: AudioPorts::with_capacity(plan.channels, 1),
-            outputs: AudioPorts::with_capacity(plan.channels, 1),
+            outputs: AudioPorts::with_capacity(plan.channels * output_count, output_count),
             automation: EventBuffer::with_capacity(MAX_EVENTS),
         })
     }
 
     fn describe(&mut self, d: &mut Descriptor) -> io::Result<()> {
         let h = self.instance.plugin_handle();
+        d.latency = self.latency;
+        d.instrument = self.instrument;
+        d.outputs = self.output_count;
         d.state = h.get_extension::<PluginState>().is_some();
         if let Some(params) = h.get_extension::<PluginParams>() {
             let mut buf = ParamInfoBuffer::new();
@@ -201,9 +243,35 @@ impl Effect {
                 {
                     continue;
                 }
+                let name = String::from_utf8_lossy(p.name).into_owned();
+                let text = |value| {
+                    params
+                        .value_to_text(&h, p.id, value, &mut [0; 128])
+                        .map(|s| String::from_utf8_lossy(s).into_owned())
+                        .unwrap_or_default()
+                };
+                let mut programs = vec![];
+                if p.flags.contains(ParamInfoFlags::IS_STEPPED)
+                    && matches!(
+                        name.to_ascii_lowercase().as_str(),
+                        "program" | "preset" | "program change"
+                    )
+                    && (1.0..=1023.0).contains(&(p.max_value - p.min_value))
+                {
+                    for n in 0..=(p.max_value - p.min_value) as u32 {
+                        let v = p.min_value + f64::from(n);
+                        let title = text(v);
+                        if !title.is_empty() {
+                            programs.push((title, v));
+                        }
+                    }
+                }
                 d.params.push(ParamInfo {
+                    programs,
+                    display: text(p.default_value),
+                    unit: String::new(),
                     id: p.id.get(),
-                    name: String::from_utf8_lossy(p.name).into_owned(),
+                    name,
                     min: p.min_value,
                     max: p.max_value,
                     default: p.default_value,
@@ -220,6 +288,10 @@ impl Effect {
 }
 impl Stage for Effect {
     fn control(&mut self, kind: u32, mut data: &[u8]) -> io::Result<Vec<u8>> {
+        #[cfg(windows)]
+        if kind == alujo_plugin_bridge::EDITOR {
+            return window::clap(self);
+        }
         let h = self.instance.plugin_handle();
         let state = h
             .get_extension::<PluginState>()
@@ -266,6 +338,27 @@ impl Stage for Effect {
         self.service()?;
         self.automation.clear();
         for e in params.iter().filter(|e| e.stage == stage) {
+            if let Some((key, on, velocity, id)) = e.as_note() {
+                let target = Pckn::new(0u16, 0u16, u16::from(key), id);
+                if self.midi {
+                    self.automation.push(&MidiEvent::new(
+                        e.frame,
+                        0,
+                        [
+                            if on { 144 } else { 128 },
+                            key,
+                            ((velocity * 127. + 0.5) as u8).max(u8::from(on)),
+                        ],
+                    ));
+                } else if on {
+                    self.automation
+                        .push(&NoteOnEvent::new(e.frame, target, velocity));
+                } else {
+                    self.automation
+                        .push(&NoteOffEvent::new(e.frame, target, velocity));
+                }
+                continue;
+            }
             self.automation.push(&ParamValueEvent::new(
                 e.frame,
                 ClapId::new(e.id),
@@ -274,16 +367,27 @@ impl Stage for Effect {
             ));
         }
         scratch.fill(0.);
-        let input = self.inputs.with_input_buffers([AudioPortBuffer {
-            channels: AudioPortBufferType::f32_input_only(
-                audio.chunks_exact_mut(n).map(InputChannel::variable),
-            ),
-            latency: 0,
-        }]);
-        let mut out = self.outputs.with_output_buffers([AudioPortBuffer {
-            channels: AudioPortBufferType::f32_output_only(scratch.chunks_exact_mut(n)),
-            latency: 0,
-        }]);
+        let input = self
+            .inputs
+            .with_input_buffers((!self.instrument).then_some(AudioPortBuffer {
+                channels: AudioPortBufferType::f32_input_only(
+                    audio.chunks_exact_mut(n).map(InputChannel::variable),
+                ),
+                latency: 0,
+            }));
+        self.buffers.fill(0.);
+        let mut out = self.outputs.with_output_buffers(
+            self.buffers[..if self.mono {
+                n
+            } else {
+                scratch.len() * self.output_count
+            }]
+                .chunks_exact_mut(if self.mono { n } else { scratch.len() })
+                .map(|port| AudioPortBuffer {
+                    channels: AudioPortBufferType::f32_output_only(port.chunks_exact_mut(n)),
+                    latency: 0,
+                }),
+        );
         let mut feedback = Feedback {
             stage,
             events: output,
@@ -300,6 +404,13 @@ impl Stage for Effect {
                 None,
             )
             .map_err(|_| error("plugin process failed"))?;
+        let start = self.bus * scratch.len();
+        if self.mono {
+            scratch[..n].copy_from_slice(&self.buffers[..n]);
+            scratch[n..].copy_from_slice(&self.buffers[..n]);
+        } else {
+            scratch.copy_from_slice(&self.buffers[start..start + audio.len()]);
+        }
         if scratch.iter().any(|x| !x.is_finite()) {
             return Err(error("nonfinite plugin output"));
         }
@@ -347,9 +458,14 @@ fn scan(p: &Plugin, plan: &Plan) -> io::Result<Vec<Descriptor>> {
             version: text(desc.version()),
             params: vec![],
             state: false,
+            instrument: false,
+            latency: 0,
+            outputs: 1,
         };
         if let Ok(mut e) = Effect::load(
             &Plugin {
+                bus: 0,
+                expected_latency: None,
                 path: p.path.clone(),
                 id: d.id.clone(),
             },
@@ -404,6 +520,10 @@ impl Processor for Chain {
     fn control(&mut self, kind: u32, data: &[u8]) -> io::Result<Vec<u8>> {
         match (kind, &self.scan, self.effects.as_mut_slice()) {
             (DESCRIBE, Some(list), _) => Ok(serde_json::to_vec(list)?),
+            (alujo_plugin_bridge::RESTORE_STAGE..=199, None, stages) => stages
+                .get_mut((kind - alujo_plugin_bridge::RESTORE_STAGE) as usize)
+                .ok_or_else(|| error("invalid stage"))?
+                .control(RESTORE, data),
             (_, None, [e]) => e.control(kind, data),
             _ => Err(error("invalid host command")),
         }

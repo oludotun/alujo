@@ -463,6 +463,7 @@ impl App {
                                                 }
                                                 ui.horizontal(|ui| {
                                                     ui.label(&p.tracks[&s.to].name);
+                                                      if let Some(op)=plugin_panel::routing::send(ui,&p,k){self.submit_command("routing",vec![op]);}
                                                     if let Some(g) = number(ui, "Send level", s.gain_db, -144.0..=48., " dB") {
                                                         self.submit_command("routing",vec![json!({"op":"send.update","id":k,"value":{"gain_db":g}})])
                                                     }
@@ -593,7 +594,7 @@ impl App {
     pub fn automation(&mut self, ui: &mut Ui) {
         let id = self.track.clone();
         let p = self.client.project.clone();
-        let targets = devices::automation_targets(&p, &id);
+        let targets = devices::automation_targets(&p, &id, &self.plugins.db);
         if targets.is_empty() {
             ui.label("Select a track or add a master device.");
             return;
@@ -809,7 +810,7 @@ mod tests {
         let p = blank();
         let id = tracks(&p)[3].clone();
         for (track, key) in [(&id[..], "cutoff"), ("master", "ceiling_db")] {
-            let t = devices::automation_targets(&p, track)
+            let t = devices::automation_targets(&p, track, &Default::default())
                 .into_iter()
                 .find(|t| t.key == key)
                 .unwrap();

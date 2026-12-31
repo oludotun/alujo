@@ -227,16 +227,42 @@ record!(Region{
 });
 // Only local scan records can resolve an executable. Projects store identities and hashes.
 record!(PluginRef{
+    #[serde(skip_serializing_if="disabled")]instrument:bool=false,
+    #[serde(skip_serializing_if="zero")]bus:u32=0,
     format:String=String::new(),id:String=String::new(),name:String=String::new(),
     binary:String=String::new(),state:Option<String> =None
 });
+record!(Freeze {
+    key: String = String::new(),
+    pcm: String = String::new()
+});
+
+fn zero(v: &u32) -> bool {
+    *v == 0
+}
+record!(Pins {
+    input: u32 = 0,
+    output: u32 = 0,
+    mid_side: bool = false
+});
 record!(Device{
+    #[serde(skip_serializing_if="Option::is_none")]pins:Option<Pins> =None,
+    #[serde(skip_serializing_if="Option::is_none")] frozen:Option<Freeze> =None,
+    #[serde(skip_serializing_if="disabled")] buffered:bool=false,
+    #[serde(skip_serializing_if="zero")] latency:u32=0,
+
     #[serde(skip_serializing_if="Option::is_none")]
     plugin:Option<PluginRef> =None,
     kind:String="synth".into(),params:Map<f64> =Map::new(),bypass:bool=false,sidechain:Option<String> =None,
     preset:Option<String> =None,regions:Vec<Region> =vec![]
 });
 record!(Send {
+    #[serde(skip_serializing_if = "zero")]
+    source_pair: u32 = 0,
+    #[serde(skip_serializing_if = "zero")]
+    target_pair: u32 = 0,
+    #[serde(skip_serializing_if = "disabled")]
+    before_fx: bool = false,
     from: String = String::new(),
     to: String = String::new(),
     gain_db: f64 = 0.,

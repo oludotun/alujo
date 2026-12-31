@@ -309,13 +309,36 @@ fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result
             residual = max(residual, max(d, -d));
         }
     }
-    Ok(
-        json!({"format":1,"engine":"0.2.0","project_hash":s.project.hash(),
+    let mut receipt = json!({"format":1,"engine":"0.2.0","project_hash":s.project.hash(),
         "log_head":s.revision(),"log_checksum":s.entries.last().unwrap().checksum,"rate":rate,
         "settings":opt,"outputs":outputs,"stored_inputs":s.project.assets.keys().collect::<Vec<_>>(),
         "normalization":normalization,"unverified":[],"models":[],"original_recordings":s.project.origins,
-        "stem_sum_max_error":if opt.stems{Some(residual)}else{None}}),
-    )
+        "stem_sum_max_error":if opt.stems{Some(residual)}else{None}});
+    if s.project.devices.values().any(|d| d.frozen.is_some()) {
+        let key = s.project.freeze_key();
+        let frozen: Map<_> = s
+            .project
+            .devices
+            .iter()
+            .filter_map(|(id, d)| {
+                let f = d.frozen.as_ref().filter(|f| f.key == key && !d.bypass)?;
+                Some((
+                    id.clone(),
+                    json!({"key":f.key,"pcm":f.pcm,"plugin":d.plugin}),
+                ))
+            })
+            .collect();
+        receipt["freezes"] = json!(frozen);
+        receipt["plugins"] = json!(
+            s.project
+                .devices
+                .iter()
+                .filter(|(_, d)| d.plugin.is_some() && !d.bypass)
+                .map(|(id, d)| (id, &d.plugin))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        );
+    }
+    Ok(receipt)
 }
 pub fn export(s: &Store, opt: &Settings, output: Option<&Path>) -> Result<Value> {
     if output.is_some() && (opt.verified || opt.stems || opt.dry) {

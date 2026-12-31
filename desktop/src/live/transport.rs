@@ -478,7 +478,30 @@ pub fn audition(p: &Project, root: &Path, cmd: &Value) -> Result<(u32, Vec<Stere
         sample_rate: p.sample_rate,
         ..Default::default()
     };
-    let (p, id) = if let Some(name) = cmd["preset"].as_str() {
+    let (p, id) = if let Some(value) = cmd.get("preset_device") {
+        let mut d: Device = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        d.frozen = None;
+        d.sidechain = None;
+        d.bypass = false;
+        let mut chain = vec![];
+        if !matches!(d.kind.as_str(), "synth" | "drums" | "sampler")
+            && !d.plugin.as_ref().is_some_and(|r| r.instrument)
+        {
+            browser.devices.insert("dev_keys".into(), Device::default());
+            chain.push("dev_keys".into());
+        }
+        chain.push("dev_browser".into());
+        browser.devices.insert("dev_browser".into(), d);
+        browser.tracks.insert(
+            "trk_browser".into(),
+            Track {
+                chain,
+                ..Default::default()
+            },
+        );
+        browser.assets = p.assets.clone();
+        (&browser, "trk_browser")
+    } else if let Some(name) = cmd["preset"].as_str() {
         let kind = cmd["kind"].as_str().unwrap_or("synth");
         if !matches!(kind, "synth" | "drums") {
             return Err("Choose a synth or drum kit".into());
@@ -559,6 +582,16 @@ pub fn audition(p: &Project, root: &Path, cmd: &Value) -> Result<(u32, Vec<Stere
             ..Default::default()
         },
     );
+    if song.devices.values().any(|d| d.plugin.is_some()) {
+        let (mut graph, warnings) = crate::plugins::graph(&song, root, [0, song.length], None)?;
+        let mut pcm = vec![[0.; 2]; graph.remaining()];
+        let count = graph.pull(&mut pcm);
+        if let Some(warning) = warnings.message() {
+            return Err(warning.to_string());
+        }
+        pcm.truncate(count);
+        return Ok((song.sample_rate, pcm));
+    }
     engine::render(&song, root, false)
         .map(|x| (song.sample_rate, x.master))
         .map_err(|e| e.to_string())

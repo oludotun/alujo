@@ -361,6 +361,7 @@ impl Playing {
 
 #[derive(Default)]
 pub(super) struct Source {
+    pub(super) plugin_notes: Vec<PluginNote>,
     events: Vec<Event>,
     next: usize,
     active: Vec<Playing>,
@@ -656,6 +657,12 @@ pub(super) fn compile(
     let mut output: Map<Source> = Map::new();
     let frame = |t| map.frame_at(Tick(t)).0.max(0) as usize;
     for (track_id, track) in &project.tracks {
+        let external = track.chain.iter().any(|id| {
+            project.devices[id]
+                .plugin
+                .as_ref()
+                .is_some_and(|r| r.instrument)
+        });
         let device = track.chain.iter().find(|id| {
             let d = &project.devices[*id];
             matches!(d.kind.as_str(), "synth" | "sampler" | "drums")
@@ -886,6 +893,21 @@ pub(super) fn compile(
         for (at, onset, end, key, n, seed, gain, wheel, fade) in notes {
             let start = frame(at);
             let off = frame(end).max(start + 1);
+            if external {
+                let source = output.entry(track_id.clone()).or_default();
+                if event_budget == 0 {
+                    return Err(Error::new("E_RANGE", track_id, "External note limit"));
+                }
+                event_budget -= 1;
+                source.plugin_notes.push(PluginNote {
+                    start,
+                    end: off,
+                    key,
+                    velocity: clamp(n.velocity * gain, 0., 1.),
+                    release: n.release_velocity,
+                });
+                continue;
+            }
             let pitch = key as f64 + n.detune_cents / 100.;
             let mut emit = |kind: Kind, target: &String, choke, pan, level| {
                 let e = Event {

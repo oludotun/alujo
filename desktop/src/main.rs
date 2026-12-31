@@ -371,6 +371,15 @@ fn main() {
         );
         return;
     }
+    if first.as_deref() == Some(Path::new("--plugin-report")) {
+        let trusted = PathBuf::from(args.next().expect("trusted folder"));
+        let output = PathBuf::from(args.next().expect("report directory"));
+        if let Err(e) = alujo_desktop::plugins::repeat::report(&trusted, &output) {
+            eprintln!("{e}");
+            std::process::exit(1)
+        }
+        return;
+    }
     if first.as_deref() == Some(Path::new("--plugin-ui-check")) {
         checks::plugin(
             &PathBuf::from(args.next().expect("empty directory")),

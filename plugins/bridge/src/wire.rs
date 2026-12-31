@@ -7,7 +7,7 @@ use std::{
     sync::atomic::Ordering::{Acquire, Relaxed, Release},
 };
 
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 const MAGIC: u32 = u32::from_le_bytes(*b"ALJP");
 const HEADER: usize = 16;
 const EVENT: usize = 5;
@@ -23,6 +23,8 @@ pub const FAULT: u32 = 5;
 pub const DESCRIBE: u32 = 6;
 pub const SAVE: u32 = 7;
 pub const RESTORE: u32 = 8;
+pub const EDITOR: u32 = 9;
+pub const RESTORE_STAGE: u32 = 100;
 const MAX_CONTROL: usize = 128 * 1024;
 
 impl Channel {
@@ -49,7 +51,11 @@ impl Channel {
     }
     pub fn command(&self, seq: u32) -> io::Result<Option<u32>> {
         let kind = self.expect(REQUEST, seq)?;
-        Ok(matches!(kind, DESCRIBE | SAVE | RESTORE).then_some(kind))
+        Ok(matches!(
+            kind,
+            DESCRIBE | SAVE | RESTORE | EDITOR | RESTORE_STAGE..=199
+        )
+        .then_some(kind))
     }
     pub fn put_blob(&self, slot: usize, seq: u32, kind: u32, data: &[u8]) -> io::Result<()> {
         if data.len() > crate::MAX_STATE {
@@ -225,6 +231,8 @@ mod tests {
             frames: 8,
             channels: 2,
             chain: vec![crate::Plugin {
+                bus: 0,
+                expected_latency: None,
                 path: std::env::current_exe().unwrap(),
                 id: "test".into(),
             }],

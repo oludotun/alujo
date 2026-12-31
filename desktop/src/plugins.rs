@@ -155,13 +155,36 @@ fn open(
     root: &Path,
     rate: u32,
     d: &Device,
+    frames: usize,
+    mode: Mode,
 ) -> io::Result<(Host, Vec<Parameter>, bool)> {
+    let (plugin, events, supported) = resolve(db, d)?;
+    let mut host = Host::start(
+        &helper()?,
+        Plan {
+            rate,
+            frames,
+            channels: 2,
+            chain: vec![plugin],
+        },
+        mode,
+        TIMEOUT,
+    )?;
+    if let Some(key) = &d.plugin.as_ref().unwrap().state {
+        host.restore(&state(root, key)?)?
+    }
+    Ok((host, events, supported))
+}
+fn resolve(db: &Catalog, d: &Device) -> io::Result<(Plugin, Vec<Parameter>, bool)> {
     let r = d
         .plugin
         .as_ref()
         .ok_or_else(|| io::Error::other("Missing identity"))?;
     let (e, info) =
         find(db, r).ok_or_else(|| io::Error::other("Scan the original plugin version"))?;
+    if info.instrument != r.instrument || r.bus as usize >= info.outputs {
+        return Err(io::Error::other("Rescan the original plugin layout"));
+    }
     // A rescan can discover the same approved binary at a new path.
     let path = std::iter::once(e)
         .chain(db.values().filter(|other| {
@@ -192,30 +215,26 @@ fn open(
             value,
         })
     }
-    let mut host = Host::start(
-        &helper()?,
-        Plan {
-            rate,
-            frames: N,
-            channels: 2,
-            chain: vec![Plugin {
-                path,
-                id: r.id.clone(),
-            }],
+    Ok((
+        Plugin {
+            bus: r.bus as usize,
+            expected_latency: Some(d.latency),
+            path,
+            id: r.id.clone(),
         },
-        Mode::Direct,
-        TIMEOUT,
-    )?;
-    if let Some(key) = &r.state {
-        host.restore(&state(root, key)?)?
-    }
-    Ok((host, events, info.state))
+        events,
+        info.state,
+    ))
 }
 
 /// Validate the proposed edit in a disposable process. Publish the immutable
 /// state before the journal references it. A failed edit leaves the old state intact.
-pub fn checkpoint(root: &Path, rate: u32, mut d: Device) -> io::Result<Device> {
-    let (mut host, events, supported) = open(&catalog()?, root, rate, &d)?;
+pub fn checkpoint(root: &Path, rate: u32, d: Device) -> io::Result<Device> {
+    edit_plugin(root, rate, d, false)
+}
+pub fn edit_plugin(root: &Path, rate: u32, mut d: Device, editor: bool) -> io::Result<Device> {
+    let db = catalog()?;
+    let (mut host, events, supported) = open(&db, root, rate, &d, N, Mode::Direct)?;
     if host.process(
         &[0.; 2 * N],
         &events,
@@ -224,6 +243,24 @@ pub fn checkpoint(root: &Path, rate: u32, mut d: Device) -> io::Result<Device> {
     )? != Status::Processed
     {
         return Err(io::Error::other("Plugin failed during edit"));
+    }
+    if editor {
+        let changes = host.editor().map_err(|_| {
+            io::Error::other("Editor unavailable or stopped. Use the parameter controls.")
+        })?;
+        for (id, v) in changes {
+            d.params.insert(id.to_string(), v);
+        }
+        let (_, events, _) = resolve(&db, &d)?;
+        if host.process(
+            &[0.; 2 * N],
+            &events,
+            &mut [0.; 2 * N],
+            Instant::now() + TIMEOUT,
+        )? != Status::Processed
+        {
+            return Err(io::Error::other("Could not apply editor changes"));
+        }
     }
     if supported {
         let data = host.save()?;
@@ -236,35 +273,196 @@ pub fn checkpoint(root: &Path, rate: u32, mut d: Device) -> io::Result<Device> {
     host.close()?;
     Ok(d)
 }
+#[cfg(all(test, windows))]
+mod integration;
+mod print;
+pub mod repeat;
+pub mod sharing;
+pub use print::{freeze, freeze_all, freeze_ops};
 struct Insert {
-    // Exclusively accessed through &mut self on the graph worker. No locking.
     host: Mutex<Host>,
+    initial: Vec<Parameter>,
     events: Vec<Parameter>,
+    notes: Vec<(usize, Parameter)>,
+    held: Vec<engine::PluginNote>,
+    chase: bool,
+    automation: Vec<(u32, engine::AutomationCurve)>,
     failed: Arc<AtomicBool>,
     budget: Duration,
+    printing: bool,
+}
+impl Insert {
+    fn prepare(
+        db: &Catalog,
+        root: &Path,
+        p: &Project,
+        id: &str,
+        d: &Device,
+        failed: Arc<AtomicBool>,
+        printing: bool,
+    ) -> io::Result<Self> {
+        let frames = if printing { 512 } else { N };
+        let mode = if d.buffered && !printing {
+            Mode::Buffered
+        } else {
+            Mode::Direct
+        };
+        let (host, mut initial, _) = open(db, root, p.sample_rate, d, frames, mode)?;
+        let mut automation = vec![];
+        let (_, info) = find(db, d.plugin.as_ref().unwrap()).unwrap();
+        let map = p.tempo_map().map_err(io::Error::other)?;
+        for lane in engine::device_lanes(p, &map, id) {
+            let param = info
+                .params
+                .iter()
+                .find(|x| x.id.to_string() == lane.key)
+                .ok_or_else(|| io::Error::other("Missing automated parameter"))?;
+            if !lane
+                .anchors()
+                .iter()
+                .all(|(_, v)| (param.min..=param.max).contains(v))
+            {
+                return Err(io::Error::other("Automation outside parameter range"));
+            }
+            initial.retain(|e| e.id != param.id);
+            automation.push((param.id, lane))
+        }
+        Ok(Self {
+            notes: vec![],
+            held: vec![],
+            chase: true,
+            host: Mutex::new(host),
+            initial,
+            events: Vec::with_capacity(MAX_EVENTS),
+            automation,
+            failed,
+            printing,
+            budget: if printing {
+                TIMEOUT
+            } else {
+                Duration::from_secs_f64(N as f64 / p.sample_rate as f64)
+            },
+        })
+    }
+    fn schedule(&mut self, first: i64, n: usize) -> bool {
+        self.events.clear();
+        self.events.extend_from_slice(&self.initial);
+        for (id, lane) in &self.automation {
+            let mut add = |offset: usize, value: f64| {
+                if self.events.len() >= MAX_EVENTS {
+                    return false;
+                }
+                self.events.push(Parameter {
+                    stage: 0,
+                    frame: offset as u32,
+                    id: *id,
+                    value,
+                });
+                true
+            };
+            // Preserve exact anchor offsets, interpolate sustained ramps at the DSP quantum.
+            for offset in (0..n).step_by(64) {
+                let at = (first + offset as i64).max(0) as usize;
+                if !add(offset, lane.value(at)) {
+                    return false;
+                }
+            }
+            let points = lane.anchors();
+            for &(at, value) in &points[points.partition_point(|(t, _)| (*t as i64) < first)..] {
+                let offset = (at as i64 - first) as usize;
+                if offset >= n {
+                    break;
+                }
+                if !offset.is_multiple_of(64) && !add(offset, value) {
+                    return false;
+                }
+            }
+        }
+        if self.chase && first + n as i64 > 0 {
+            self.chase = false;
+            if first > 0 {
+                for (voice, note) in self.held.iter().enumerate() {
+                    if note.start < first as usize && note.end > first as usize {
+                        if self.events.len() == MAX_EVENTS {
+                            return false;
+                        }
+                        self.events.push(Parameter::note(
+                            0,
+                            note.key,
+                            true,
+                            note.velocity,
+                            voice as u32,
+                        ));
+                    }
+                }
+            }
+        }
+        for &(at, mut event) in
+            &self.notes[self.notes.partition_point(|(at, _)| (*at as i64) < first)..]
+        {
+            let offset = (at as i64 - first) as usize;
+            if offset >= n {
+                break;
+            }
+            if self.events.len() == MAX_EVENTS {
+                return false;
+            }
+            event.frame = offset as u32;
+            self.events.push(event)
+        }
+        self.events
+            .sort_unstable_by_key(|e| (e.frame, e.id, e.as_note().is_some_and(|n| n.1)));
+        true
+    }
 }
 impl engine::ExternalInsert for Insert {
-    fn process(&mut self, samples: &mut [Stereo]) {
-        let mut input = [0.; 2 * N];
-        let mut output = [0.; 2 * N];
+    fn notes(&mut self, notes: &[engine::PluginNote]) {
+        self.held = notes.to_vec();
+        for (voice, note) in notes.iter().enumerate() {
+            self.notes.push((
+                note.start,
+                Parameter::note(0, note.key, true, note.velocity, voice as u32),
+            ));
+            self.notes.push((
+                note.end,
+                Parameter::note(0, note.key, false, note.release, voice as u32),
+            ));
+        }
+        self.notes.sort_by_key(|(at, _)| *at)
+    }
+    fn process(&mut self, first: i64, samples: &mut [Stereo]) -> bool {
+        let n = samples.len();
+        let mut input = [0.; 1024];
+        let mut output = [0.; 1024];
+        if !self.schedule(first, n) {
+            self.failed.store(true, Relaxed);
+            samples.fill([0.; 2]);
+            return !self.printing;
+        }
         for (i, [l, r]) in samples.iter().copied().enumerate() {
             input[i] = l;
-            input[i + N] = r
+            input[i + n] = r
         }
         let outcome = self.host.get_mut().unwrap().process(
-            &input,
+            &input[..2 * n],
             &self.events,
-            &mut output,
+            &mut output[..2 * n],
             Instant::now() + self.budget,
         );
         match outcome {
-            Ok(Status::Processed) => self.events.clear(),
-            Ok(Status::Missed(_)) => {}
-            _ => self.failed.store(true, Relaxed),
+            Ok(Status::Processed | Status::Priming) => self.initial.clear(),
+            Ok(Status::Missed(_)) if !self.printing => {}
+            _ => {
+                self.failed.store(true, Relaxed);
+                if self.printing {
+                    return false;
+                }
+            }
         }
         for (i, pair) in samples.iter_mut().enumerate() {
-            *pair = [output[i], output[i + N]]
+            *pair = [output[i], output[i + n]]
         }
+        true
     }
 }
 #[derive(Clone, Default)]
@@ -293,6 +491,8 @@ pub fn graph(
         .map_err(|e| e.to_string());
     }
     let db = catalog().unwrap_or_default();
+    let runs = sharing::Sharing::load().runs(p, &db);
+    let mut skip = std::collections::BTreeSet::new();
     let live = engine::Live::hosted(
         p,
         root,
@@ -302,21 +502,34 @@ pub fn graph(
             range
         },
         cursor,
-        |_, d| {
+        |id, d| {
             let r = d.plugin.as_ref()?;
             let failed = Arc::new(AtomicBool::new(false));
-            match open(&db, root, p.sample_rate, d) {
-                Ok((host, events, _)) => {
+            if skip.contains(id) {
+                return None;
+            }
+            // A missing stage must not disable its neighbours. Fall back to individual hosts.
+            if let Some(ids) = runs.get(id)
+                && let Ok(insert) = sharing::grouped(&db, root, p, ids, failed.clone(), &mut skip)
+            {
+                let names = ids
+                    .iter()
+                    .map(|s| p.devices[s].plugin.as_ref().unwrap().name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                warnings.0.push((
+                    failed,
+                    format!("Group stopped responding ({names}). Restart in Devices.").into(),
+                ));
+                return Some(Box::new(insert));
+            }
+            match Insert::prepare(&db, root, p, id, d, failed.clone(), false) {
+                Ok(insert) => {
                     warnings.0.push((
                         failed.clone(),
                         format!("{} stopped responding. Restart in Devices.", r.name).into(),
                     ));
-                    Some(Box::new(Insert {
-                        host: Mutex::new(host),
-                        events,
-                        failed,
-                        budget: Duration::from_secs_f64(N as f64 / p.sample_rate as f64),
-                    }))
+                    Some(Box::new(insert))
                 }
                 Err(e) => {
                     failed.store(true, Relaxed);
@@ -384,6 +597,8 @@ mod tests {
             let d = Device {
                 kind: "plugin".into(),
                 plugin: Some(PluginRef {
+                    instrument: false,
+                    bus: 0,
                     format: entry.format.clone(),
                     binary: entry.hash.clone(),
                     id: info.id.clone(),
@@ -441,7 +656,40 @@ mod tests {
                 assert!(checkpoint(&root, 48000, d.clone()).is_err());
                 fs::write(path, bytes).unwrap();
             }
+            let mut pair = s.project.clone();
+            pair.master.push("dev_extra".into());
+            pair.devices.insert("dev_extra".into(), d.clone());
+            let grouped = sharing::Sharing::default().runs(&pair, &db);
+            assert_eq!(grouped.len(), 1);
+            let stacked = render(&pair, false);
+            assert!(
+                wet.iter()
+                    .flatten()
+                    .zip(stacked.iter().flatten())
+                    .all(|(x, y)| *y == *x * 0.25)
+            );
+            let printed = freeze_all(&root, &s.project).unwrap();
+            let ops = freeze_ops(&s.project, &printed);
+            assert_eq!(ops.len(), 1);
+            s.apply(json!(ops), false).unwrap();
+            assert_eq!(render(&s.project, false), wet);
+            let settings = alujo_studio::export::Settings {
+                verified: true,
+                ..Default::default()
+            };
+            alujo_studio::export::export(&s, &settings, None).unwrap();
+            let mut stale = printed.clone();
+            stale.seed += 1;
+            assert!(engine::render(&stale, &root, false).is_err());
+            drop(s);
             fs::write(&file, b"changed binary").unwrap();
+            assert!(alujo_studio::export::verify(&root.join("receipt.json")).is_ok());
+            let mut s = Store::open(&root, true).unwrap();
+            assert_eq!(render(&s.project, false), wet);
+            let key = &s.project.devices["dev_fx"].frozen.as_ref().unwrap().pcm;
+            fs::write(root.join(format!("assets/{key}.freeze")), b"truncated").unwrap();
+            assert!(engine::render(&s.project, &root, false).is_err());
+            s.apply(json!([{"op":"history.undo"}]), false).unwrap();
             assert_eq!(render(&s.project, true), dry);
             assert_eq!(s.project.devices["dev_fx"], d);
             let relocated = dir.join(format!("relocated.{}", entry.format));

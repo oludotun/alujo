@@ -13,6 +13,7 @@ use std::{
 };
 use vst3::{Class, ComPtr, ComRef, ComWrapper, Interface, Steinberg::Vst::*, Steinberg::*};
 mod changes;
+mod notes;
 mod stream;
 
 pub fn matches(p: &Plugin) -> bool {
@@ -108,6 +109,9 @@ impl Module {
                         version,
                         params: vec![],
                         state: false,
+                        instrument: false,
+                        latency: 0,
+                        outputs: 1,
                     },
                 ))
             }
@@ -127,17 +131,29 @@ impl Module {
     }
 }
 
-struct Application(std::sync::atomic::AtomicBool);
+struct Application(
+    std::sync::atomic::AtomicBool,
+    std::sync::Mutex<std::collections::BTreeMap<u32, f64>>,
+);
 impl IComponentHandlerTrait for Application {
-    // The desktop currently owns all gestures. Refuse edits from a plugin UI.
     unsafe fn beginEdit(&self, _id: u32) -> tresult {
-        kResultFalse
+        kResultOk
     }
-    unsafe fn performEdit(&self, _id: u32, _value: f64) -> tresult {
-        kResultFalse
+    unsafe fn performEdit(&self, id: u32, value: f64) -> tresult {
+        if !(0.0..=1.0).contains(&value) {
+            return kResultFalse;
+        }
+        let Ok(mut edits) = self.1.lock() else {
+            return kResultFalse;
+        };
+        if edits.len() >= MAX_EVENTS && !edits.contains_key(&id) {
+            return kResultFalse;
+        }
+        edits.insert(id, value);
+        kResultOk
     }
     unsafe fn endEdit(&self, _id: u32) -> tresult {
-        kResultFalse
+        kResultOk
     }
     unsafe fn restartComponent(&self, _flags: i32) -> tresult {
         self.0.store(true, std::sync::atomic::Ordering::Release);
@@ -173,6 +189,10 @@ impl IHostApplicationTrait for Application {
 }
 
 struct Instance {
+    instrument: bool,
+    outputs: usize,
+    bus: usize,
+    buffers: Vec<f32>,
     processor: ComPtr<IAudioProcessor>,
     controller: Option<ComPtr<IEditController>>,
     component: ComPtr<IComponent>,
@@ -210,7 +230,7 @@ impl Drop for Instance {
     }
 }
 impl Instance {
-    fn start(module: Rc<Module>, id: TUID, plan: &Plan) -> io::Result<Self> {
+    fn start(module: Rc<Module>, id: TUID, plan: &Plan, p: &Plugin) -> io::Result<Self> {
         if plan.channels != 2 {
             return Err(error("VST3 requires stereo"));
         }
@@ -218,7 +238,7 @@ impl Instance {
         let processor = component
             .cast::<IAudioProcessor>()
             .ok_or_else(|| error("missing processor"))?;
-        let app = ComWrapper::new(Application(false.into()));
+        let app = ComWrapper::new(Application(false.into(), Default::default()));
         let context = app
             .to_com_ptr::<IHostApplication>()
             .unwrap()
@@ -228,6 +248,10 @@ impl Instance {
         unsafe {
             check(component.initialize(context))?;
             let mut x = Self {
+                instrument: false,
+                outputs: 1,
+                bus: p.bus,
+                buffers: vec![],
                 processor,
                 component,
                 controller: None,
@@ -275,17 +299,26 @@ impl Instance {
                     })?;
                 }
             }
-            for dir in [0, 1] {
-                if x.component.getBusCount(0, dir) != 1 {
-                    return Err(error("unsupported VST3 bus count"));
+            x.instrument = x.component.getBusCount(0, 0) == 0;
+            x.outputs = x.component.getBusCount(0, 1) as usize;
+            if x.component.getBusCount(0, 0) > 1 || x.outputs > 32 || x.bus >= x.outputs {
+                return Err(error("unsupported VST3 bus layout"));
+            }
+            if x.instrument {
+                if x.component.getBusCount(1, 0) < 1 {
+                    return Err(error("no VST3 note input"));
                 }
+                check(x.component.activateBus(1, 0, 0, 1))?;
             }
             let mut stereo = SpeakerArr::kStereo;
-            let mut output = stereo;
-            check(
-                x.processor
-                    .setBusArrangements(&mut stereo, 1, &mut output, 1),
-            )?;
+            let mut outputs = [stereo; 32];
+            check(x.processor.setBusArrangements(
+                &mut stereo,
+                i32::from(!x.instrument),
+                outputs.as_mut_ptr(),
+                x.outputs as i32,
+            ))?;
+            x.buffers = vec![0.; x.outputs * 2 * plan.frames];
             check(x.processor.canProcessSampleSize(0))?;
             let mut setup = ProcessSetup {
                 processMode: 0,
@@ -294,12 +327,17 @@ impl Instance {
                 sampleRate: plan.rate as f64,
             };
             check(x.processor.setupProcessing(&mut setup))?;
-            for dir in [0, 1] {
-                check(x.component.activateBus(0, dir, 0, 1))?
+            if !x.instrument {
+                check(x.component.activateBus(0, 0, 0, 1))?
+            }
+            for bus in 0..x.outputs {
+                check(x.component.activateBus(0, 1, bus as i32, 1))?
             }
             check(x.component.setActive(1))?;
             x.active = true;
-            if x.processor.getLatencySamples() != 0 {
+            if p.expected_latency
+                .is_some_and(|v| x.processor.getLatencySamples() != v)
+            {
                 return Err(error("uncompensated VST3 latency"));
             }
             let r = x.processor.setProcessing(1);
@@ -311,6 +349,9 @@ impl Instance {
         }
     }
     fn describe(&self, d: &mut Descriptor) -> io::Result<()> {
+        d.instrument = self.instrument;
+        d.outputs = self.outputs;
+        d.latency = unsafe { self.processor.getLatencySamples() };
         d.state = self.save()?.len() > 4;
         let Some(c) = &self.controller else {
             return Ok(());
@@ -324,10 +365,12 @@ impl Instance {
             for i in 0..count {
                 let mut p: ParameterInfo = std::mem::zeroed();
                 check(c.getParameterInfo(i, &mut p))?;
-                if p.flags
-                    & (ParameterInfo_::ParameterFlags_::kIsHidden
-                        | ParameterInfo_::ParameterFlags_::kIsReadOnly)
-                    != 0
+                let program = p.flags & ParameterInfo_::ParameterFlags_::kIsProgramChange != 0;
+                if !program
+                    && p.flags
+                        & (ParameterInfo_::ParameterFlags_::kIsHidden
+                            | ParameterInfo_::ParameterFlags_::kIsReadOnly)
+                        != 0
                 {
                     continue;
                 }
@@ -336,7 +379,40 @@ impl Instance {
                     .iter()
                     .position(|&v| v == 0)
                     .unwrap_or(p.title.len());
+                let text = |value| {
+                    let mut s = [0u16; 128];
+                    if c.getParamStringByValue(p.id, value, &mut s) != kResultOk {
+                        return String::new();
+                    }
+                    String::from_utf16_lossy(
+                        &s[..s.iter().position(|&x| x == 0).unwrap_or(s.len())],
+                    )
+                };
+                let mut programs = vec![];
+                if program && p.stepCount > 0 {
+                    for n in 0..=p.stepCount.min(1023) {
+                        let v = f64::from(n) / f64::from(p.stepCount);
+                        let name = text(v);
+                        programs.push((
+                            if name.is_empty() {
+                                format!("Program {}", n + 1)
+                            } else {
+                                name
+                            },
+                            v,
+                        ));
+                    }
+                }
                 d.params.push(ParamInfo {
+                    programs,
+                    display: text(p.defaultNormalizedValue),
+                    unit: String::from_utf16_lossy(
+                        &p.units[..p
+                            .units
+                            .iter()
+                            .position(|&x| x == 0)
+                            .unwrap_or(p.units.len())],
+                    ),
                     id: p.id,
                     name: String::from_utf16_lossy(&p.title[..end]),
                     min: 0.,
@@ -373,6 +449,52 @@ impl Stage for Instance {
         Ok(())
     }
     fn control(&mut self, kind: u32, data: &[u8]) -> io::Result<Vec<u8>> {
+        if kind == alujo_plugin_bridge::EDITOR {
+            self.app.1.lock().unwrap().clear();
+            let c = self
+                .controller
+                .as_ref()
+                .ok_or_else(|| error("no controller"))?;
+            // SAFETY: the view is owned by this controller session. It detaches
+            // while its parent and the module are both alive.
+            unsafe {
+                let view = ComPtr::from_raw(c.createView(c"editor".as_ptr()))
+                    .ok_or_else(|| error("no VST3 editor"))?;
+                let mut rect: ViewRect = std::mem::zeroed();
+                check(view.getSize(&mut rect))?;
+                let resize = view.canResize() == kResultTrue;
+                let window = super::window::Parent::new(
+                    rect.right.saturating_sub(rect.left),
+                    rect.bottom.saturating_sub(rect.top),
+                    resize,
+                )?;
+                check(view.attached(window.hwnd(), c"HWND".as_ptr()))?;
+                let result = window.run(|w, h| {
+                    if resize && (w != rect.right - rect.left || h != rect.bottom - rect.top) {
+                        rect = ViewRect {
+                            left: 0,
+                            top: 0,
+                            right: w,
+                            bottom: h,
+                        };
+                        view.checkSizeConstraint(&mut rect);
+                        view.onSize(&mut rect);
+                    }
+                    Ok(())
+                });
+                view.removed();
+                result?;
+            }
+            let changes: Vec<_> = self
+                .app
+                .1
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|(&id, &v)| (id, v))
+                .collect();
+            return Ok(serde_json::to_vec(&changes)?);
+        }
         if kind == SAVE {
             return self.save();
         }
@@ -406,9 +528,13 @@ impl Stage for Instance {
         feedback: &mut Vec<Parameter>,
     ) -> io::Result<()> {
         self.service()?;
+        let notes = ComWrapper::new(notes::Notes::new(params, stage));
         let events = ComWrapper::new(changes::Changes::default());
         let replies = ComWrapper::new(changes::Changes::default());
-        for e in params.iter().filter(|p| p.stage == stage) {
+        for e in params
+            .iter()
+            .filter(|p| p.stage == stage && p.as_note().is_none())
+        {
             events.push(e)?;
             if let Some(c) = &self.controller {
                 unsafe {
@@ -429,26 +555,31 @@ impl Stage for Instance {
         };
         scratch.fill(0.);
         let mut src = planes(audio);
-        let mut dst = planes(scratch);
+        self.buffers.fill(0.);
+        let mut dst = [[ptr::null_mut(); 2]; 32];
+        for (pair, block) in dst.iter_mut().zip(self.buffers.chunks_exact_mut(2 * n)) {
+            *pair = planes(block)
+        }
         let mut input = bus(src.as_mut_ptr());
-        let mut output = bus(dst.as_mut_ptr());
+        let mut output: [AudioBusBuffers; 32] = std::array::from_fn(|i| bus(dst[i].as_mut_ptr()));
         let mut block = ProcessData {
             processMode: 0,
             symbolicSampleSize: 0,
             numSamples: n as i32,
-            numInputs: 1,
-            numOutputs: 1,
+            numInputs: i32::from(!self.instrument),
+            numOutputs: self.outputs as i32,
             inputs: &mut input,
-            outputs: &mut output,
+            outputs: output.as_mut_ptr(),
             inputParameterChanges: events.to_com_ptr::<IParameterChanges>().unwrap().as_ptr(),
             outputParameterChanges: replies.to_com_ptr::<IParameterChanges>().unwrap().as_ptr(),
-            inputEvents: ptr::null_mut(),
+            inputEvents: notes.to_com_ptr::<IEventList>().unwrap().as_ptr(),
             outputEvents: ptr::null_mut(),
             processContext: ptr::null_mut(),
         };
         // SAFETY: both wrappers and both independent stereo buffers live through process.
         unsafe { check(self.processor.process(&mut block))? }
         replies.collect(stage, feedback)?;
+        scratch.copy_from_slice(&self.buffers[self.bus * 2 * n..(self.bus + 1) * 2 * n]);
         if scratch.iter().any(|x| !x.is_finite()) {
             return Err(error("invalid VST3 output"));
         }
@@ -460,7 +591,7 @@ pub fn scan(p: &Plugin, plan: &Plan) -> io::Result<Vec<Descriptor>> {
     let module = Module::open(&p.path)?;
     let mut list = vec![];
     for (id, mut d) in module.classes()? {
-        if let Ok(plugin) = Instance::start(module.clone(), id, plan)
+        if let Ok(plugin) = Instance::start(module.clone(), id, plan, p)
             && plugin.describe(&mut d).is_ok()
             && d.valid()
         {
@@ -476,5 +607,5 @@ pub fn load(p: &Plugin, plan: &Plan) -> io::Result<Box<dyn Stage>> {
         .into_iter()
         .find(|(_, d)| d.id == p.id)
         .ok_or_else(|| error("no matching VST3 class"))?;
-    Ok(Box::new(Instance::start(module, id, plan)?))
+    Ok(Box::new(Instance::start(module, id, plan, p)?))
 }

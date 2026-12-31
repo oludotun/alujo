@@ -12,7 +12,7 @@ Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first
 
 The [Phase 3 desktop preview](desktop/README.md#record-standalone-audio-phase-3-preview) adds multi-input take recovery, grouped comping, audio and time edits, warp, retrospective capture and portable project copies. See the [software checks and remaining hardware tests](docs/results/phase3/README.md).
 
-The [Phase 4 desktop preview](desktop/README.md#use-a-third-party-effect) scans and inserts compatible stereo CLAP effects and Windows VST3 effects in isolated processes. [Plugin checks and limits](docs/results/phase4/desktop.md) cover state recall, undo and missing plugins. Active plugins currently block offline export.
+The [Phase 4 desktop preview](desktop/README.md#use-a-third-party-effect) hosts compatible CLAP and Windows VST3 effects and instruments in isolated processes. It supports automation, presets, channel routing, printing and verified export with frozen plugin audio. See the [offline checks and remaining gates](docs/results/phase4/printing.md).
 
 ## Compare the earlier UI prototypes
 

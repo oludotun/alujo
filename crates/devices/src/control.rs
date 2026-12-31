@@ -99,6 +99,9 @@ pub struct Curve {
     points: Vec<(usize, f64)>,
 }
 impl Curve {
+    pub fn anchors(&self) -> &[(usize, f64)] {
+        &self.points
+    }
     pub fn value(&self, time: usize) -> f64 {
         let i = self.points.partition_point(|&(frame, _)| frame <= time);
         let (a, x) = self.points[i.saturating_sub(1)];

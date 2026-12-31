@@ -9,10 +9,11 @@ publish = false
 [dependencies]
 alujo-plugin-bridge = {path="../bridge",version="0.1"}
 clack-host = "=0.2.0"
-clack-extensions = {version="=0.2.0",features=["clack-host","audio-ports","params","state","latency"]}
+clack-extensions = {version="=0.2.0",features=["clack-host","audio-ports","params","state","latency","note-ports","gui"]}
 serde_json = "1"
 
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version="0.61", features=["Win32_UI_WindowsAndMessaging","Win32_Graphics_Gdi","Win32_Foundation"] }
 vst3 = "=0.3.0"
 libloading = "0.8"
 

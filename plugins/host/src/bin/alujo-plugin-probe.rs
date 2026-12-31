@@ -33,6 +33,8 @@ fn main() -> io::Result<()> {
         ));
     }
     let plugin = Plugin {
+        bus: 0,
+        expected_latency: None,
         path: PathBuf::from(&args[0]).canonicalize()?,
         id: args[1]
             .to_str()

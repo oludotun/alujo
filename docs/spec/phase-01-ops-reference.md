@@ -416,9 +416,12 @@ Connect source and destination tracks.
 | `id` | string | — | "^snd_[a-z0-9_]{1,24}$" | allocate ID | `"snd_new"` |
 | `op` | constant | — | "send.create" | required | `"send.create"` |
 | `value` | object | — | — | required | `{"from":"trk_a","gain_db":0.0,"pre":false,"to":"trk_b"}` |
+| `value.before_fx` | boolean | — | — | optional | `null` |
 | `value.from` | string | — | — | required | `"trk_a"` |
 | `value.gain_db` | number | dB | -144…48 | 0.0 | `0.0` |
 | `value.pre` | boolean | — | — | false | `false` |
+| `value.source_pair` | integer | — | 0…∞ | optional | `null` |
+| `value.target_pair` | integer | — | 0…∞ | optional | `null` |
 | `value.to` | string | — | — | required | `"trk_b"` |
 | `version` | constant | — | 1 | 1 | `1` |
 
@@ -435,9 +438,12 @@ Adjust a send.
 | `id` | string | — | "^snd_[a-z0-9_]{1,24}$" | required | `"snd_a"` |
 | `op` | constant | — | "send.update" | required | `"send.update"` |
 | `value` | object | — | — | no overrides | `{"gain_db":-6.0}` |
+| `value.before_fx` | boolean | — | — | unchanged | `null` |
 | `value.from` | string | — | — | unchanged | `""` |
 | `value.gain_db` | number | dB | -144…48 | unchanged | `-6.0` |
 | `value.pre` | boolean | — | — | unchanged | `false` |
+| `value.source_pair` | integer | — | 0…∞ | unchanged | `null` |
+| `value.target_pair` | integer | — | 0…∞ | unchanged | `null` |
 | `value.to` | string | — | — | unchanged | `""` |
 | `version` | constant | — | 1 | 1 | `1` |
 
@@ -976,13 +982,24 @@ Insert in a track or master chain.
 | `op` | constant | — | "device.insert" | required | `"device.insert"` |
 | `track` | string | — | nonempty | required | `"trk_a"` |
 | `value` | object | — | — | record defaults | `{"bypass":false,"kind":"synth","params":{},"preset":null,"regions":[],"sidechain":null}` |
+| `value.buffered` | boolean | — | — | optional | `null` |
 | `value.bypass` | boolean | — | — | false | `false` |
+| `value.frozen` | ["object","null"] | — | — | optional | `null` |
+| `value.frozen.key` | string | MIDI key | 0…127 | "" | `""` |
+| `value.frozen.pcm` | string | — | — | "" | `""` |
 | `value.kind` | string | — | ["synth","drums","sampler","eq","filter","compressor","gate","limiter","delay","reverb","saturator","utility"] | "synth" | `"synth"` |
+| `value.latency` | integer | — | 0…∞ | optional | `null` |
 | `value.params` | object | — | — | {} | `{}` |
+| `value.pins` | ["object","null"] | — | — | optional | `null` |
+| `value.pins.input` | integer | — | 0…∞ | 0 | `0` |
+| `value.pins.mid_side` | boolean | — | — | false | `false` |
+| `value.pins.output` | integer | — | 0…∞ | 0 | `0` |
 | `value.plugin` | ["object","null"] | — | — | optional | `null` |
 | `value.plugin.binary` | string | — | — | "" | `""` |
+| `value.plugin.bus` | integer | — | 0…∞ | optional | `null` |
 | `value.plugin.format` | string | — | — | "" | `""` |
 | `value.plugin.id` | string | — | — | "" | `""` |
+| `value.plugin.instrument` | boolean | — | — | optional | `null` |
 | `value.plugin.name` | string | — | — | "" | `""` |
 | `value.plugin.state` | ["string","null"] | — | — | null | `null` |
 | `value.preset` | ["string","null"] | — | — | null | `null` |
@@ -1031,13 +1048,24 @@ Change device fields. The params map replaces in full.
 | `id` | string | — | "^dev_[a-z0-9_]{1,24}$" | required | `"dev_a"` |
 | `op` | constant | — | "device.update" | required | `"device.update"` |
 | `value` | object | — | — | no overrides | `{"bypass":true}` |
+| `value.buffered` | boolean | — | — | unchanged | `null` |
 | `value.bypass` | boolean | — | — | unchanged | `true` |
+| `value.frozen` | ["object","null"] | — | — | unchanged | `null` |
+| `value.frozen.key` | string | MIDI key | 0…127 | "" | `""` |
+| `value.frozen.pcm` | string | — | — | "" | `""` |
 | `value.kind` | string | — | ["synth","drums","sampler","eq","filter","compressor","gate","limiter","delay","reverb","saturator","utility"] | unchanged | `"synth"` |
+| `value.latency` | integer | — | 0…∞ | unchanged | `null` |
 | `value.params` | object | — | — | unchanged | `{}` |
+| `value.pins` | ["object","null"] | — | — | unchanged | `null` |
+| `value.pins.input` | integer | — | 0…∞ | 0 | `0` |
+| `value.pins.mid_side` | boolean | — | — | false | `false` |
+| `value.pins.output` | integer | — | 0…∞ | 0 | `0` |
 | `value.plugin` | ["object","null"] | — | — | unchanged | `null` |
 | `value.plugin.binary` | string | — | — | "" | `""` |
+| `value.plugin.bus` | integer | — | 0…∞ | optional | `null` |
 | `value.plugin.format` | string | — | — | "" | `""` |
 | `value.plugin.id` | string | — | — | "" | `""` |
+| `value.plugin.instrument` | boolean | — | — | optional | `null` |
 | `value.plugin.name` | string | — | — | "" | `""` |
 | `value.plugin.state` | ["string","null"] | — | — | null | `null` |
 | `value.preset` | ["string","null"] | — | — | unchanged | `null` |
@@ -1116,13 +1144,24 @@ Replace a device while keeping its ID.
 | `id` | string | — | "^dev_[a-z0-9_]{1,24}$" | required | `"dev_a"` |
 | `op` | constant | — | "device.replace" | required | `"device.replace"` |
 | `value` | object | — | — | record defaults | `{"bypass":false,"kind":"eq","params":{},"preset":null,"regions":[],"sidechain":null}` |
+| `value.buffered` | boolean | — | — | optional | `null` |
 | `value.bypass` | boolean | — | — | false | `false` |
+| `value.frozen` | ["object","null"] | — | — | optional | `null` |
+| `value.frozen.key` | string | MIDI key | 0…127 | "" | `""` |
+| `value.frozen.pcm` | string | — | — | "" | `""` |
 | `value.kind` | string | — | ["synth","drums","sampler","eq","filter","compressor","gate","limiter","delay","reverb","saturator","utility"] | "synth" | `"eq"` |
+| `value.latency` | integer | — | 0…∞ | optional | `null` |
 | `value.params` | object | — | — | {} | `{}` |
+| `value.pins` | ["object","null"] | — | — | optional | `null` |
+| `value.pins.input` | integer | — | 0…∞ | 0 | `0` |
+| `value.pins.mid_side` | boolean | — | — | false | `false` |
+| `value.pins.output` | integer | — | 0…∞ | 0 | `0` |
 | `value.plugin` | ["object","null"] | — | — | optional | `null` |
 | `value.plugin.binary` | string | — | — | "" | `""` |
+| `value.plugin.bus` | integer | — | 0…∞ | optional | `null` |
 | `value.plugin.format` | string | — | — | "" | `""` |
 | `value.plugin.id` | string | — | — | "" | `""` |
+| `value.plugin.instrument` | boolean | — | — | optional | `null` |
 | `value.plugin.name` | string | — | — | "" | `""` |
 | `value.plugin.state` | ["string","null"] | — | — | null | `null` |
 | `value.preset` | ["string","null"] | — | — | null | `null` |

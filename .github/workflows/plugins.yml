@@ -4,6 +4,8 @@ on:
     paths: ['plugins/**', 'crates/**', 'lab/fixtures.ps1', 'lab/midcall*.py', 'lab/midcall*.rs', '.github/workflows/plugins.yml']
   pull_request:
     paths: ['plugins/**', 'crates/**', 'lab/fixtures.ps1', 'lab/midcall*.py', 'lab/midcall*.rs', '.github/workflows/plugins.yml']
+  schedule:
+    - cron: "17 3 * * *"
   workflow_dispatch:
 
 permissions:
@@ -16,7 +18,7 @@ jobs:
       matrix:
         os: [windows-2025, ubuntu-24.04, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -31,12 +33,43 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           New-Item -ItemType Directory -Force target | Out-Null
           ./lab/fixtures.ps1
+          cargo build --manifest-path target/fixture-clack/Cargo.toml --release --locked -p clack-plugin-polysynth
+          Copy-Item target/fixture-clack/target/release/clack_plugin_polysynth.dll target/polysynth.clap
+          $env:ALUJO_TEST_SYNTH = "$PWD/target/polysynth.clap"
           $env:ALUJO_TEST_CLAP = "$PWD/target/gain.clap"
           $env:ALUJO_TEST_VST3 = "$PWD/target/gain.vst3"
           $env:ALUJO_TEST_VST_STATE = python plugins/state_fixture.py
           $env:ALUJO_TEST_OFFSETS = python plugins/fixture.py
           $env:ALUJO_TEST_STALLED_CLAP = Join-Path (python lab/midcall_fixtures.py) 'gain.clap'
           cargo test --manifest-path plugins/Cargo.toml --locked --release -p alujo-plugin-host --test gain -- --ignored --nocapture --test-threads=1
+      - name: Generate offline compatibility report
+        if: runner.os == 'Windows' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          cargo build --manifest-path plugins/Cargo.toml --release --locked --workspace
+          cargo build --manifest-path desktop/Cargo.toml --release --locked --bin alujo-desktop
+          $env:ALUJO_TEST_HOST = "$PWD/plugins/target/release/alujo-plugin-host.exe"
+          Copy-Item $env:ALUJO_TEST_HOST desktop/target/release/
+          $env:ALUJO_FIXTURES = (New-Item -ItemType Directory target/trusted).FullName
+          Copy-Item target/gain.clap,target/gain.vst3,target/polysynth.clap target/trusted
+          foreach ($name in 'stable','varies','fails','crash') {
+            $path = python plugins/state_fixture.py --variant $name
+            Copy-Item $path "target/trusted/$name.vst3"
+          }
+          $env:ALUJO_HOME = "$PWD/target/isolated-settings"
+          & ./desktop/target/release/alujo-desktop.exe --plugin-report target/trusted target/compatibility
+          python plugins/check_report.py target/compatibility
+          foreach ($case in 'stress_scanner','portable_instrument') {
+            $env:ALUJO_HOME = "$PWD/target/$case"
+            cargo test --manifest-path desktop/Cargo.toml --locked --release --lib $case -- --ignored
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && runner.os == 'Windows' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
+        with:
+          name: plugin-compatibility
+          path: target/compatibility
+          if-no-files-found: error
   policy:
     runs-on: ubuntu-24.04
     steps:

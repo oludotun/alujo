@@ -122,10 +122,14 @@ def package():
                 print("ASIO SDK 2.3.5  GPL-3.0", file=f)
                 print("ASIO is a registered trademark of Steinberg Media Technologies GmbH", file=f)
                 print("SDK source", SDK[0], file=f)
-        for path in (*BASE.glob("*.md"), BASE.parent / "docs/results/phase2/piano.md"):
+        for path in (*BASE.glob("*.md"), BASE.parent / "docs/results/phase2/piano.md",
+                     BASE.parent / "docs/results/phase4/printing.md"):
             guide = path.read_text(encoding="utf-8")
             guide = guide.replace("../docs/results/phase2/piano.md", "piano.md")
-            for prefix in ("../../../desktop/", "../../spec/", "../.github/"):
+            guide = guide.replace("../docs/results/phase4/printing.md", "printing.md")
+            if path.name == "printing.md":
+                guide = guide.replace("](desktop.md)", "](https://github.com/oludotun/alujo/blob/main/docs/results/phase4/desktop.md)")
+            for prefix in ("../../../desktop/", "../../spec/", "../.github/", "../../../plugins/", "../../../.github/"):
                 if f"]({prefix}" not in guide:
                     continue
                 repo_path = (path.parent / prefix).resolve().relative_to(BASE.parent)

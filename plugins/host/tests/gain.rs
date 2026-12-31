@@ -20,6 +20,8 @@ fn plan(env: &str, frames: usize, count: usize) -> Plan {
         channels: 2,
         chain: vec![
             Plugin {
+                bus: 0,
+                expected_latency: None,
                 path,
                 id: "org.rust-audio.clack.gain".into()
             };
@@ -301,4 +303,32 @@ fn vst3_exact_class_gain_and_invalid_class() {
         assert!(output.iter().all(|x| *x == 0.75 * value as f32))
     }
     h.close().unwrap()
+}
+
+#[test]
+#[ignore = "requires ALUJO_TEST_SYNTH"]
+fn polysynth_note_offsets_and_release() {
+    let mut p = plan("ALUJO_TEST_SYNTH", 128, 1);
+    let list = Host::scan(Path::new(EXE), &p.chain[0].path).unwrap();
+    assert!(list[0].instrument);
+    p.chain[0].id = list[0].id.clone();
+    let mut host = Host::start(Path::new(EXE), p, Mode::Direct, LOAD).unwrap();
+    let mut out = [0.; 256];
+    let mut play = |events: &[Parameter]| {
+        assert_eq!(
+            host.process(&[0.; 256], events, &mut out, Instant::now() + WAIT)
+                .unwrap(),
+            Status::Processed
+        );
+        assert_eq!(out[..128], out[128..]);
+        out
+    };
+    let start = play(&[Parameter::note(29, 60, true, 0.6, 1)]);
+    assert!(start[..29].iter().all(|x| *x == 0.));
+    assert!(start[29..128].iter().any(|x| x.abs() > 0.00001));
+    play(&[Parameter::note(15, 60, false, 0., 1)]);
+    for _ in 0..800 {
+        play(&[]);
+    }
+    assert!(play(&[]).iter().all(|x| x.abs() < 1e-5));
 }

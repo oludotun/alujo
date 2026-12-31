@@ -24,7 +24,7 @@ pub const MAX_FRAMES: usize = 4096;
 pub const MAX_CHANNELS: usize = 64;
 pub const MAX_STATE: usize = 1024 * 1024;
 pub const SCAN: &str = "@alujo.scan";
-pub use wire::{DESCRIBE, RESTORE, SAVE};
+pub use wire::{DESCRIBE, EDITOR, RESTORE, RESTORE_STAGE, SAVE};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Descriptor {
     pub id: String,
@@ -33,6 +33,12 @@ pub struct Descriptor {
     pub version: String,
     pub params: Vec<ParamInfo>,
     pub state: bool,
+    #[serde(default)]
+    pub instrument: bool,
+    #[serde(default)]
+    pub latency: u32,
+    #[serde(default = "one")]
+    pub outputs: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParamInfo {
@@ -42,11 +48,22 @@ pub struct ParamInfo {
     pub max: f64,
     pub default: f64,
     pub step: f64,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub unit: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub display: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<(String, f64)>,
+}
+fn one() -> usize {
+    1
 }
 impl Descriptor {
     pub fn valid(&self) -> bool {
         let mut ids = std::collections::BTreeSet::new();
-        !self.id.is_empty()
+        self.latency <= 384000
+            && (1..=32).contains(&self.outputs)
+            && !self.id.is_empty()
             && self.id != SCAN
             && !self.id.contains(char::is_control)
             && self.id.len() <= 1024
@@ -57,6 +74,12 @@ impl Descriptor {
                 ids.insert(p.id)
                     && p.id != u32::MAX
                     && p.name.len() <= 1024
+                    && p.unit.len() <= 512
+                    && p.display.len() <= 512
+                    && p.programs.len() <= 1024
+                    && p.programs
+                        .iter()
+                        .all(|(title, v)| title.len() <= 512 && (p.min..=p.max).contains(v))
                     && p.min.is_finite()
                     && p.max.is_finite()
                     && p.min < p.max
@@ -71,6 +94,10 @@ pub const MAX_EVENTS: usize = 256;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Plugin {
+    #[serde(default)]
+    pub bus: usize,
+    #[serde(default)]
+    pub expected_latency: Option<u32>,
     pub path: PathBuf,
     pub id: String,
 }
@@ -91,7 +118,8 @@ impl Plan {
             || !(1..=MAX_CHANNELS).contains(&self.channels)
             || !(1..=100).contains(&self.chain.len())
             || self.chain.iter().any(|p| {
-                !p.path.is_absolute()
+                p.bus >= 32
+                    || !p.path.is_absolute()
                     || p.path.to_str().is_none_or(|s| s.contains('\0'))
                     || p.id.is_empty()
                     || p.id.len() > 1024
@@ -127,13 +155,44 @@ pub struct Parameter {
     pub value: f64,
 }
 
+impl Parameter {
+    /// The invalid parameter ID tags a compact note. All 48 payload bits
+    /// are exact integers in binary64 (key, gate, velocity and note ID).
+    pub fn note(frame: u32, key: u8, on: bool, velocity: f64, voice: u32) -> Self {
+        let bits = u64::from(key & 127)
+            | (u64::from(on) << 7)
+            | (u64::from((velocity * 65535. + 0.5) as u16) << 8)
+            | (u64::from(voice & 0xffffff) << 24);
+        Self {
+            stage: 0,
+            frame,
+            id: u32::MAX,
+            value: bits as f64,
+        }
+    }
+    pub fn as_note(&self) -> Option<(u8, bool, f64, u32)> {
+        if self.id != u32::MAX
+            || !(0.0..281474976710656.).contains(&self.value)
+            || (self.value as u64) as f64 != self.value
+        {
+            return None;
+        }
+        let bits = self.value as u64;
+        Some((
+            (bits & 127) as u8,
+            bits & 128 != 0,
+            ((bits >> 8) & 65535) as f64 / 65535.,
+            (bits >> 24) as u32,
+        ))
+    }
+}
 fn valid_events(events: &[Parameter], frames: usize, stages: usize) -> bool {
     events.len() <= MAX_EVENTS
         && events.windows(2).all(|pair| pair[0].frame <= pair[1].frame)
         && events.iter().all(|e| {
             (e.frame as usize) < frames
                 && (e.stage as usize) < stages
-                && e.id != u32::MAX
+                && (e.id != u32::MAX || e.as_note().is_some())
                 && e.value.is_finite()
         })
 }

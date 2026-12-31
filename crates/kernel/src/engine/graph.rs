@@ -44,36 +44,52 @@ struct Edge {
     kind: Route,
 }
 struct Input {
+    from_pair: usize,
+    to_pair: usize,
+    before_fx: bool,
     slot: usize,
     pre: bool,
     delay: Delay,
     gain: f64,
 }
-/// A live-only processor supplied by the desktop. Never invoked from
+/// A worker processor for playback or printing a freeze. Never invoked from
 /// deterministic export or the hardware callback.
 pub trait ExternalInsert: std::marker::Send + Sync {
-    fn process(&mut self, samples: &mut [Stereo]);
+    fn notes(&mut self, _notes: &[PluginNote]) {}
+    fn process(&mut self, first: i64, samples: &mut [Stereo]) -> bool;
 }
 struct External {
     processor: Option<Box<dyn ExternalInsert>>,
-    samples: [Stereo; fx::EXTERNAL_FRAMES],
+    samples: Vec<Stereo>,
+    missing: Delay,
     used: usize,
 }
 impl External {
-    fn exchange(&mut self, frames: &mut Block) {
+    fn exchange(&mut self, first: i64, frames: &mut Block) -> bool {
         // Two native blocks form a desktop period. The preceding period
         // is returned in order, with its delay included in the graph.
         frames.swap_with_slice(&mut self.samples[self.used..self.used + BLOCK]);
         self.used += BLOCK;
         if self.used == self.samples.len() {
             if let Some(processor) = &mut self.processor {
-                processor.process(&mut self.samples)
+                if !processor.process(first + BLOCK as i64 - self.used as i64, &mut self.samples) {
+                    return false;
+                }
+            } else if !self.missing.is_empty() {
+                for x in &mut self.samples {
+                    *x = self.missing.process(*x)
+                }
             }
             self.used = 0;
         }
+        true
     }
 }
 struct Insert {
+    parallel_delay: Vec<Delay>,
+    frozen: Option<Vec<Stereo>>,
+    capture: Option<Vec<Stereo>>,
+    output_delay: usize,
     external: Option<Box<External>>,
     id: String,
     side: Option<Input>,
@@ -151,6 +167,7 @@ struct Override {
     pan_right: bool,
 }
 struct Node {
+    pairs: usize,
     backend: alujo_dsp::simd::Backend,
     id: String,
     slot: usize,
@@ -182,12 +199,16 @@ struct Node {
 }
 #[derive(Clone)]
 struct Scratch {
+    dry: Block,
+    aux: Vec<[Block; 2]>,
     pre: Block,
     post: Block,
 }
 impl Default for Scratch {
     fn default() -> Self {
         Self {
+            dry: [[0.; 2]; BLOCK],
+            aux: vec![],
             pre: [[0.; 2]; BLOCK],
             post: [[0.; 2]; BLOCK],
         }
@@ -253,9 +274,30 @@ impl Node {
                 }
             }
             meter.source(&self.id);
+            for pair in &mut temp.aux[..self.pairs - 1] {
+                pair[0].fill([0.; 2])
+            }
             for input in &mut self.inputs {
                 let slot = &buffers[input.slot][block];
-                let src = if input.pre { &slot.pre } else { &slot.post };
+                let src = if input.before_fx {
+                    &slot.dry
+                } else if input.from_pair > 0 {
+                    &slot.aux[input.from_pair - 1][usize::from(!input.pre)]
+                } else if input.pre {
+                    &slot.pre
+                } else {
+                    &slot.post
+                };
+                if input.to_pair != 0 {
+                    let dst = &mut temp.aux[input.to_pair - 1][0];
+                    for (out, x) in dst.iter_mut().zip(src) {
+                        let v = input.delay.process(*x);
+                        for c in 0..2 {
+                            out[c] += (v[c] as f64 * input.gain) as f32
+                        }
+                    }
+                    continue;
+                }
                 if input.delay.is_empty() {
                     self.backend.accumulate_stereo(&mut sum, src, input.gain);
                 } else {
@@ -277,15 +319,75 @@ impl Node {
                 }
                 temp.pre[j] = x;
             }
+            temp.dry = temp.pre;
             for insert in &mut self.chain {
-                meter.begin(&insert.id);
-                if let Some(external) = &mut insert.external {
-                    external.exchange(&mut temp.pre);
-                    meter.insert(&insert.id);
-                    continue;
+                let (source, destination, ms) =
+                    insert.device.pins.as_ref().map_or((0, 0, false), |p| {
+                        (p.input as usize, p.output as usize, p.mid_side)
+                    });
+                let routed = self.pairs > 1 || ms;
+                let mut original = if routed { temp.pre } else { [[0.; 2]; BLOCK] };
+                if source != 0 {
+                    temp.pre = temp.aux[source - 1][0]
                 }
-                for (j, x) in temp.pre.iter_mut().enumerate() {
-                    *x = insert.process(start + j, *x, buffers, block * BLOCK + j);
+                if ms {
+                    for x in &mut temp.pre {
+                        *x = [(x[0] + x[1]) * 0.5, (x[0] - x[1]) * 0.5]
+                    }
+                }
+                meter.begin(&insert.id);
+                if let Some(frozen) = &insert.frozen {
+                    for (j, x) in temp.pre.iter_mut().enumerate() {
+                        *x = (start + j)
+                            .checked_sub(insert.output_delay)
+                            .and_then(|t| frozen.get(t))
+                            .copied()
+                            .unwrap_or_default();
+                    }
+                } else if let Some(external) = &mut insert.external {
+                    if !external.exchange(start as i64 - insert.time_offset as i64, &mut temp.pre) {
+                        return Err(Fault {
+                            slot: self.slot,
+                            frame: start,
+                        });
+                    }
+                } else {
+                    for (j, x) in temp.pre.iter_mut().enumerate() {
+                        *x = insert.process(start + j, *x, buffers, block * BLOCK + j);
+                    }
+                }
+                if let Some(capture) = &mut insert.capture {
+                    for (j, x) in temp.pre.iter().enumerate() {
+                        if let Some(i) = (start + j).checked_sub(insert.output_delay)
+                            && let Some(dst) = capture.get_mut(i)
+                        {
+                            *dst = *x
+                        }
+                    }
+                }
+                if ms {
+                    for x in &mut temp.pre {
+                        *x = [x[0] + x[1], x[0] - x[1]]
+                    }
+                }
+                if destination != 0 {
+                    temp.aux[destination - 1][0] = temp.pre;
+                    std::mem::swap(&mut temp.pre, &mut original);
+                }
+                if !insert.parallel_delay.is_empty() {
+                    for (index, delay) in insert.parallel_delay.iter_mut().enumerate() {
+                        if index == destination {
+                            continue;
+                        }
+                        let block = if index == 0 {
+                            &mut temp.pre
+                        } else {
+                            &mut temp.aux[index - 1][0]
+                        };
+                        for x in block {
+                            *x = delay.process(*x)
+                        }
+                    }
                 }
                 meter.insert(&insert.id);
             }
@@ -317,6 +419,16 @@ impl Node {
                 if self.smooth > 0 {
                     self.gain = self.gain.interpolate(self.target, 1. / self.smooth as f64);
                     self.smooth -= 1;
+                }
+                for pair in &mut temp.aux[..self.pairs - 1] {
+                    pair[0][j] = pair[0][j].map(|v| v * self.mute_gain as f32);
+                    pair[1][j] = self.gain.process(pair[0][j]);
+                    if !pair[1][j].iter().all(|v| v.is_finite()) {
+                        return Err(Fault {
+                            slot: self.slot,
+                            frame: time,
+                        });
+                    }
                 }
                 let out = self.gain.process(x);
                 if !self.automation.is_empty() && frame >= self.output_delay {
@@ -471,7 +583,7 @@ impl Graph {
         stems: bool,
         quick: Option<[i64; 2]>,
     ) -> Result<Self> {
-        Self::compile_mode(p, root, stems, quick, false, None)
+        Self::compile_mode(p, root, stems, quick, false, None, false)
     }
     fn compile_mode(
         p: &Project,
@@ -480,16 +592,16 @@ impl Graph {
         quick: Option<[i64; 2]>,
         live: bool,
         direct: Option<usize>,
+        printing: bool,
     ) -> Result<Self> {
         let _fp = AudioFp::enter();
         p.validate()?;
-        if !live && p.devices.values().any(|d| d.plugin.is_some() && !d.bypass) {
-            return Err(Error::new(
-                "E_IN_USE",
-                "devices",
-                "Bypass live plugins before offline rendering. Verified plugin freeze is unavailable.",
-            ));
-        }
+        let freeze_key = p
+            .devices
+            .values()
+            .any(|d| d.frozen.is_some())
+            .then(|| p.freeze_key());
+        let mut freeze_budget = 125_000_000usize;
         let rate = p.sample_rate as f64;
         let map = p.tempo_map()?;
         let [lo, hi] = quick.unwrap_or([0, p.end_tick()]);
@@ -586,6 +698,7 @@ impl Graph {
             Ok(data)
         };
         let mut occupied = Vec::new();
+        let mut dry_delays = Map::new();
         let mut locations: Map<(usize, usize)> = Map::new();
         let backend = alujo_dsp::simd::Backend::native();
         let mut nodes = vec![];
@@ -606,11 +719,18 @@ impl Graph {
                 if !listen.carries(&id, edge) {
                     continue;
                 }
-                let (slot, time) = locations[&edge.from];
+                let (slot, mut time) = locations[&edge.from];
+                let (mut from_pair, mut to_pair, mut before_fx) = (0, 0, false);
                 let (gain, pre) = match &edge.kind {
                     Route::Main => (1., false),
                     Route::Send(key) => {
                         let s = &p.sends[key];
+                        from_pair = s.source_pair as usize;
+                        to_pair = s.target_pair as usize;
+                        before_fx = s.before_fx;
+                        if before_fx {
+                            time = dry_delays[&edge.from]
+                        }
                         (db(s.gain_db), s.pre)
                     }
                     Route::Side(key) => {
@@ -620,6 +740,9 @@ impl Graph {
                 };
                 reserve(input_delay - time)?;
                 inputs.push(Input {
+                    from_pair,
+                    to_pair,
+                    before_fx,
                     slot,
                     pre,
                     gain,
@@ -628,9 +751,21 @@ impl Graph {
             }
             let track = p.tracks.get(&id);
             let ids = track.map_or(&p.master, |t| &t.chain);
+            let pairs = track.map_or(1, |t| t.channels as usize / 2);
             let mut chain = Vec::new();
             let mut output_delay = input_delay;
-            for key in ids {
+            let last = ids.iter().rposition(|id| {
+                let d = &p.devices[id];
+                !d.bypass
+                    && d.frozen
+                        .as_ref()
+                        .is_some_and(|f| Some(&f.key) == freeze_key.as_ref())
+            });
+            for (pos, key) in ids.iter().enumerate().skip(if pairs == 1 {
+                last.unwrap_or_default()
+            } else {
+                0
+            }) {
                 let d = &p.devices[key];
                 if d.bypass || matches!(d.kind.as_str(), "synth" | "sampler" | "drums") {
                     continue;
@@ -639,6 +774,9 @@ impl Graph {
                     reserve(output_delay - time)?;
                 }
                 let side = sides.get(key).map(|&(slot, time)| Input {
+                    from_pair: 0,
+                    to_pair: 0,
+                    before_fx: false,
                     slot,
                     pre: false,
                     gain: 1.,
@@ -660,14 +798,55 @@ impl Graph {
                 if synced || !automation.is_empty() {
                     fx.enable_automation()
                 }
+                let frozen = if Some(pos) == last
+                    || (pairs > 1
+                        && d.frozen
+                            .as_ref()
+                            .is_some_and(|f| Some(&f.key) == freeze_key.as_ref()))
+                {
+                    let f = d.frozen.as_ref().unwrap();
+                    let length = frame(p.end_tick());
+                    freeze_budget = freeze_budget.checked_sub(length).ok_or_else(|| {
+                        Error::new("E_RANGE", key, "Freeze storage budget exceeded")
+                    })?;
+                    Some(read_freeze(root, &f.pcm, length)?)
+                } else {
+                    None
+                };
+                if !live && !printing && d.plugin.is_some() && frozen.is_none() {
+                    return Err(Error::new(
+                        "E_IN_USE",
+                        key,
+                        "Freeze the active or outdated plugin before deterministic rendering",
+                    ));
+                }
+                let period = if printing { 512 } else { fx::EXTERNAL_FRAMES };
+                let delay = if frozen.is_some() {
+                    0
+                } else if d.plugin.is_some() && printing {
+                    period + d.latency as usize
+                } else {
+                    fx::latency(d, rate)
+                };
+                let parallel_delay = if pairs > 1 && delay > 0 {
+                    reserve(pairs * delay)?;
+                    (0..pairs).map(|_| Delay::new(delay)).collect()
+                } else {
+                    vec![]
+                };
                 chain.push(Insert {
-                    external: d.plugin.as_ref().map(|_| {
+                    parallel_delay,
+                    output_delay: output_delay + delay,
+                    capture: None,
+                    external: d.plugin.as_ref().filter(|_| frozen.is_none()).map(|_| {
                         Box::new(External {
                             processor: None,
-                            samples: [[0.; 2]; fx::EXTERNAL_FRAMES],
+                            samples: vec![[0.; 2]; period],
+                            missing: Delay::new(delay - period),
                             used: 0,
                         })
                     }),
+                    frozen,
                     clock: synced.then(|| clock.clone()),
                     next: 0,
                     moving: false,
@@ -679,8 +858,9 @@ impl Graph {
                     automation,
                     time_offset: output_delay,
                 });
-                output_delay += fx::latency(d, rate);
+                output_delay += delay;
             }
+            dry_delays.insert(id.clone(), input_delay);
             locations.insert(id.clone(), (slot, output_delay));
             let pan = track.map_or(0., |t| t.pan);
             let level = track.map_or(0., |t| t.gain_db);
@@ -706,6 +886,7 @@ impl Graph {
                 vec![]
             };
             nodes.push(Node {
+                pairs,
                 backend,
                 id,
                 slot,
@@ -737,9 +918,26 @@ impl Graph {
             });
         }
         let width = levels.iter().map(|l| l.len()).max().unwrap_or(1);
+        let extra = nodes.iter().map(|n| n.pairs).max().unwrap_or(1) - 1;
+        let windows = if live { 1 } else { WINDOW };
+        if extra * (occupied.len() + width) * windows * BLOCK * 2 > 32_000_000 {
+            return Err(Error::new(
+                "E_RANGE",
+                "routing",
+                "Pin matrix memory budget exceeded",
+            ));
+        }
         let slots = |size| {
             (0..size)
-                .map(|_| vec![Scratch::default(); if live { 1 } else { WINDOW }])
+                .map(|_| {
+                    vec![
+                        Scratch {
+                            aux: vec![[[[0.; 2]; BLOCK]; 2]; extra],
+                            ..Scratch::default()
+                        };
+                        windows
+                    ]
+                })
                 .collect()
         };
         Ok(Self {
@@ -790,7 +988,12 @@ impl Graph {
                 n.source.retain_state(&prev.source);
                 if prev.inputs.len() == n.inputs.len() {
                     for (a, b) in n.inputs.iter_mut().zip(&prev.inputs) {
-                        if a.slot == b.slot && a.pre == b.pre {
+                        if a.slot == b.slot
+                            && a.pre == b.pre
+                            && a.before_fx == b.before_fx
+                            && a.from_pair == b.from_pair
+                            && a.to_pair == b.to_pair
+                        {
                             a.delay.copy_state(&b.delay)
                         }
                     }
@@ -847,6 +1050,56 @@ impl Graph {
         self.offset += BLOCK * blocks;
         Ok(())
     }
+    /// Print aligned, full-precision audio from selected insert outputs in one pass.
+    /// A failed bind or process aborts the entire print before any asset is committed.
+    pub fn print(
+        p: &Project,
+        root: &Path,
+        ids: &BTreeSet<String>,
+        mut bind: impl FnMut(&str, &Device) -> Result<Box<dyn ExternalInsert>>,
+    ) -> Result<Map<Vec<Stereo>>> {
+        let mut graph = Self::compile_mode(p, root, false, None, false, None, true)?;
+        if graph.frames.saturating_mul(ids.len()) > 125_000_000 {
+            return Err(Error::new("E_RANGE", "freeze", "Freeze budget exceeded"));
+        }
+        let mut count = 0;
+        for n in &mut graph.nodes {
+            let node = &mut **n;
+            for i in &mut node.chain {
+                if let Some(ext) = &mut i.external {
+                    let mut processor = bind(&i.id, &i.device)?;
+                    if i.device.plugin.as_ref().is_some_and(|p| p.instrument) {
+                        processor.notes(&node.source.plugin_notes)
+                    }
+                    ext.processor = Some(processor);
+                }
+                if ids.contains(&i.id) {
+                    i.capture = Some(vec![[0.; 2]; graph.frames]);
+                    count += 1;
+                }
+            }
+        }
+        if count != ids.len() {
+            return Err(Error::new(
+                "E_IN_USE",
+                "freeze",
+                "Select an active insert outside a frozen prefix",
+            ));
+        }
+        while graph.advance()? {}
+        if graph.disk.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+            return Err(Error::new("E_VERIFY", "freeze", "PCM read failed"));
+        }
+        let mut result = Map::new();
+        for n in graph.nodes {
+            for i in n.into_node().chain {
+                if let Some(data) = i.capture {
+                    result.insert(i.id, data);
+                }
+            }
+        }
+        Ok(result)
+    }
     pub fn advance(&mut self) -> Result<bool> {
         if self.offset >= self.frames + self.latency() {
             return Ok(false);
@@ -894,4 +1147,42 @@ impl Graph {
         }
         Ok(Render { master, dry, stems })
     }
+}
+
+/// Stored as interleaved little-endian binary32. Never infer a size or path
+/// from an untrusted header. Length is derived from the timeline.
+pub fn read_freeze(root: &Path, key: &str, frames: usize) -> Result<Vec<Stereo>> {
+    use std::io::Read;
+    let bad = || {
+        Error::new(
+            "E_VERIFY",
+            "freeze",
+            "Invalid frozen audio digest, length or samples",
+        )
+    };
+    if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) || frames > 125_000_000 {
+        return Err(bad());
+    }
+    let file = std::fs::File::open(root.join(format!("assets/{key}.freeze")))?;
+    if file.metadata()?.len() != frames as u64 * 8 {
+        return Err(bad());
+    }
+    let mut bytes = vec![0u8; frames * 8];
+    file.take(frames as u64 * 8).read_exact(&mut bytes)?;
+    if blake3::hash(&bytes).to_hex().as_str() != key {
+        return Err(bad());
+    }
+    let samples: Vec<_> = bytes
+        .chunks_exact(8)
+        .map(|b| {
+            [
+                f32::from_le_bytes(b[..4].try_into().unwrap()),
+                f32::from_le_bytes(b[4..].try_into().unwrap()),
+            ]
+        })
+        .collect();
+    if samples.iter().flatten().any(|s| !s.is_finite()) {
+        return Err(bad());
+    }
+    Ok(samples)
 }

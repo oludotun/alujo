@@ -133,12 +133,11 @@ impl Live {
     /// the graph's ordinary sequential path.
     pub fn prepare_history(&mut self, packets: usize, budget: usize) -> bool {
         // Native checkpoints cannot rewind a running third-party processor.
-        if self
-            .graph
-            .nodes
-            .iter()
-            .any(|n| n.chain.iter().any(|i| i.external.is_some()))
-        {
+        if self.graph.nodes.iter().any(|n| {
+            n.chain
+                .iter()
+                .any(|i| i.external.is_some() || !i.parallel_delay.is_empty())
+        }) {
             return false;
         }
         let bytes = size_of::<Checkpoint>()

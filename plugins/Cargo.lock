@@ -54,6 +54,7 @@ dependencies = [
  "libloading",
  "serde_json",
  "vst3",
+ "windows-sys",
 ]
 
 [[package]]

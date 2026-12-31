@@ -23,14 +23,23 @@ pub fn render_quick(
 ) -> Result<Render> {
     Graph::compile_window(project, root, stems, Some(range))?.finish()
 }
+#[derive(Clone, Copy, Debug)]
+pub struct PluginNote {
+    pub start: usize,
+    pub end: usize,
+    pub key: u8,
+    pub velocity: f64,
+    pub release: f64,
+}
 mod events;
 mod stream;
 pub use events::{ClipReader, pad_defaults};
 pub use synth::synth_defaults;
 
+pub use alujo_devices::control::{Curve as AutomationCurve, lanes as device_lanes};
 mod graph;
 
-pub use graph::{ExternalInsert, Graph, Live, Monitor};
+pub use graph::{ExternalInsert, Graph, Live, Monitor, read_freeze};
 
 #[cfg(test)]
 mod tests;
