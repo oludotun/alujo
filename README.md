@@ -14,7 +14,7 @@ The [Phase 3 desktop preview](desktop/README.md#record-standalone-audio-phase-3-
 
 The [Phase 4 desktop preview](desktop/README.md#use-a-third-party-effect) hosts compatible CLAP and Windows VST3 effects and instruments in isolated processes. It supports automation, presets, channel routing, printing and verified export with frozen plugin audio. See the [offline checks and remaining gates](docs/results/phase4/printing.md).
 
-The [Phase 5A preview](docs/results/phase5/README.md) adds a local worker queue and a **Model manager** in the project menu. The built-in test worker uses synthetic inputs and runs offline.
+The [Phase 5A preview](docs/results/phase5/README.md) adds a local worker queue and a **Model manager** in the project menu. The built-in test worker uses synthetic inputs and runs offline. The project menu also includes [Agent access and approvals](docs/results/phase5/access.md) for project tokens, proposal review and revocation.
 
 ## Compare the earlier UI prototypes
 
@@ -51,7 +51,7 @@ See the [follow-up measurements and listening notes](docs/results/phase1/arrange
 
 ## Edit from a script or agent
 
-Use `target/release/alujo new target/song` to start empty. Follow the [batch example](docs/spec/phase-01-ops.md) or connect a local MCP client over stdio using the absolute path of the release executable and arguments `["mcp", "/absolute/path/to/song"]`. On Windows the executable ends in `.exe`. The server acts on one project and exits when the client closes stdin.
+Use `target/release/alujo new target/song` to start empty. Follow the [batch example](docs/spec/phase-01-ops.md) or connect a local MCP client over stdio using the absolute path of the release executable and arguments `["mcp", "/absolute/path/to/song"]`. On Windows the executable ends in `.exe`. Set `ALUJO_AGENT_TOKEN` in the MCP server's private environment using a [project token](docs/results/phase5/access.md). Without a valid token all project tools are denied. The server acts on one project and exits when the client closes stdin.
 
 - Inspect the arrangement with `overview`, `query`, `library` and `describe_ops`.
 - Send the same batch to `preview` and then `apply`. Include the revision from the overview as `base`.

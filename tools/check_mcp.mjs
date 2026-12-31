@@ -15,13 +15,14 @@ const require = createRequire(join(testDir, "package.json"));
 const { Client } = require("@modelcontextprotocol/sdk/client/index.js");
 const { StdioClientTransport } = require("@modelcontextprotocol/sdk/client/stdio.js");
 const { getEncoding } = require("js-tiktoken");
-const cli = resolve("target/release/" + (process.platform === "win32" ? "alujo.exe" : "alujo"));
+let agentEnv;
+const cli = process.env.ALUJO_TEST_CLI || resolve("target/release/" + (process.platform === "win32" ? "alujo.exe" : "alujo"));
 const tmp = mkdtempSync(join(tmpdir(), "alujo-mcp-"));
 const project = join(tmp, "project");
 
 async function direct() {
   const client = new Client({ name: "alujo-test", version: "1" });
-  const transport = new StdioClientTransport({ command: cli, args: ["mcp", project] });
+  const transport = new StdioClientTransport({ command: cli, env: agentEnv, args: ["mcp", project] });
   async function call(name, args = {}, errorCode = undefined) {
     const reply = await client.callTool({ name, arguments: args });
     assert.equal(reply.content[0].type, "text");
@@ -52,7 +53,7 @@ async function direct() {
       { op: "track.create", id: "trk_test", value: { name: "Test" } }
     ] };
     assert.ok((await call("describe_ops")).operations.includes("track.create"));
-    assert.ok((await call("library")).length);
+    assert.ok((await call("library")).items.length);
     // A missing JSON-RPC id makes this a notification. It must never edit.
     await transport.send({ jsonrpc: "2.0", method: "tools/call", params: { name: "apply", arguments: batch } });
     assert.equal((await call("overview")).revision, base);
@@ -120,7 +121,7 @@ async function direct() {
 // The official runner accepts only URLs. Relay its single session to a fresh
 // stdio child without interpreting tool names or rewriting JSON-RPC payloads.
 async function scenario(name) {
-  const child = spawn(cli, ["mcp", project], { stdio: ["pipe", "pipe", "inherit"] });
+  const child = spawn(cli, ["mcp", project], { env: agentEnv, stdio: ["pipe", "pipe", "inherit"] });
   const path = "/" + randomUUID();
   const waiting = new Map();
   createInterface({ input: child.stdout }).on("line", line => {
@@ -168,6 +169,9 @@ async function scenario(name) {
 
 try {
   execFileSync(cli, ["new", project]);
+  const env = { ...process.env, ALUJO_HOME: join(tmp, "settings") };
+  const grant = JSON.parse(execFileSync(cli, ["access", project, "issue", "direct", "--json"], { env }));
+  agentEnv = { ...env, ALUJO_AGENT_TOKEN: grant.token };
   await direct();
   for (const name of ["server-initialize", "ping", "tools-list"]) await scenario(name);
 } finally {

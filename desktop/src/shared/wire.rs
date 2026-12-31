@@ -6,7 +6,7 @@ use interprocess::local_socket::{Listener, ListenerOptions, Stream, prelude::*};
 use std::io::{Read, Write};
 
 const MAX: usize = 128 * 1024 * 1024;
-const PROTOCOL: u64 = 1;
+const PROTOCOL: u64 = 2;
 
 pub(super) fn endpoint(root: &Path) -> Result<PathBuf> {
     let path = root.canonicalize()?;

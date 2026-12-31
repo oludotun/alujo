@@ -4,6 +4,10 @@ Open the song in Alujo. Each project gets one engine process. A second
 desktop window opening the same folder joins the existing engine. Agents
 can join from a terminal using the same executable.
 
+## Project credentials
+
+Both scripting and MCP require a project token. In the project menu choose **Agent access and approvals**, then issue a token. Pass the secret as `ALUJO_AGENT_TOKEN` only to the client process that runs the stdio server or bridge. Never put it in prompts, tool parameters or project files. Tokens are checked in the engine on each operation. See [levels, CLI examples and limitations](../docs/results/phase5/access.md).
+
 ## Connected MCP
 
 Configure a stdio client with the absolute path to the desktop executable
@@ -14,7 +18,7 @@ does not search the song folder for a program to run.
 
 The MCP session uses the existing eight tools and validates every tool
 call before dispatch. Preview and apply use the current journal owner
-and default to the author `agent` in connected mode. Render and analysis
+and use the authenticated author `agent:<grant ID>`. Render and analysis
 occupy the engine request queue while running, so large jobs can delay
 other clients. After an engine restart the UI reconnects automatically.
 Start a new MCP session to reconnect an external agent.
@@ -31,23 +35,23 @@ $engine = '.\desktop\target\release\alujo-desktop.exe'
 ) | & $engine --connect $project
 ```
 
-The third request adds a marker. Omit it when checking an existing song.
+The third request proposes a marker with Suggest or adds it with Direct. Omit it for Read. This example assumes the bridge inherits a valid token.
 Input is one UTF-8 JSON object or operation array per line. Every line gets
 one response with a result or error object. The bridge exits at EOF. It
 connects only to an already running engine. Standalone CLI commands and
 `alujo mcp DIR` still acquire their own project lock.
 
-A batch accepts an optional author (default "agent"), optional numeric base
+A batch accepts an optional author (ignored), optional numeric base
 revision and required ops array. Omitted base means the latest revision
 when the engine receives the message. Read the revision first and pass it
-back as base when an edit depends on what you saw. An author is a history
-label supplied by the caller. It does not authenticate a person. A successful
-result includes the committed revision, hash and diff. Store validates and
+back as base when an edit depends on what you saw. The engine stamps the grant ID in history. A result with
+`status: pending_approval` has committed nothing. A committed result
+includes the new revision and hash. Store validates and
 syncs the whole batch before acknowledgement. On E_CONFLICT read history
 and resolve the implicated fields. When a connection dies mid-commit,
 inspect history before retrying. The first attempt may have succeeded.
 
-While playing, the engine can audition a validated apply batch as soon as
+While playing, the engine can audition an authorized Direct or desktop batch as soon as
 the complete record is written, in parallel with the storage flush. The
 engine keeps the original project and withholds the reply and replica
 changes until the flush succeeds. If the flush fails, the engine resubmits
@@ -55,16 +59,17 @@ the last committed project. A brief preview can therefore be heard even
 when a storage error ultimately rejects an edit. Only the successful reply
 confirms durability.
 
+Branch tokens can use preview and apply on their branch. Use MCP for branch queries. Subscription and history methods expose the main project and require a non-Branch token. Checkpoint and the limited playback controls require Direct. File import, take commit, restore and review are private desktop actions.
+
 | Bridge method | Parameters | Result |
 |---|---|---|
 | summary | none | revision, project_hash and warnings |
 | subscribe | none | project, revision, hash, history, warnings, engine pid and optional meter mapping nonce |
 | sync | revision | up to 128 ordered batches since that revision, head revision and live status |
 | history | optional author, after revision and limit | chronological history after the cursor, filtered by exact author, up to 1,000 items |
-| apply | a batch object | same as a bare batch, with Store's default local author when omitted |
+| preview | a batch object | dry-run diff with no commit |
+| apply | a batch object | same as a bare batch, subject to review |
 | checkpoint | none | snapshot and current summary |
-| restore | name and base | create an undoable revision from a named version at the supplied current base |
-| import | path | import audio, MIDI, SF2 or SFZ from a path readable by the engine |
 | transport | op and parameters | enqueue transport commands, e.g. play, pause or stop. Inspect status for device failures. |
 
 Use the version.name operation to label a revision. Restoring preserves
@@ -87,12 +92,11 @@ The engine acquires the journal lock before creating the listener. On
 Windows it creates an owner-only named pipe with a fresh name, publishes
 the endpoint under the user's local app data and the client checks the
 server PID. On Unix it uses a filesystem socket under a mode 0700
-directory owned by the effective user. Linux prefers a private XDG_RUNTIME_DIR and checks ownership and mode before using it. All clients with access to that
-user session are trusted to edit the song. There is no TCP server.
+directory owned by the effective user. Linux prefers a private XDG_RUNTIME_DIR and checks ownership and mode before using it. The private native socket trusts the owner account. Expose only the token-checked stdio entry points to agents. There is no TCP server.
 
 The bridge wraps requests in JSON-RPC 2.0 with integer IDs. Each message
 starts with the UTF-8 payload length as a little-endian u32. The maximum
-is 128 MiB per message. The receiver grows its buffer as payload bytes arrive. The initial hello call negotiates version 1.
+is 128 MiB per message. The receiver grows its buffer as payload bytes arrive. The initial hello call negotiates version 2. Use matching engine and client builds.
 Subscriptions use a revision cursor. Apply each batch's ordered changes
 and verify its before values. Compare the Project hash at least every 100
 batches. On missing batches, wrong preconditions or a mismatched hash,

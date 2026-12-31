@@ -12,6 +12,9 @@ name = "alujo"
 path = "src/main.rs"
 
 [dependencies]
+getrandom = "0.4"
+serde.workspace = true
+blake3.workspace = true
 alujo-ai.workspace = true
 alujo-studio.workspace = true
 serde_json.workspace = true

@@ -5,7 +5,7 @@
 
 This is the largest AI phase. It has three parts that can be released separately: **5A** assistant and safety, **5B** composing and mixing, **5C** song split.
 
-[Phase 5A implementation and validation](../results/phase5/README.md) covers the first P5-01 worker, desktop controls and CLI checks.
+[Phase 5A implementation and validation](../results/phase5/README.md) covers the first P5-01 worker, desktop controls and CLI checks. [P5-02 implementation and tests](../results/phase5/access.md) cover the project access gate, token revocation, approval screen and hostile inputs.
 
 ## Design
 
@@ -47,7 +47,7 @@ memory_mb = 6000
 | Branch | Edits freely on its own branch |
 | Direct | Edits the main version |
 
-Always ask, at every level: deleting audio, downloading or installing, sending audio or project data to a network service, spending money, writing outside the project. Rules are enforced in the engine, not in the prompt. Tokens for outside MCP clients carry a level and can be revoked.
+Always ask, at every level: deleting audio, downloading or installing, sending audio or project data to a network service, spending money, writing outside the project. Rules are enforced in the engine, not in the prompt. Tokens for outside MCP clients carry a level and can be revoked. P5-02 denies unavailable actions outright. Future provider, installation and spending tools must require separate explicit approval before dispatch.
 
 ### Versions (AI-9, MX-10)
 

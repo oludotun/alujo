@@ -34,7 +34,7 @@ Expect identical keys and output digests, with `reused` false then true. Change 
 
 ## Scope and next work
 
-Jobs in progress are session-local. A restart retains verified results only. The fixture uses no model memory. Real model registration, weight installation and verification, GPU admission and memory checks, persistent services and cross-process scheduling remain open. The current child is fixed by the application and has ordinary user permissions. Project data cannot select an executable. P5-02 covers agent permissions, revocation, approvals and hostile-content tests. No assistant, provider or song separation is enabled here.
+Jobs in progress are session-local. A restart retains verified results only. The fixture uses no model memory. Real model registration, weight installation and verification, GPU admission and memory checks, persistent services and cross-process scheduling remain open. The current child is fixed by the application and has ordinary user permissions. Project data cannot select an executable. [P5-02 checks and usage](access.md) cover agent permissions, revocation, approvals and hostile-content tests. No assistant, provider or song separation is enabled here.
 
 ## Windows release results
 

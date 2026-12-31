@@ -22,6 +22,8 @@ pub const USAGE: &str = "Alujo headless studio
   collect DIR
   replay DIR                             verify DIR/receipt.json
   testsong [DIR] [--seed N] [--level 1..5] [--bars N] [--rate HZ]
+  access DIR issue [read|suggest|branch|direct]  access DIR list
+  access DIR approve|reject|revoke ID
   mcp DIR [--connect]                    ops [NAME] [--schema]
   models                                 worker-check CACHE --accept-licence ID [--seed N]
   probe                                  matrix
@@ -71,6 +73,9 @@ fn flags(args: &[String], start: usize) -> Result<()> {
 }
 pub fn run(args: &[String]) -> Result<Value> {
     let cmd = required(args, 0)?;
+    if cmd == "access" {
+        return alujo_cli::access::command(&args[1..]);
+    }
     if cmd == "models" && args.len() == 1 {
         let model = alujo_ai::manifest();
         return Ok(json!({"models":[{"manifest":model, "id":model.id(), "fixture":true}]}));

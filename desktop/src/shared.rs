@@ -1,6 +1,7 @@
 //! Desktop engine and read-only project replica. Engine and clients share
 //! the journal's change format, validation, rebase and undo implementation.
 //! All transport and project reconstruction runs outside the UI thread.
+use alujo_cli::access;
 use alujo_studio::{
     Error, Result,
     model::Project,
@@ -61,6 +62,7 @@ fn dispatch(
     store: &mut Store,
     live: &mut crate::live::Live,
     levels: Option<&mut levels::Publisher>,
+    grace: &mut u64,
     method: &str,
     mut params: Value,
 ) -> Result<Value> {
@@ -92,12 +94,23 @@ fn dispatch(
             Ok(json!({"batches":deltas,"head":store.revision(),"status":status}))
         }
         "apply" => store.apply(params, false),
-        "mcp.tool" => {
+        "review.approve" => access::approve(
+            store,
+            params["id"]
+                .as_str()
+                .ok_or_else(|| error("Missing proposal"))?,
+        ),
+        "agent.mcp" => {
             let args = params["args"].take();
             let name = params["name"]
                 .as_str()
                 .ok_or_else(|| error("Tool name required"))?;
-            alujo_cli::mcp::call(store, name, args)
+            access::tool(
+                store,
+                params["token"].as_str().unwrap_or_default(),
+                name,
+                args,
+            )
         }
         "record.commit" => crate::recording::sessions::commit(
             store,
@@ -128,6 +141,13 @@ fn dispatch(
                 .as_u64()
                 .ok_or_else(|| error("Base revision required"))?,
         ),
+        "transport" if params["op"] == "disconnect_grace" => {
+            *grace = params["seconds"]
+                .as_u64()
+                .filter(|s| *s <= 60)
+                .ok_or_else(|| error("Expected 0 to 60 seconds"))?;
+            Ok(Value::Null)
+        }
         "transport" => {
             live.command(params.take());
             Ok(Value::Null)
@@ -212,24 +232,35 @@ pub fn serve(root: &Path) -> Result<()> {
         }
         if let Some(r) = request {
             let before = store.revision();
-            let result = if r.method == "transport" && r.params["op"] == "disconnect_grace" {
-                if let Some(seconds) = r.params["seconds"].as_u64().filter(|s| *s <= 60) {
-                    grace = seconds;
-                    Ok(Value::Null)
-                } else {
-                    Err(error("Expected 0 to 60 seconds"))
-                }
-            } else if r.method == "apply"
+            let bridge = r.method == "agent.bridge";
+            let mut params = r.params;
+            let name = if bridge {
+                params["name"].as_str().unwrap_or_default().to_owned()
+            } else {
+                r.method
+            };
+            let args = if bridge {
+                params["args"].take()
+            } else {
+                params.take()
+            };
+            let token = params["token"].as_str().unwrap_or_default();
+            let result = if name == "apply"
                 && last_update.elapsed() >= interval
                 && live.status()["playing"] == true
             {
                 // Overlap playback with the journal flush. This server still
                 // serialises all requests and replies only after sync succeeds.
                 let mut previewed = false;
-                let result = store.apply_with_preview(r.params, |p| {
+                let mut audition = |p| {
                     live.update_received(Arc::new(p), root, r.received);
                     previewed = true;
-                });
+                };
+                let result = if bridge {
+                    access::live_apply(&mut store, token, args, &mut audition)
+                } else {
+                    store.apply_with_preview(args, audition)
+                };
                 if previewed {
                     if result.is_err() {
                         live.update(Arc::new(store.project.clone()), root);
@@ -238,8 +269,28 @@ pub fn serve(root: &Path) -> Result<()> {
                     last_update = Instant::now();
                 }
                 result
+            } else if bridge && matches!(name.as_str(), "apply" | "preview") {
+                access::tool(&mut store, token, &name, args)
+            } else if bridge {
+                access::bridge(&mut store, token, &name, &args, |store| {
+                    dispatch(
+                        store,
+                        &mut live,
+                        levels.as_mut(),
+                        &mut grace,
+                        &name,
+                        args.clone(),
+                    )
+                })
             } else {
-                dispatch(&mut store, &mut live, levels.as_mut(), &r.method, r.params)
+                dispatch(
+                    &mut store,
+                    &mut live,
+                    levels.as_mut(),
+                    &mut grace,
+                    &name,
+                    args,
+                )
             };
             if before != store.revision() {
                 received = r.received;
@@ -267,26 +318,27 @@ pub fn agent(root: &Path) -> Result<()> {
         let line = line?;
         let result = (|| -> Result<Value> {
             let mut batch: Value = serde_json::from_str(&line)?;
-            if let Some(method) = batch["method"].as_str().map(str::to_owned) {
-                return session.call(
-                    &method,
-                    batch
-                        .get_mut("params")
-                        .map(Value::take)
-                        .unwrap_or(json!({})),
-                );
-            }
-            if batch.is_array() {
-                batch = json!({"ops":batch})
-            }
-            if batch.is_object() && batch.get("author").is_none() {
-                batch["author"] = json!("agent")
-            }
-            session.call("apply", batch)
+            let name = batch["method"].as_str().unwrap_or("apply").to_owned();
+            let args = if batch.get("method").is_some() {
+                batch
+                    .get_mut("params")
+                    .map(Value::take)
+                    .unwrap_or(json!({}))
+            } else if batch.is_array() {
+                json!({"ops":batch})
+            } else {
+                batch
+            };
+            session
+                .call(
+                    "agent.bridge",
+                    json!({"token":access::token(),"name":name,"args":args}),
+                )
+                .map(alujo_cli::mcp::data_envelope)
         })();
         let reply = match result {
             Ok(v) => json!({"result":v}),
-            Err(e) => json!({"error":e}),
+            Err(e) => json!({"error":alujo_cli::mcp::data_envelope(json!(e))}),
         };
         writeln!(stdout, "{}", reply)?;
         stdout.flush()?;
@@ -294,11 +346,11 @@ pub fn agent(root: &Path) -> Result<()> {
     Ok(())
 }
 impl alujo_cli::mcp::Endpoint for Session {
-    fn call(&mut self, name: &str, mut args: Value) -> Result<Value> {
-        if matches!(name, "apply" | "preview") && args.get("author").is_none() {
-            args["author"] = json!("agent");
-        }
-        self.call("mcp.tool", json!({"name":name,"args":args}))
+    fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+        self.call(
+            "agent.mcp",
+            json!({"token":access::token(),"name":name,"args":args}),
+        )
     }
 }
 

@@ -1,4 +1,5 @@
 //! Exercise the installed command boundary, not an in-process imitation.
+use alujo_cli::access::{TOKEN_ENV, manage};
 use alujo_desktop::shared::Client;
 use alujo_studio::{
     model::{Project, Track},
@@ -79,11 +80,14 @@ fn concurrent_clients_preserve_all_edits() {
     let root = fixture("together");
     // Windows canonical paths include a verbatim prefix. The bridge client
     // below receives the ordinary path that a shell user would supply.
+    let grant = manage(&root, "issue", Some("direct")).unwrap();
+    let author = format!("agent:{}", grant["id"].as_str().unwrap());
     let mut ui = join(&root.canonicalize().unwrap());
     let mut replica = join(&root);
     assert_eq!(ui.pid, replica.pid, "two UIs must share the engine");
     let mut agent = Command::new(EXE)
         .arg("--connect")
+        .env(TOKEN_ENV, grant["token"].as_str().unwrap())
         .arg(&root)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -91,6 +95,7 @@ fn concurrent_clients_preserve_all_edits() {
         .unwrap();
     let mut input = agent.stdin.take().unwrap();
     let mut output = BufReader::new(agent.stdout.take().unwrap());
+    let agent_author = author.clone();
     let writer = thread::spawn(move || {
         for i in 1..=1000 {
             writeln!(input, "{}", json!([edit("trk_r", i)])).unwrap();
@@ -100,7 +105,7 @@ fn concurrent_clients_preserve_all_edits() {
             let msg: Value = serde_json::from_str(&line).unwrap();
             assert!(msg["result"]["revision"].is_u64(), "Agent rejected: {msg}");
         }
-        for (author, count) in [("agent", 1000), ("absent", 0)] {
+        for (author, count) in [(agent_author.as_str(), 1000), ("absent", 0)] {
             writeln!(
                 input,
                 "{}",
@@ -133,14 +138,15 @@ fn concurrent_clients_preserve_all_edits() {
         1000
     );
     assert_eq!(
-        ui.history.iter().filter(|h| h.author == "agent").count(),
+        ui.history.iter().filter(|h| h.author == author).count(),
         1000
     );
     let hash = ui.project.hash();
+    manage(&root, "revoke", grant["id"].as_str()).unwrap();
     drop((ui, replica));
     let replay = reopen(&root);
     assert_eq!(replay.project.hash(), hash);
-    for (author, id) in [("agent", "trk_r"), ("desktop", "trk_l")] {
+    for (author, id) in [(author.as_str(), "trk_r"), ("desktop", "trk_l")] {
         let mut i = 0;
         for e in replay.entries.iter().filter(|e| e.author == author) {
             i += 1;
@@ -285,9 +291,12 @@ fn kill_engine_and_reconnect_from_journal() {
 #[test]
 fn connected_mcp_uses_the_desktop_journal_and_original_tool_validation() {
     let root = fixture("mcp");
+    let grant = manage(&root, "issue", Some("direct")).unwrap();
+    let author = format!("agent:{}", grant["id"].as_str().unwrap());
     let mut ui = join(&root.canonicalize().unwrap());
     let mut process = Command::new(EXE)
         .arg("--connect")
+        .env(TOKEN_ENV, grant["token"].as_str().unwrap())
         .arg(&root)
         .arg("--mcp")
         .stdin(Stdio::piped())
@@ -341,7 +350,8 @@ fn connected_mcp_uses_the_desktop_journal_and_original_tool_validation() {
         assert_eq!(response["result"]["isError"], false, "{response}")
     }
     wait(&mut ui, |c| c.revision == 1);
-    assert_eq!(ui.history.last().unwrap().author, "agent");
+    assert_eq!(ui.history.last().unwrap().author, author);
+    manage(&root, "revoke", grant["id"].as_str()).unwrap();
     assert_eq!(ui.project.tracks["trk_l"].name, "Take 42");
     drop(ui);
     assert_eq!(reopen(&root).revision(), 1);
@@ -405,4 +415,57 @@ fn recovery_commit_replicates_and_undoes_as_one_edit() {
     drop(observer);
     assert_eq!(reopen(&root).project.hash(), previous);
     fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn bridge_cannot_self_approve_or_reuse_revoked_access() {
+    let root = fixture("approval");
+    let grant = manage(&root, "issue", None).unwrap();
+    let mut ui = join(&root);
+    let mut agent = Command::new(EXE)
+        .arg("--connect")
+        .arg(&root)
+        .env(TOKEN_ENV, grant["token"].as_str().unwrap())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = agent.stdin.take().unwrap();
+    let mut output = BufReader::new(agent.stdout.take().unwrap());
+    let mut send = |request: Value| -> Value {
+        writeln!(input, "{request}").unwrap();
+        input.flush().unwrap();
+        let mut line = String::new();
+        output.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let res = send(json!([edit("trk_l", 55)]));
+    assert_eq!(res["result"]["committed"], false);
+    let id = res["result"]["proposal"].as_str().unwrap();
+    for method in [
+        "review.approve",
+        "agent.mcp",
+        "agent.bridge",
+        "import",
+        "restore",
+        "transport",
+        "record.commit",
+    ] {
+        let reply = send(json!({"method":method,"params":{"id":id}}));
+        assert_eq!(reply["error"]["code"], "E_PERMISSION", "{method}");
+        assert_eq!(reply["error"]["_alujo_data"], "untrusted");
+    }
+    assert_eq!(send(json!({"method":"subscribe"}))["result"]["revision"], 0);
+    ui.approve(id);
+    wait(&mut ui, |c| c.pending == 0 && c.revision == 1);
+    assert_eq!(ui.project.tracks["trk_l"].name, "Take 55");
+    manage(&root, "revoke", grant["id"].as_str()).unwrap();
+    for req in [json!({"method":"summary"}), json!([edit("trk_l", 56)])] {
+        assert_eq!(send(req)["error"]["code"], "E_PERMISSION");
+    }
+    drop(input);
+    assert!(agent.wait().unwrap().success());
+    drop(ui);
+    assert_eq!(reopen(&root).revision(), 1);
+    std::fs::remove_dir_all(root).unwrap();
 }

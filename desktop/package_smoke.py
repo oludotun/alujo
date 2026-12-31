@@ -29,12 +29,15 @@ def smoke():
         assert helper.is_file(), "Missing isolated plugin helper"
         env = os.environ.copy()
         env["ALUJO_HOME"] = str(Path(td) / "Settings")
+        grant = json.loads(subprocess.check_output(
+            [executable, "--access", fixture, "issue", "read"], cwd=td, env=env))
+        client_env = dict(env, ALUJO_AGENT_TOKEN=grant["token"])
         with subprocess.Popen([executable, "--engine", fixture], cwd=td, env=env) as engine:
             for _ in range(30):
                 if engine.poll() is not None:
                     raise RuntimeError("Engine exited before handshake")
                 result = subprocess.run(
-                    [executable, "--connect", fixture], cwd=td, env=env,
+                    [executable, "--connect", fixture], cwd=td, env=client_env,
                     input='{"method":"summary"}\n', text=True, capture_output=True, timeout=30,
                 )
                 if result.returncode == 0:

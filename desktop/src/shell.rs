@@ -62,6 +62,10 @@ impl App {
                     self.models.open = true;
                     ui.close();
                 }
+                if ui.button("Agent access and approvals…").clicked() {
+                    self.agent_access.open = true;
+                    ui.close();
+                }
                 ui.label("Recent projects");
                 for path in self.prefs.recent.clone() {
                     if ui
@@ -559,6 +563,7 @@ impl App {
 }
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
+        self.agent_access.show(ctx, &self.root, &mut self.client);
         self.models.show(ctx, &self.client.status);
         self.delivery_dialogs(ctx);
         self.recording_dialog(ctx);

@@ -2,6 +2,10 @@
 
 The Graphite workspace pairs a wide Playlist with a floating Channel rack. Press **Alt+I** to open or hide the Inspector. Drag its left edge, or use **F10** to enter the width. Visibility and width are saved in logical points as local preferences, independent of the song. The Inspector follows track and clip selections. Double-click its edge to return to 256 points.
 
+## Give an agent project access
+
+Choose **Agent access and approvals** in the project menu. Start with **Suggest**. Issue a separate token for each client, copy it privately and dismiss the copy control. Review the destination, revision, operations and proposed changes before selecting **Approve once**. **Reject** discards a proposal. **Revoke** disables the token and removes its outstanding proposals. See [agent permissions](../docs/results/phase5/access.md) and [desktop connection setup](IPC.md).
+
 ## Check the local model worker
 
 In a build from this checkout, open the project menu and choose **Model manager**. Review the test worker terms, accept for this session and select **Queue test**. Run the same seed twice to see **Complete** followed by **Reused**. Change the seed to request a fresh result. **Pause**, **Resume** and **Cancel** control these jobs only.

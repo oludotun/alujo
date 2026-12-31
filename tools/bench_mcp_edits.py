@@ -2,6 +2,7 @@
 import json
 import math
 import subprocess
+from agent_fixture import agent_env
 import tempfile
 from pathlib import Path
 from time import perf_counter_ns
@@ -26,7 +27,7 @@ def create_fixture(cli, project, notes):
 
 def run(cli, project, notes, count, width):
     create_fixture(cli, project, notes)
-    with subprocess.Popen([cli, "mcp", project], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+    with subprocess.Popen([cli, "mcp", project], env=agent_env(cli, project), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                           text=True, encoding="utf8") as server:
         def send(method, params, request_id=None):
             obj = {"jsonrpc": "2.0", "method": method, "params": params}

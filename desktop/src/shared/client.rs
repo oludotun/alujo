@@ -206,6 +206,7 @@ fn start(root: &Path, exe: &Path) -> std::io::Result<Child> {
         cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
     }
     let mut process = cmd
+        .env_remove(alujo_cli::access::TOKEN_ENV)
         .arg("--engine")
         .arg(root)
         .stdin(Stdio::null())
@@ -409,6 +410,9 @@ impl Client {
             self.pending += 1
         }
         true
+    }
+    pub fn approve(&mut self, id: &str) {
+        self.send("review.approve", json!({"id":id}));
     }
     pub fn edit_at(&mut self, base: u64, ops: Vec<Value>) {
         self.send("apply", json!({"author":"desktop","base":base,"ops":ops}));

@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import random
 import subprocess
+from agent_fixture import agent_env
 import sys
 import tempfile
 import time
@@ -25,7 +26,7 @@ def apply(child, revision):
 
 def check(directory):
     subprocess.run([exe, "new", directory], check=True, stdout=subprocess.DEVNULL)
-    with subprocess.Popen([exe, "mcp", directory], text=True, stdin=subprocess.PIPE,
+    with subprocess.Popen([exe, "mcp", directory], env=agent_env(exe, directory), text=True, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE) as child:
         call(child, 1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
                                       "clientInfo": {"name": "crash-test", "version": "1"}})
@@ -55,7 +56,7 @@ def check(directory):
 counts = {}
 for j in range(runs):
     with tempfile.TemporaryDirectory() as tmp:
-        key = check(Path(tmp))
+        key = check(Path(tmp) / "song")
     counts[key] = counts.get(key, 0) + 1
     if (j + 1) % 100 == 0 or j + 1 == runs:
         print(j + 1, "kills (acknowledged, recovered)", counts, flush=True)

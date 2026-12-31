@@ -210,7 +210,10 @@ dependencies = [
  "alujo-ai",
  "alujo-kernel",
  "alujo-studio",
+ "blake3",
  "cpal",
+ "getrandom",
+ "serde",
  "serde_json",
 ]
 

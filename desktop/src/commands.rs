@@ -374,6 +374,7 @@ impl App {
                 continue;
             };
             if key == Key::Escape {
+                self.agent_access.open = false;
                 self.models.open = false;
                 self.palette = false;
                 self.settings = false;
@@ -399,7 +400,7 @@ impl App {
                 }
                 return;
             }
-            if self.palette || self.settings || self.delivery.modal() {
+            if self.palette || self.settings || self.agent_access.open || self.delivery.modal() {
                 continue;
             }
             let grid = self.prefs.layout.editor == Editor::Piano && self.piano.grid_focused(ctx);

@@ -10,6 +10,7 @@ import math
 import shutil
 import statistics
 import subprocess
+from agent_fixture import agent_env
 import tempfile
 import time
 from pathlib import Path
@@ -165,10 +166,12 @@ def run(exe, source, endpoint, frames, edits, idle):
         for name in ("assets", "originals"):
             if (source / name).is_dir():
                 shutil.copytree(source / name, song / name)
-        with subprocess.Popen([exe, "--engine", song]) as server:
+        env = agent_env(exe, song, desktop=True)
+        server_env = {k: v for k, v in env.items() if k != "ALUJO_AGENT_TOKEN"}
+        with subprocess.Popen([exe, "--engine", song], env=server_env) as server:
             try:
                 time.sleep(0.85)
-                with subprocess.Popen([exe, "--connect", song], stdin=subprocess.PIPE,
+                with subprocess.Popen([exe, "--connect", song], env=env, stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, text=True, encoding="utf-8") as client:
                     try:
                         result = exercise(client, endpoint, frames, edits, idle)
