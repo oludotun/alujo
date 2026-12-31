@@ -1,6 +1,7 @@
 //! Run only against the known unity-gain examples built by fixtures.ps1.
 mod direct;
 mod ipc;
+mod midcall;
 mod player;
 use plughost::{BlockContext, Chain, ChainSlot, Events, Layout, PluginRef, Scanner, SpawnOptions};
 use std::{
@@ -68,19 +69,23 @@ impl Hosted {
         }
     }
 }
+impl Hosted {
+    fn try_process(&mut self, block: &mut Block, n: usize) -> Result<(), plughost::Error> {
+        let [l, r] = &mut block.output;
+        self.chain.process_audio_f32(
+            &BlockContext::new(n),
+            &[&block.input[0][..n], &block.input[1][..n]],
+            &mut [&mut l[..n], &mut r[..n]],
+            &[],
+            &self.events,
+            &mut self.produced,
+        )?;
+        Ok(())
+    }
+}
 impl Effect for Hosted {
     fn process(&mut self, block: &mut Block, n: usize) {
-        let [l, r] = &mut block.output;
-        self.chain
-            .process_audio_f32(
-                &BlockContext::new(n),
-                &[&block.input[0][..n], &block.input[1][..n]],
-                &mut [&mut l[..n], &mut r[..n]],
-                &[],
-                &self.events,
-                &mut self.produced,
-            )
-            .unwrap();
+        self.try_process(block, n).unwrap();
     }
 }
 enum Host {
@@ -192,11 +197,12 @@ fn main() -> ExitCode {
             args[4].parse().unwrap(),
             args[5].parse().unwrap(),
         ),
+        Some("midcall") if args.len() == 3 => midcall::run(Path::new(&args[2])),
         Some("bench") => run(false),
         Some("stress") => run(true),
         Some("play" | "capture") => player::Playback::start(args[1] == "play", 60).finish(true),
         _ => {
-            eprintln!("bench | stress | capture (silent) | play (audible)");
+            eprintln!("bench | stress | midcall FIXTURES | capture (silent) | play (audible)");
             return ExitCode::FAILURE;
         }
     }

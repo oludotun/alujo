@@ -6,6 +6,7 @@ import math
 import re
 from pathlib import Path
 
+from check_midcall import DEFAULT as MIDCALL, verify as verify_midcall
 from compare_matrix import read
 
 BASE = Path(__file__).resolve().parents[1]
@@ -135,4 +136,7 @@ if __name__ == "__main__":
     verify_speed(golden)
     verify_callbacks(golden)
     verify_plugin_timings()
+    verify_midcall(MIDCALL.read_text(encoding="utf-8-sig"))
+    verify_midcall(MIDCALL.with_name("midcall-repeat.txt").read_text(encoding="utf-8-sig"))
+    print("Confirmed both archived mid-call runs and native PCM comparisons.")
     verify_ui()

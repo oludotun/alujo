@@ -42,7 +42,27 @@ pub struct Playback {
 fn buffer(n: usize) -> Arc<[AtomicU32]> {
     (0..n).map(|_| AtomicU32::new(0)).collect()
 }
+// A cancellation controller may observe counters. It never owns the
+// stream or any of the plugin return buffers.
+pub struct Progress(Arc<Stats>);
+impl Progress {
+    pub fn callbacks(&self) -> usize {
+        self.0.callbacks.load(Acquire)
+    }
+    pub fn advance(&self) -> usize {
+        let before = self.callbacks();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while self.callbacks() == before {
+            assert!(Instant::now() < deadline, "native audio stalled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        self.callbacks()
+    }
+}
 impl Playback {
+    pub fn progress(&self) -> Progress {
+        Progress(self.state.clone())
+    }
     pub fn start(audible: bool, seconds: usize) -> Self {
         let device = cpal::default_host()
             .default_output_device()

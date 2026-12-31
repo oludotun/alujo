@@ -2,7 +2,7 @@
 
 30 December 2026 · [specification](../../spec/phase-00.md) · [reproduction commands](../../../README.md) · [Windows lab](../../../lab/README.md)
 
-**Phase 1 entry checks passed for the fixture.** The [headless engine checks](../../spec/phase-00.md#before-phase-1) cover parallel execution, SIMD performance, live synthesis and maths isolation. The [ZBook is the current test machine](zbook.md). The reference laptop comparison and pending [manual checks](../../../lab/ui-checks.md) are deferred until time and equipment permit. Phase 2 can proceed. Mid-call plugin crash tests are due before Phase 4. Complete the [name review](name.md) before public launch.
+**Phase 1 entry checks passed for the fixture.** The [headless engine checks](../../spec/phase-00.md#before-phase-1) cover parallel execution, SIMD performance, live synthesis and maths isolation. The [ZBook is the current test machine](zbook.md). The reference laptop comparison and pending [manual checks](../../../lab/ui-checks.md) are deferred until time and equipment permit. Phase 2 can proceed. The [subsequent mid-call plugin tests](../phase4/README.md) passed on Windows x64. Complete the [name review](name.md) before public launch.
 
 ## Native audio
 
@@ -66,7 +66,7 @@ In the original combined build, Cargo enabled the registry libm architecture fea
 | P0-10 | Passed for the fixture. The [D2 decision](../../decisions/0004-reproducibility.md) limits the public claim. |
 | P0-11 | The live 48 kHz callback generated the full fixture and matched offline PCM. |
 | P0-12–13 | Both GPU experiments ran. Screen-reader speech, IME, trackpad and pen acceptance still need hands-on testing. |
-| P0-14 | The native bus continued when the helper was killed after processing had returned on each backend. Mid-call termination remains open for Phase 4. |
+| P0-14 | The native bus continued when the helper was killed after processing had returned on each backend. The [later mid-call check](../phase4/README.md) used live native playback. |
 | P0-15 | Owner retained 8 cores, integrated graphics and 16 GB. Exact laptop deliberately open. Keep F10 proposed. |
 | P0-16 | Owner retained Alujo and the personal repository. [Name checks](name.md) include the Nigeria exception. |
 | P0-17 | Recorded [arithmetic](../../decisions/0001-native-arithmetic.md), [UI](../../decisions/0002-ui.md), [plugin host](../../decisions/0003-plugin-host.md) and [D2 scope](../../decisions/0004-reproducibility.md). UI and production plugin selection remain provisional. |

@@ -20,7 +20,7 @@ The default device must support stereo or more channels in float32. Setup prepar
 
 After stopping the stream the lab renders the same duration offline in scalar mode and compares hashes. It reports generated blocks, minimum and maximum device sizes, peak processing time, overruns, non-finite node flags, backend errors and predicted playback gaps greater than 2 ms beyond the previous buffer duration. Startup gaps are reported separately.
 
-Stress alternates CLAP and VST3 helpers 100 times per backend. Each plays five processed blocks through a one-block mailbox. After submitting the last block the control thread kills the helper and checks for continued callback progress. Native PCM must match the offline reference over the capture. This test stops the helper after a return. [Mid-call crash testing](../docs/spec/phase-00.md#before-phase-4) remains due before Phase 4. Neither test measures analog output.
+Stress alternates CLAP and VST3 helpers 100 times per backend. Each plays five processed blocks through a one-block mailbox. After submitting the last block the control thread kills the helper and checks for continued callback progress. Native PCM must match the offline reference over the capture. This test stops the helper after a return. For the separate [mid-call crash test](../docs/results/phase4/README.md), build the instrumented fixtures with `python lab/midcall_fixtures.py` and pass the resulting folder to the host's `midcall` command. Neither test measures analog output.
 
 ## UI
 

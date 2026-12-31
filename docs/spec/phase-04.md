@@ -3,7 +3,7 @@
 **Outcome:** users can work with the plugins they own. A bad plugin can never take the song down or silently break a verified export.
 **Features:** AR-8, MX-4, PL-1, PL-2, PL-3, PL-5, PL-6, PL-7, PL-8
 
-**[Entry checks](phase-00.md#before-phase-4)** — Verify that killing a host inside plugin processing preserves native audio. The earlier after-return test leaves this check open.
+**[Entry checks](phase-00.md#before-phase-4)** — Killing a host inside plugin processing must preserve native audio. [Passed on Windows x64](../results/phase4/README.md) with the two instrumented fixtures.
 
 ## Design
 

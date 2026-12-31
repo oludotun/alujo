@@ -120,6 +120,24 @@ impl Remote {
         remote.shared.wait(remote.shared.reply);
         remote
     }
+    pub fn id(&self) -> u32 {
+        self.child.id()
+    }
+    pub fn interrupt(&mut self, b: Block, entered: impl FnOnce()) -> std::process::ExitStatus {
+        self.shared.write(b);
+        self.shared.signal(self.shared.request);
+        entered();
+        assert!(self.child.try_wait().unwrap().is_none());
+        self.child.kill().unwrap();
+        let exit = self.child.wait().unwrap();
+        // SAFETY: the parent owns this event until Shared is dropped.
+        assert_eq!(
+            unsafe { WaitForSingleObject(self.shared.reply, 0) },
+            WAIT_TIMEOUT,
+            "helper returned audio before termination"
+        );
+        exit
+    }
     pub fn kill(&mut self) {
         self.child.kill().unwrap();
         assert!(!self.child.wait().unwrap().success());
