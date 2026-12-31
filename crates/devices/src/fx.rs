@@ -532,8 +532,10 @@ pub struct Fx {
     history: VecDeque<(usize, f64)>,
     filters: [[Svf; 8]; 2],
 }
+pub const EXTERNAL_FRAMES: usize = 128;
 pub fn latency(d: &Device, rate: f64) -> usize {
     match d.kind.as_str() {
+        "plugin" => EXTERNAL_FRAMES,
         "compressor" | "gate" => {
             (0.5 + clamp(d.params.get("lookahead_ms").copied().unwrap_or(0.), 0., 10.)
                 * 0.001

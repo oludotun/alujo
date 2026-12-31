@@ -25,6 +25,8 @@ def smoke():
         else:
             shutil.unpack_archive(archive, td)
             executable = Path(td) / "Alujo" / ("Alujo" + EXE)
+        helper = executable.with_name("alujo-plugin-host" + EXE)
+        assert helper.is_file(), "Missing isolated plugin helper"
         env = os.environ.copy()
         env["ALUJO_HOME"] = str(Path(td) / "Settings")
         with subprocess.Popen([executable, "--engine", fixture], cwd=td, env=env) as engine:

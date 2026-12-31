@@ -211,3 +211,94 @@ fn native_graph_survives_buffered_stall() {
         alujo_kernel::pcm_hash(48000, &expected)
     );
 }
+
+#[test]
+#[ignore = "requires ALUJO_TEST_CLAP"]
+fn scan_edit_and_recover() {
+    state_round_trip("ALUJO_TEST_CLAP", 1)
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires ALUJO_TEST_VST_STATE from plugins/state_fixture.py"]
+fn vst3_state_round_trip() {
+    state_round_trip("ALUJO_TEST_VST_STATE", 0)
+}
+
+fn state_round_trip(var: &str, id: u32) {
+    let mut p = plan(var, 128, 1);
+    let list = Host::scan(Path::new(EXE), &p.chain[0].path).unwrap();
+    let d = &list[0];
+    if id == 1 {
+        assert_eq!(d.id, p.chain[0].id);
+    }
+    p.chain[0].id = d.id.clone();
+    assert!(d.state);
+    assert_eq!(d.params[0].id, id);
+    let mut h = Host::start(Path::new(EXE), p, Mode::Direct, LOAD).unwrap();
+    let set = |h: &mut Host, v: Option<f64>, expected: f32| {
+        let mut out = [0.; 256];
+        let events = v.map(|value| Parameter {
+            frame: 0,
+            stage: 0,
+            id,
+            value,
+        });
+        assert_eq!(
+            h.process(
+                &[1.; 256],
+                events.as_slice(),
+                &mut out,
+                Instant::now() + WAIT
+            )
+            .unwrap(),
+            Status::Processed
+        );
+        assert!(
+            out.iter().all(|x| (*x - expected).abs() < 1e-6),
+            "{:?}",
+            &out[..3]
+        );
+    };
+    set(&mut h, Some(0.25), 0.25);
+    let data = h.save().unwrap();
+    set(&mut h, Some(0.75), 0.75);
+    h.restore(&data).unwrap();
+    set(&mut h, None, 0.25);
+    h.restart(true, LOAD).unwrap();
+    set(&mut h, None, 0.25);
+    h.close().unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+#[ignore = "requires ALUJO_TEST_VST3"]
+fn vst3_exact_class_gain_and_invalid_class() {
+    let mut p = plan("ALUJO_TEST_VST3", 128, 1);
+    let list = Host::scan(Path::new(EXE), &p.chain[0].path).unwrap();
+    let [d] = list.as_slice() else {
+        panic!("expected one effect")
+    };
+    assert_eq!(d.params[0].id, 0);
+    assert_eq!(d.params[0].name, "Gain");
+    assert!(!d.state);
+    assert!(Host::start(Path::new(EXE), p.clone(), Mode::Direct, LOAD).is_err());
+    p.chain[0].id = d.id.clone();
+    let mut h = Host::start(Path::new(EXE), p, Mode::Direct, LOAD).unwrap();
+    let mut output = [0.; 256];
+    for value in [0.25, 0.5, 0.0, 1.] {
+        let e = Parameter {
+            stage: 0,
+            frame: 0,
+            id: 0,
+            value,
+        };
+        assert_eq!(
+            h.process(&[0.75; 256], &[e], &mut output, Instant::now() + WAIT)
+                .unwrap(),
+            Status::Processed
+        );
+        assert!(output.iter().all(|x| *x == 0.75 * value as f32))
+    }
+    h.close().unwrap()
+}

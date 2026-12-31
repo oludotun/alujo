@@ -81,8 +81,9 @@ impl Click {
         self.sample()
     }
 }
-type Prepared = Result<engine::Live, String>;
+type Prepared = Result<(engine::Live, crate::plugins::Warnings), String>;
 pub struct Player {
+    pub warnings: crate::plugins::Warnings,
     project: Arc<Project>,
     root: PathBuf,
     graph: engine::Live,
@@ -149,12 +150,8 @@ impl Player {
         );
         let pos = map.tick_at(Frame(frame as i64)).0;
         let click = Click::new(&project, &map, pos);
-        let mut graph = if cursor.is_some() {
-            engine::Live::window_at(&project, root, frame, bounds[1])
-        } else {
-            engine::Live::window(&project, root, [pos, bounds[1]])
-        }
-        .map_err(|e| e.to_string())?;
+        let (mut graph, warnings) =
+            crate::plugins::graph(&project, root, [pos, bounds[1]], cursor.map(|_| frame))?;
         graph.prepare_history(DEPTH, 48 * 1024 * 1024);
         graph.start_workers::<meters::Taps>();
         #[cfg(feature = "rt-audit")]
@@ -179,9 +176,8 @@ impl Player {
             let path = root.to_path_buf();
             thread::spawn(move || {
                 loop {
-                    let mut next =
-                        engine::Live::window(&p, &path, bounds).map_err(|e| e.to_string());
-                    if let Ok(g) = &mut next {
+                    let mut next = crate::plugins::graph(&p, &path, bounds, None);
+                    if let Ok((g, _)) = &mut next {
                         g.prepare_history(DEPTH, 48 * 1024 * 1024);
                         g.start_workers::<meters::Taps>();
                         #[cfg(feature = "rt-audit")]
@@ -207,6 +203,7 @@ impl Player {
             root: root.into(),
             project,
             graph,
+            warnings,
             map,
             bounds,
             loop_request: [t.start, t.end],
@@ -364,7 +361,7 @@ impl Player {
             let Some(rx) = &self.prepare else {
                 return Ok(false);
             };
-            self.graph = rx.recv().map_err(|_| "Loop preparation stopped")??;
+            (self.graph, self.warnings) = rx.recv().map_err(|_| "Loop preparation stopped")??;
             // The prebuilt next loop can predate a fast fader update.
             if self.mix_changed {
                 self.graph.patch_mix(&self.project);

@@ -30,7 +30,7 @@ pub use synth::synth_defaults;
 
 mod graph;
 
-pub use graph::{Graph, Live, Monitor};
+pub use graph::{ExternalInsert, Graph, Live, Monitor};
 
 #[cfg(test)]
 mod tests;

@@ -7,7 +7,7 @@ use std::{
     sync::atomic::Ordering::{Acquire, Relaxed, Release},
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 const MAGIC: u32 = u32::from_le_bytes(*b"ALJP");
 const HEADER: usize = 16;
 const EVENT: usize = 5;
@@ -20,6 +20,9 @@ pub const AUDIO_IN: u32 = 2;
 pub const AUDIO_OUT: u32 = 3;
 pub const STOP: u32 = 4;
 pub const FAULT: u32 = 5;
+pub const DESCRIBE: u32 = 6;
+pub const SAVE: u32 = 7;
+pub const RESTORE: u32 = 8;
 const MAX_CONTROL: usize = 128 * 1024;
 
 impl Channel {
@@ -43,6 +46,40 @@ impl Channel {
             return Err(invalid("unexpected plugin protocol or sequence"));
         }
         Ok(self.get(slot + 3))
+    }
+    pub fn command(&self, seq: u32) -> io::Result<Option<u32>> {
+        let kind = self.expect(REQUEST, seq)?;
+        Ok(matches!(kind, DESCRIBE | SAVE | RESTORE).then_some(kind))
+    }
+    pub fn put_blob(&self, slot: usize, seq: u32, kind: u32, data: &[u8]) -> io::Result<()> {
+        if data.len() > crate::MAX_STATE {
+            return Err(invalid("oversized plugin response"));
+        }
+        self.set(slot + 4, data.len() as u32);
+        for (i, bytes) in data.chunks(4).enumerate() {
+            let mut word = [0; 4];
+            word[..bytes.len()].copy_from_slice(bytes);
+            self.set(slot + HEADER + i, u32::from_le_bytes(word))
+        }
+        self.publish(slot, seq, kind);
+        Ok(())
+    }
+    pub fn blob(&self, slot: usize, seq: u32, kind: u32) -> io::Result<Vec<u8>> {
+        if self.expect(slot, seq)? != kind {
+            return Err(invalid("plugin control failed"));
+        }
+        let len = self.get(slot + 4) as usize;
+        if len > crate::MAX_STATE {
+            return Err(invalid("invalid plugin data length"));
+        }
+        let mut bytes = vec![0; len];
+        for (i, chunk) in bytes.chunks_mut(4).enumerate() {
+            chunk.copy_from_slice(&self.get(slot + HEADER + i).to_le_bytes()[..chunk.len()])
+        }
+        if self.expect(slot, seq)? != kind {
+            return Err(invalid("torn control message"));
+        }
+        Ok(bytes)
     }
     pub fn stop(&self, seq: u32) {
         self.publish(REQUEST, seq, STOP);
@@ -192,6 +229,23 @@ mod tests {
                 id: "test".into(),
             }],
         }
+    }
+    #[test]
+    fn bounded_control() {
+        let c = mapping();
+        for len in [0, 1, 3, 4, 7, crate::MAX_STATE] {
+            let bytes = vec![0xa5; len];
+            c.put_blob(REQUEST, 2, RESTORE, &bytes).unwrap();
+            assert_eq!(c.blob(REQUEST, 2, RESTORE).unwrap(), bytes);
+            assert!(c.blob(REQUEST, 2, SAVE).is_err());
+            assert!(c.blob(REQUEST, 3, RESTORE).is_err());
+            c.set(4, u32::MAX);
+            assert!(c.blob(REQUEST, 2, RESTORE).is_err());
+        }
+        assert!(
+            c.put_blob(RESPONSE, 1, SAVE, &vec![0; crate::MAX_STATE + 1])
+                .is_err()
+        );
     }
     #[test]
     fn bounded_handshake_and_layout() {

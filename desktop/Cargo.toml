@@ -11,6 +11,7 @@ license = "GPL-3.0-or-later"
 default-run = "alujo-desktop"
 
 [dependencies]
+alujo-plugin-bridge = {path="../plugins/bridge", version="0.1"}
 alujo-cli = { version = "0.1.0", path = "../crates/cli" }
 alujo-studio = { version = "0.1.0", path = "../crates/studio" }
 alujo-time = { version = "0.1.0", path = "../crates/time" }

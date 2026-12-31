@@ -1,0 +1,54 @@
+"""Give a disposable copy of the pinned VST3 example a nonempty component state."""
+import json
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def build():
+    metadata = json.loads(subprocess.check_output(
+        ["cargo", "metadata", "--locked", "--offline", "--format-version", "1",
+         "--manifest-path", "plugins/Cargo.toml", "--filter-platform", "x86_64-pc-windows-msvc"],
+        cwd=ROOT))
+    source = next(Path(p["manifest_path"]).parent for p in metadata["packages"]
+                  if p["name"] == "vst3" and p["version"] == "0.3.0")
+    work = Path(tempfile.mkdtemp(prefix="vst-state-", dir=ROOT / "target"))
+    project = work / "example"
+    shutil.copytree(source, project, ignore=shutil.ignore_patterns(".git", "target"))
+    with (project / "Cargo.toml").open("a", encoding="utf-8") as f:
+        f.write("\n[workspace]\n")
+    path = project / "examples/gain.rs"
+    code = path.read_text(encoding="utf-8")
+    a = code.index("    unsafe fn setState(")
+    b = code.index("\n}", a)
+    code = code[:a] + """
+    unsafe fn setState(&self, state: *mut IBStream) -> tresult {
+        let mut bits = [0u8; 8];
+        let mut n = 0;
+        let r = ComRef::from_raw(state).unwrap().read(bits.as_mut_ptr().cast(), 8, &mut n);
+        if r != kResultOk || n != 8 { return kResultFalse; }
+        self.gain.store(u64::from_le_bytes(bits), Ordering::Relaxed);
+        kResultOk
+    }
+    unsafe fn getState(&self, state: *mut IBStream) -> tresult {
+        let mut bits = self.gain.load(Ordering::Relaxed).to_le_bytes();
+        let stream = ComRef::from_raw(state).unwrap();
+        let mut n = 0;
+        if stream.write(bits.as_mut_ptr().cast(), 8, &mut n) != kResultOk || n != 8 {
+            return kResultFalse;
+        }
+        let mut end = 0;
+        if stream.tell(&mut end) != kResultOk || end != 8 { return kResultFalse; }
+        stream.seek(0, 0, ptr::null_mut())
+    }""" + code[b:]
+    path.write_text(code, encoding="utf-8")
+    subprocess.run(["cargo", "build", "--release", "--example", "gain", "--offline",
+                    "-j", "1", "--target-dir", work / "build"], cwd=project, check=True)
+    return shutil.copyfile(work / "build/release/examples/gain.dll", work / "gain.vst3")
+
+
+if __name__ == "__main__":
+    print(build())

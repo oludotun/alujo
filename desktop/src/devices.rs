@@ -520,7 +520,12 @@ fn chain_controls(
         ui.strong(p.tracks.get(track).map_or("Master", |t| &t.name));
         for (i, id) in chain.iter().enumerate() {
             let d = &p.devices[id];
-            let name = d.preset.as_ref().unwrap_or(&d.kind);
+            let name = d
+                .plugin
+                .as_ref()
+                .map(|r| &r.name)
+                .or(d.preset.as_ref())
+                .unwrap_or(&d.kind);
             let label = format!("{}  {}", i + 1, name);
             if ui
                 .selectable_label(
@@ -616,7 +621,7 @@ fn device_controls(
                 }
             }
         }
-        if ui.add_enabled(!d.params.is_empty(), Button::new("Reset all")).on_hover_text("Remove all parameter overrides").clicked() {
+        if d.plugin.is_none() && ui.add_enabled(!d.params.is_empty(), Button::new("Reset all")).on_hover_text("Remove all parameter overrides").clicked() {
             action = Some(json!({"op":"device.update","id":id,"value":{"params":{}}}));
         }
         ui.menu_button("Remove", |ui| {
@@ -792,16 +797,26 @@ impl App {
             self.submit_command("device_settings", vec![op]);
             return;
         }
+        // Keep the native bypass and reorder controls above long parameter lists.
         let id = &self.device;
-        let Some(d) = p.devices.get(id).filter(|_| chain.contains(id)) else {
+        let selected = p.devices.get(id).filter(|_| chain.contains(id));
+        if let Some(d) = selected
+            && let Some(op) = ui
+                .push_id(id, |ui| device_controls(ui, &p, track, chain, id, d))
+                .inner
+        {
+            self.submit_command("device_settings", vec![op]);
+            return;
+        }
+        self.plugin_editor(ui, chain.len(), selected);
+        let track = &self.track;
+        let id = &self.device;
+        let Some(d) = selected.filter(|d| d.plugin.is_none()) else {
             return;
         };
         let revision = self.client.revision;
         ui.separator();
         let item = ui.push_id(id, |ui| {
-            if let Some(op) = device_controls(ui, &p, track, chain, id, d) {
-                return Some((revision, op));
-            }
             if let Some(batch) = parameter_grid(ui, d, id, revision) {
                 return Some(batch);
             }

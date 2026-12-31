@@ -65,10 +65,15 @@ def package():
     features = []
     sdk = None
     if SYSTEM == "Windows" and CPU == "x64":
-        from asio_build import prepare, SDK
-        sdk = prepare()
+        from asio_build import CACHE, prepare, SDK
+        sdk = CACHE / "ASIOSDK" if opts.skip_build else prepare()
         features = ["--features", "asio"]
+    host_args = ["--manifest-path", str(BASE.parent / "plugins/Cargo.toml")]
     if not opts.skip_build:
+        subprocess.run(
+            ["cargo", "build", "--release", "--locked", "--bin", "alujo-plugin-host", *host_args],
+            check=True, cwd=BASE,
+        )
         subprocess.run(
             ["cargo", "build", "--release", "--locked", "--bin", "alujo-desktop", *features],
             check=True, cwd=BASE,
@@ -80,6 +85,10 @@ def package():
     version = next(p["version"] for p in meta["packages"] if p["name"] == "alujo-desktop")
     stem = f"Alujo-{version}-{SYSTEM}-{CPU}"
     binary = Path(meta["target_directory"]) / "release" / ("alujo-desktop" + EXE)
+    host = json.loads(run("cargo", "metadata", "--locked", "--format-version", "1",
+                          "--filter-platform", triple, *host_args))
+    helper = Path(host["target_directory"]) / "release" / ("alujo-plugin-host" + EXE)
+    meta["packages"] = list({p["id"]: p for p in meta["packages"] + host["packages"]}.values())
     build = json.loads(run(str(binary), "--audio-build"))
     if build != {"version": version, "asio": bool(sdk), "rt_audit": False}:
         raise RuntimeError(f"Unexpected desktop build {build}. Rebuild without --skip-build.")
@@ -103,6 +112,7 @@ def package():
                 }, f)
         executable.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(binary, executable)
+        shutil.copy2(helper, executable.parent / helper.name)
         notices(resources, meta)
         if sdk:
             notice = resources / "notices/ASIO-SDK-2.3.5"

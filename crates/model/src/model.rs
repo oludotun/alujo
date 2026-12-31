@@ -225,7 +225,14 @@ record!(Region{
     attack_ms:f64=0.,release_ms:f64=40.,decay_ms:f64=200.,sustain:f64=1.,choke:u8=0,
     cutoff:f64=20000.,drive:f64=0.,bus:Option<String> =None
 });
+// Only local scan records can resolve an executable. Projects store identities and hashes.
+record!(PluginRef{
+    format:String=String::new(),id:String=String::new(),name:String=String::new(),
+    binary:String=String::new(),state:Option<String> =None
+});
 record!(Device{
+    #[serde(skip_serializing_if="Option::is_none")]
+    plugin:Option<PluginRef> =None,
     kind:String="synth".into(),params:Map<f64> =Map::new(),bypass:bool=false,sidechain:Option<String> =None,
     preset:Option<String> =None,regions:Vec<Region> =vec![]
 });

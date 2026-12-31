@@ -1,0 +1,453 @@
+//! Local approvals and state assets. Project data never supplies a library path.
+#![allow(clippy::disallowed_methods, clippy::disallowed_types)]
+use alujo_kernel::Stereo;
+use alujo_plugin_bridge::{
+    Descriptor, Host, MAX_EVENTS, MAX_STATE, Mode, Parameter, Plan, Plugin, Status,
+};
+use alujo_studio::{engine, model::*, store::atomic};
+use serde::{Deserialize, Serialize};
+use std::{
+    fs,
+    io::{self, Read},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering::Relaxed},
+    },
+    time::{Duration, Instant},
+};
+
+const N: usize = 128;
+const TIMEOUT: Duration = Duration::from_secs(5);
+pub fn helper() -> io::Result<PathBuf> {
+    #[cfg(test)]
+    if let Some(path) = std::env::var_os("ALUJO_TEST_HOST") {
+        return Ok(path.into());
+    }
+    Ok(std::env::current_exe()?
+        .with_file_name(format!("alujo-plugin-host{}", std::env::consts::EXE_SUFFIX)))
+}
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct Entry {
+    pub path: PathBuf,
+    pub format: String,
+    pub hash: String,
+    size: u64,
+    modified: u128,
+    pub effects: Vec<Descriptor>,
+    pub blocked: Option<String>,
+}
+pub type Catalog = std::collections::BTreeMap<PathBuf, Entry>;
+pub fn catalog() -> io::Result<Catalog> {
+    let path = home().join("plugins-v2.json");
+    match fs::read(path) {
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Catalog::default()),
+        Err(e) => Err(e),
+    }
+}
+fn hash(path: &Path) -> io::Result<String> {
+    let mut h = blake3::Hasher::new();
+    io::copy(&mut fs::File::open(path)?, &mut h)?;
+    Ok(h.finalize().to_hex().to_string())
+}
+fn format(path: &Path) -> String {
+    path.extension()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_ascii_lowercase()
+}
+pub fn discover(path: &Path, depth: u8, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    if depth > 10 || out.len() >= 4096 {
+        return Err(io::Error::other(
+            "Scan a smaller folder (up to 4096 files and 10 levels)",
+        ));
+    }
+    let meta = path.symlink_metadata()?;
+    if meta.is_symlink() {
+        return Ok(());
+    }
+    if meta.is_dir() {
+        #[cfg(windows)]
+        if format(path) == "vst3" {
+            let target = path
+                .join("Contents/x86_64-win")
+                .join(path.file_name().unwrap_or_default());
+            if target.is_file() {
+                out.push(target);
+                return Ok(());
+            }
+        }
+        for entry in fs::read_dir(path)? {
+            discover(&entry?.path(), depth + 1, out)?
+        }
+    } else if meta.is_file() && matches!(format(path).as_str(), "clap" | "vst3") {
+        out.push(path.into())
+    }
+    Ok(())
+}
+pub fn scan(path: &Path, db: &mut Catalog, retry: bool) -> io::Result<Entry> {
+    let path = path.canonicalize()?;
+    let meta = path.metadata()?;
+    let size = meta.len();
+    let modified = meta
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let hash = hash(&path)?;
+    if !retry
+        && let Some(old) = db.get(&path)
+        && old.hash == hash
+        && old.size == size
+        && old.modified == modified
+    {
+        return Ok(old.clone());
+    }
+    let exe = helper()?;
+    if !exe.is_file() {
+        return Err(io::Error::other(
+            "Install alujo-plugin-host beside the desktop application",
+        ));
+    }
+    let mut entry = Entry {
+        format: format(&path),
+        path: path.clone(),
+        hash,
+        size,
+        modified,
+        ..Entry::default()
+    };
+    match Host::scan(&exe, &path) {
+        Ok(list) => entry.effects = list,
+        Err(e) => entry.blocked = Some(e.to_string()),
+    }
+    db.insert(path, entry.clone());
+    fs::create_dir_all(home())?;
+    atomic(&home().join("plugins-v2.json"), &serde_json::to_vec(db)?).map_err(io::Error::other)?;
+    Ok(entry)
+}
+pub fn find<'a>(db: &'a Catalog, r: &PluginRef) -> Option<(&'a Entry, &'a Descriptor)> {
+    db.values()
+        .filter(|e| e.blocked.is_none() && e.hash == r.binary && e.format == r.format)
+        .find_map(|e| {
+            e.effects
+                .iter()
+                .find(|d| d.id == r.id && d.valid())
+                .map(|d| (e, d))
+        })
+}
+pub fn state(root: &Path, key: &str) -> io::Result<Vec<u8>> {
+    if key.len() != 64 || !key.bytes().all(|x| x.is_ascii_hexdigit()) {
+        return Err(io::Error::other("Invalid plugin state key"));
+    }
+    let mut bytes = vec![];
+    fs::File::open(root.join(format!("assets/{key}.plugin")))?
+        .take(MAX_STATE as u64 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > MAX_STATE || blake3::hash(&bytes).to_hex().as_str() != key {
+        return Err(io::Error::other("Damaged plugin state"));
+    }
+    Ok(bytes)
+}
+fn open(
+    db: &Catalog,
+    root: &Path,
+    rate: u32,
+    d: &Device,
+) -> io::Result<(Host, Vec<Parameter>, bool)> {
+    let r = d
+        .plugin
+        .as_ref()
+        .ok_or_else(|| io::Error::other("Missing identity"))?;
+    let (e, info) =
+        find(db, r).ok_or_else(|| io::Error::other("Scan the original plugin version"))?;
+    // A rescan can discover the same approved binary at a new path.
+    let path = std::iter::once(e)
+        .chain(db.values().filter(|other| {
+            other.path != e.path
+                && other.blocked.is_none()
+                && other.hash == r.binary
+                && other.format == r.format
+                && other.effects.iter().any(|p| p.id == r.id)
+        }))
+        .find(|candidate| hash(&candidate.path).is_ok_and(|h| h == r.binary))
+        .ok_or_else(|| io::Error::other("Plugin binary changed or missing"))?
+        .path
+        .clone();
+    if d.params.len() > MAX_EVENTS {
+        return Err(io::Error::other("Too many overrides"));
+    }
+    let mut events = vec![];
+    for (key, &value) in &d.params {
+        let p = info
+            .params
+            .iter()
+            .find(|p| p.id.to_string() == *key && (p.min..=p.max).contains(&value))
+            .ok_or_else(|| io::Error::other("Unknown parameter or invalid value"))?;
+        events.push(Parameter {
+            stage: 0,
+            frame: 0,
+            id: p.id,
+            value,
+        })
+    }
+    let mut host = Host::start(
+        &helper()?,
+        Plan {
+            rate,
+            frames: N,
+            channels: 2,
+            chain: vec![Plugin {
+                path,
+                id: r.id.clone(),
+            }],
+        },
+        Mode::Direct,
+        TIMEOUT,
+    )?;
+    if let Some(key) = &r.state {
+        host.restore(&state(root, key)?)?
+    }
+    Ok((host, events, info.state))
+}
+
+/// Validate the proposed edit in a disposable process. Publish the immutable
+/// state before the journal references it. A failed edit leaves the old state intact.
+pub fn checkpoint(root: &Path, rate: u32, mut d: Device) -> io::Result<Device> {
+    let (mut host, events, supported) = open(&catalog()?, root, rate, &d)?;
+    if host.process(
+        &[0.; 2 * N],
+        &events,
+        &mut [0.; 2 * N],
+        Instant::now() + TIMEOUT,
+    )? != Status::Processed
+    {
+        return Err(io::Error::other("Plugin failed during edit"));
+    }
+    if supported {
+        let data = host.save()?;
+        host.restore(&data)?;
+        let key = blake3::hash(&data).to_hex().to_string();
+        fs::create_dir_all(root.join("assets"))?;
+        atomic(&root.join(format!("assets/{key}.plugin")), &data).map_err(io::Error::other)?;
+        d.plugin.as_mut().unwrap().state = Some(key);
+    }
+    host.close()?;
+    Ok(d)
+}
+struct Insert {
+    // Exclusively accessed through &mut self on the graph worker. No locking.
+    host: Mutex<Host>,
+    events: Vec<Parameter>,
+    failed: Arc<AtomicBool>,
+    budget: Duration,
+}
+impl engine::ExternalInsert for Insert {
+    fn process(&mut self, samples: &mut [Stereo]) {
+        let mut input = [0.; 2 * N];
+        let mut output = [0.; 2 * N];
+        for (i, [l, r]) in samples.iter().copied().enumerate() {
+            input[i] = l;
+            input[i + N] = r
+        }
+        let outcome = self.host.get_mut().unwrap().process(
+            &input,
+            &self.events,
+            &mut output,
+            Instant::now() + self.budget,
+        );
+        match outcome {
+            Ok(Status::Processed) => self.events.clear(),
+            Ok(Status::Missed(_)) => {}
+            _ => self.failed.store(true, Relaxed),
+        }
+        for (i, pair) in samples.iter_mut().enumerate() {
+            *pair = [output[i], output[i + N]]
+        }
+    }
+}
+#[derive(Clone, Default)]
+pub struct Warnings(Vec<(Arc<AtomicBool>, Arc<str>)>);
+impl Warnings {
+    pub fn message(&self) -> Option<Arc<str>> {
+        self.0
+            .iter()
+            .find(|(flag, _)| flag.load(Relaxed))
+            .map(|(_, msg)| msg.clone())
+    }
+}
+pub fn graph(
+    p: &Project,
+    root: &Path,
+    range: [i64; 2],
+    cursor: Option<usize>,
+) -> Result<(engine::Live, Warnings), String> {
+    let mut warnings = Warnings::default();
+    if !p.devices.values().any(|d| d.plugin.is_some() && !d.bypass) {
+        return match cursor {
+            Some(frame) => engine::Live::window_at(p, root, frame, range[1]),
+            None => engine::Live::window(p, root, range),
+        }
+        .map(|g| (g, warnings))
+        .map_err(|e| e.to_string());
+    }
+    let db = catalog().unwrap_or_default();
+    let live = engine::Live::hosted(
+        p,
+        root,
+        if cursor.is_some() {
+            [0, range[1]]
+        } else {
+            range
+        },
+        cursor,
+        |_, d| {
+            let r = d.plugin.as_ref()?;
+            let failed = Arc::new(AtomicBool::new(false));
+            match open(&db, root, p.sample_rate, d) {
+                Ok((host, events, _)) => {
+                    warnings.0.push((
+                        failed.clone(),
+                        format!("{} stopped responding. Restart in Devices.", r.name).into(),
+                    ));
+                    Some(Box::new(Insert {
+                        host: Mutex::new(host),
+                        events,
+                        failed,
+                        budget: Duration::from_secs_f64(N as f64 / p.sample_rate as f64),
+                    }))
+                }
+                Err(e) => {
+                    failed.store(true, Relaxed);
+                    warnings
+                        .0
+                        .push((failed, format!("{} bypassed. {e}", r.name).into()));
+                    None
+                }
+            }
+        },
+    )
+    .map_err(|e| e.to_string())?;
+    Ok((live, warnings))
+}
+pub fn home() -> PathBuf {
+    let dir = |s| std::env::var_os(s).map(PathBuf::from);
+    dir("ALUJO_HOME").unwrap_or_else(|| {
+        let base = if cfg!(windows) {
+            dir("LOCALAPPDATA")
+        } else if cfg!(target_os = "macos") {
+            dir("HOME").map(|d| d.join("Library/Application Support"))
+        } else {
+            dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|d| d.join(".config")))
+        };
+        base.unwrap_or_else(std::env::temp_dir).join("Alujo")
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use alujo_studio::store::Store;
+    use serde_json::json;
+    #[test]
+    fn rejects_unsafe_state_keys() {
+        for key in ["..", "", &"a".repeat(63), &"/".repeat(64)] {
+            assert_eq!(
+                state(Path::new("."), key).unwrap_err().to_string(),
+                "Invalid plugin state key"
+            )
+        }
+    }
+    #[test]
+    #[ignore = "requires pinned fixtures, ALUJO_TEST_HOST and private ALUJO_HOME"]
+    fn plugin_project_recall() {
+        let dir = PathBuf::from(std::env::var_os("ALUJO_HOME").unwrap());
+        assert!(!dir.exists(), "use a fresh ALUJO_HOME");
+        fs::create_dir_all(&dir).unwrap();
+        let mut db = Catalog::new();
+        let bad = dir.join("invalid.clap");
+        fs::write(&bad, b"not a plugin").unwrap();
+        assert!(scan(&bad, &mut db, false).unwrap().blocked.is_some());
+        assert!(catalog().unwrap().values().all(|e| e.blocked.is_some()));
+        let mut keys = vec![("ALUJO_TEST_CLAP", true)];
+        if cfg!(windows) {
+            keys.push(("ALUJO_TEST_VST3", false))
+        }
+        for (var, opaque) in keys {
+            let root = dir.join(var);
+            let src = PathBuf::from(std::env::var_os(var).unwrap());
+            let file = dir.join(src.file_name().unwrap());
+            fs::copy(src, &file).unwrap();
+            let entry = scan(&file, &mut db, true).unwrap();
+            let info = entry.effects.first().unwrap();
+            let d = Device {
+                kind: "plugin".into(),
+                plugin: Some(PluginRef {
+                    format: entry.format.clone(),
+                    binary: entry.hash.clone(),
+                    id: info.id.clone(),
+                    name: info.name.clone(),
+                    state: None,
+                }),
+                ..Default::default()
+            };
+            let mut s = Store::create(&root, Project::default()).unwrap();
+            s.apply(json!([
+ {"op":"track.create","id":"trk_test"},
+ {"op":"device.insert","track":"trk_test","id":"dev_voice","value":{"kind":"synth"}},
+ {"op":"content.create","id":"cnt_test"},
+ {"op":"notes.add","id":"cnt_test","notes":[{"key":60,"at":0,"length":15360}]},
+ {"op":"clip.create","id":"clp_test","value":{"track":"trk_test","content":"cnt_test","length":15360}}
+ ]),false).unwrap();
+            let render = |p: &Project, warn: bool| {
+                let (mut g, w) = graph(p, &root, [0, p.end_tick()], None).unwrap();
+                let mut out = [[0.; 2]; 1024];
+                assert_eq!(g.pull(&mut out), 1024);
+                assert_eq!(w.message().is_some(), warn, "{:?}", w.message());
+                out
+            };
+            let dry = render(&s.project, false);
+            assert!(dry.iter().flatten().any(|x| x.abs() > 0.0001));
+            let mut d = checkpoint(&root, 48000, d).unwrap();
+            s.apply(
+                json!([{"op":"device.insert","track":"master","id":"dev_fx","value":d}]),
+                false,
+            )
+            .unwrap();
+            d.params.insert(info.params[0].id.to_string(), 0.25);
+            let d = checkpoint(&root, 48000, d).unwrap();
+            assert_eq!(d.plugin.as_ref().unwrap().state.is_some(), opaque);
+            s.apply(json!([{"op":"device.update","id":"dev_fx","value":{"params":d.params,"plugin":d.plugin}}]),false).unwrap();
+            drop(s);
+            let mut s = Store::open(&root, true).unwrap();
+            assert!(engine::render(&s.project, &root, false).is_err());
+            let wet = render(&s.project, false);
+            assert!(
+                dry.iter()
+                    .flatten()
+                    .zip(wet.iter().flatten())
+                    .all(|(x, y)| *y == *x * 0.25)
+            );
+            s.apply(json!([{"op":"history.undo"}]), false).unwrap();
+            assert_eq!(render(&s.project, false), dry);
+            s.apply(json!([{"op":"history.redo"}]), false).unwrap();
+            assert_eq!(render(&s.project, false), wet);
+            if let Some(key) = d.plugin.as_ref().unwrap().state.as_deref() {
+                let path = root.join(format!("assets/{key}.plugin"));
+                let bytes = fs::read(&path).unwrap();
+                fs::write(&path, "corrupt").unwrap();
+                assert_eq!(render(&s.project, true), dry);
+                assert!(checkpoint(&root, 48000, d.clone()).is_err());
+                fs::write(path, bytes).unwrap();
+            }
+            fs::write(&file, b"changed binary").unwrap();
+            assert_eq!(render(&s.project, true), dry);
+            assert_eq!(s.project.devices["dev_fx"], d);
+            let relocated = dir.join(format!("relocated.{}", entry.format));
+            fs::copy(std::env::var_os(var).unwrap(), &relocated).unwrap();
+            scan(&relocated, &mut db, false).unwrap();
+            assert_eq!(render(&s.project, false), wet);
+        }
+    }
+}

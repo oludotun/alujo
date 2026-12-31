@@ -119,6 +119,7 @@ pub struct Host {
     status: Status,
     misses: u8,
     crashes: u8,
+    checkpoint: Option<Vec<u8>>,
 }
 
 impl Host {
@@ -136,7 +137,70 @@ impl Host {
             status: Status::Ready,
             misses: 0,
             crashes: 0,
+            checkpoint: None,
         })
+    }
+    fn control(&mut self, kind: u32, data: &[u8], timeout: Duration) -> io::Result<Vec<u8>> {
+        let s = self.session.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        if s.pending || self.plan.chain.len() != 1 {
+            return Err(invalid("requires idle single host"));
+        }
+        let seq = next(s.seq);
+        s.channel.put_blob(REQUEST, seq, kind, data)?;
+        s.pending = true;
+        s.seq = seq;
+        let result = (|| {
+            s.channel.notify()?;
+            if !s.channel.wait(Some(&s.child), timeout)? {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            let reply = s.channel.blob(RESPONSE, seq, kind)?;
+            s.pending = false;
+            Ok(reply)
+        })();
+        if result.is_err() {
+            self.session.take();
+            self.status = Status::Crashed;
+        }
+        result
+    }
+    pub fn scan(exe: &Path, path: &Path) -> io::Result<Vec<crate::Descriptor>> {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let plan = Plan {
+            rate: 48000,
+            frames: 128,
+            channels: 2,
+            chain: vec![crate::Plugin {
+                path: path.into(),
+                id: crate::SCAN.into(),
+            }],
+        };
+        let mut host = Self::start(exe, plan, Mode::Direct, Duration::from_secs(30))?;
+        let data = host.control(
+            DESCRIBE,
+            &[],
+            deadline.saturating_duration_since(Instant::now()),
+        )?;
+        let list: Vec<crate::Descriptor> = serde_json::from_slice(&data)?;
+        let mut ids = std::collections::BTreeSet::new();
+        if list.is_empty()
+            || list.len() > 4096
+            || !list.iter().all(|d| d.valid() && ids.insert(&d.id))
+        {
+            return Err(invalid("no compatible stereo effects or invalid metadata"));
+        }
+        host.close()?;
+        Ok(list)
+    }
+    pub fn save(&mut self) -> io::Result<Vec<u8>> {
+        let bytes = self.control(SAVE, &[], Duration::from_secs(5))?;
+        self.checkpoint = Some(bytes.clone());
+        Ok(bytes)
+    }
+    pub fn restore(&mut self, bytes: &[u8]) -> io::Result<()> {
+        self.control(RESTORE, bytes, Duration::from_secs(5))?;
+        self.checkpoint = Some(bytes.to_vec());
+        Ok(())
     }
     /// Move a new direct host onto a dedicated worker and obtain a
     /// nonblocking one-period endpoint for the device callback.
@@ -282,6 +346,14 @@ impl Host {
         match Session::start(&self.exe, &self.plan, timeout) {
             Ok(s) => {
                 self.session = Some(s);
+                if let Some(bytes) = self.checkpoint.take() {
+                    let r = self.control(RESTORE, &bytes, timeout);
+                    self.checkpoint = Some(bytes);
+                    if let Err(e) = r {
+                        self.crashes = self.crashes.saturating_add(1);
+                        return Err(e);
+                    }
+                }
                 self.status = Status::Ready;
                 Ok(())
             }

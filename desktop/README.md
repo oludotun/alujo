@@ -7,12 +7,23 @@ The Graphite workspace pairs a wide Playlist with a floating Channel rack. Press
 Use the repository's Rust toolchain. Linux needs ALSA, udev, Wayland and X11 development headers. The [desktop workflow](../.github/workflows/desktop.yml) lists the packages. The separate workspace keeps graphics and device libraries out of standalone builds.
 
 ```sh
-cargo run --locked --release --manifest-path desktop/Cargo.toml
+cargo build --locked --release --manifest-path plugins/Cargo.toml --bin alujo-plugin-host --target-dir desktop/target
+cargo run --locked --release --manifest-path desktop/Cargo.toml --target-dir desktop/target
 ```
 
 You can also pass a project folder after `--`. On first launch the app creates **First beat** under the local Alujo settings directory. Windows uses `%LOCALAPPDATA%\Alujo`, macOS uses `~/Library/Application Support/Alujo` and Linux uses `$XDG_CONFIG_HOME/Alujo` or `~/.config/Alujo`. Set `ALUJO_HOME` to isolate a test workspace. The app remembers recent folders. Opening an existing song edits that song directly. Make a working copy before editing a verified render project.
 
 Press **F12** while stopped to select an audio output and buffer size. Windows x64 packages include WASAPI exclusive and **Scan ASIO**. Shared playback is the default. See [audio setup and timing](AUDIO.md) for testing instructions.
+
+## Use a third-party effect
+
+1. Select a track or the master strip. Press **Shift+F8** to open Devices. Expand **Plug-ins · CLAP / VST3**.
+2. Choose **Scan files** or **Scan folder**. Only scan plugins you trust. Each scanned library runs under your account in a separate process. Native code can access your files. Windows VST3 bundles can be scanned from their parent directory.
+3. Filter by maker or name and click **+** beside the effect to append it. Click the effect in the chain to show its controls. Drag a value or click it and type. CLAP uses native ranges. VST3 values run from 0 to 1. Each settled edit is checked in a helper and committed as one undoable change. Use **Reset**, **Bypass**, **Earlier**, **Later** and **Remove** to adjust the chain.
+4. If a scan fails, check the blocked entry and use **Try again** after correcting the installation. If a plugin stops responding, select **Restart from saved state**. This rebuilds playback at the playhead. A missing or changed binary, missing state or failed restore leaves the device in place and passes dry audio. Rescan the exact original binary to reconnect it. Keep the project’s assets with the journal.
+5. Work on copies. Older builds cannot read third-party devices. For offline export, bypass or remove the effects first. This excludes their sound. Verified freeze and wet offline export are pending.
+
+The initial preview handles a single stereo input and output at zero reported plugin latency. It uses generic controls. Instruments, MIDI routing, plugin windows and timeline automation for these effects are pending. The helper must be next to the desktop executable. Packaged builds include it.
 
 ## Record standalone audio (Phase 3 preview)
 

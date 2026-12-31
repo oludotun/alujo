@@ -21,6 +21,7 @@ use browser::Browser;
 mod controls;
 mod devices;
 mod mixer;
+mod plugin_panel;
 mod shell;
 use mixer::Mix;
 mod audio_edit;
@@ -105,6 +106,7 @@ fn style(ctx: &Context) {
     });
 }
 struct App {
+    plugins: plugin_panel::Panel,
     media: library::Media,
     audio_edit: audio_edit::EditorState,
     recorder: inputs::PanelState,
@@ -149,6 +151,7 @@ impl App {
         prefs.remember(root.clone());
         Self {
             prefs,
+            plugins: plugin_panel::Panel::load(),
             media: Default::default(),
             audio_edit: Default::default(),
             recorder: inputs::PanelState::new(&root),
@@ -206,7 +209,11 @@ impl App {
             self.message = "Stop recording before switching projects.".into();
             return;
         }
-        if self.client.pending > 0 || self.delivery.busy() || self.media.busy() {
+        if self.client.pending > 0
+            || self.delivery.busy()
+            || self.media.busy()
+            || self.plugins.busy()
+        {
             self.message = "Finishing edits. Please try again shortly.".into();
             return;
         }
@@ -236,6 +243,7 @@ impl App {
             self.message = "Finishing the take. Review the saved files before closing.".into();
         }
         self.client.poll();
+        self.plugin_updates();
         self.delivery.poll(&mut self.message);
         self.latch();
         if !self.client.connected {
@@ -279,7 +287,10 @@ impl App {
             self.message = e
         }
         if ctx.input(|i| i.viewport().close_requested())
-            && (self.client.pending > 0 || self.delivery.busy() || self.media.busy())
+            && (self.client.pending > 0
+                || self.delivery.busy()
+                || self.media.busy()
+                || self.plugins.busy())
             && self.closing.is_none()
         {
             ctx.send_viewport_cmd(ViewportCommand::CancelClose);
@@ -289,6 +300,7 @@ impl App {
             && self.client.pending == 0
             && !self.delivery.busy()
             && !self.media.busy()
+            && !self.plugins.busy()
             && !self.recorder.busy()
         {
             ctx.send_viewport_cmd(ViewportCommand::Close)
@@ -356,6 +368,13 @@ fn main() {
         println!(
             "{}",
             json!({"version":env!("CARGO_PKG_VERSION"),"asio":cfg!(all(windows,feature="asio")),"rt_audit":cfg!(feature="rt-audit")})
+        );
+        return;
+    }
+    if first.as_deref() == Some(Path::new("--plugin-ui-check")) {
+        checks::plugin(
+            &PathBuf::from(args.next().expect("empty directory")),
+            PathBuf::from(args.next().expect("trusted gain fixture")),
         );
         return;
     }

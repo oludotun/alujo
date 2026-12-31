@@ -49,7 +49,32 @@ struct Input {
     delay: Delay,
     gain: f64,
 }
+/// A live-only processor supplied by the desktop. Never invoked from
+/// deterministic export or the hardware callback.
+pub trait ExternalInsert: std::marker::Send + Sync {
+    fn process(&mut self, samples: &mut [Stereo]);
+}
+struct External {
+    processor: Option<Box<dyn ExternalInsert>>,
+    samples: [Stereo; fx::EXTERNAL_FRAMES],
+    used: usize,
+}
+impl External {
+    fn exchange(&mut self, frames: &mut Block) {
+        // Two native blocks form a desktop period. The preceding period
+        // is returned in order, with its delay included in the graph.
+        frames.swap_with_slice(&mut self.samples[self.used..self.used + BLOCK]);
+        self.used += BLOCK;
+        if self.used == self.samples.len() {
+            if let Some(processor) = &mut self.processor {
+                processor.process(&mut self.samples)
+            }
+            self.used = 0;
+        }
+    }
+}
 struct Insert {
+    external: Option<Box<External>>,
     id: String,
     side: Option<Input>,
     fx: fx::Fx,
@@ -254,6 +279,11 @@ impl Node {
             }
             for insert in &mut self.chain {
                 meter.begin(&insert.id);
+                if let Some(external) = &mut insert.external {
+                    external.exchange(&mut temp.pre);
+                    meter.insert(&insert.id);
+                    continue;
+                }
                 for (j, x) in temp.pre.iter_mut().enumerate() {
                     *x = insert.process(start + j, *x, buffers, block * BLOCK + j);
                 }
@@ -453,6 +483,13 @@ impl Graph {
     ) -> Result<Self> {
         let _fp = AudioFp::enter();
         p.validate()?;
+        if !live && p.devices.values().any(|d| d.plugin.is_some() && !d.bypass) {
+            return Err(Error::new(
+                "E_IN_USE",
+                "devices",
+                "Bypass live plugins before offline rendering. Verified plugin freeze is unavailable.",
+            ));
+        }
         let rate = p.sample_rate as f64;
         let map = p.tempo_map()?;
         let [lo, hi] = quick.unwrap_or([0, p.end_tick()]);
@@ -624,6 +661,13 @@ impl Graph {
                     fx.enable_automation()
                 }
                 chain.push(Insert {
+                    external: d.plugin.as_ref().map(|_| {
+                        Box::new(External {
+                            processor: None,
+                            samples: [[0.; 2]; fx::EXTERNAL_FRAMES],
+                            used: 0,
+                        })
+                    }),
                     clock: synced.then(|| clock.clone()),
                     next: 0,
                     moving: false,

@@ -22,6 +22,50 @@ fn invalid(reason: &'static str) -> io::Error {
 
 pub const MAX_FRAMES: usize = 4096;
 pub const MAX_CHANNELS: usize = 64;
+pub const MAX_STATE: usize = 1024 * 1024;
+pub const SCAN: &str = "@alujo.scan";
+pub use wire::{DESCRIBE, RESTORE, SAVE};
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Descriptor {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    pub params: Vec<ParamInfo>,
+    pub state: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ParamInfo {
+    pub id: u32,
+    pub name: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub step: f64,
+}
+impl Descriptor {
+    pub fn valid(&self) -> bool {
+        let mut ids = std::collections::BTreeSet::new();
+        !self.id.is_empty()
+            && self.id != SCAN
+            && !self.id.contains(char::is_control)
+            && self.id.len() <= 1024
+            && !self.name.is_empty()
+            && self.name.len() <= 1024
+            && self.params.len() <= 4096
+            && self.params.iter().all(|p| {
+                ids.insert(p.id)
+                    && p.id != u32::MAX
+                    && p.name.len() <= 1024
+                    && p.min.is_finite()
+                    && p.max.is_finite()
+                    && p.min < p.max
+                    && (p.min..=p.max).contains(&p.default)
+                    && p.step.is_finite()
+                    && p.step >= 0.
+            })
+    }
+}
 pub const MAX_EVENTS: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

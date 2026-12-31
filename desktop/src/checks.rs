@@ -459,3 +459,77 @@ fn exercise_playlist(app: &mut App, ctx: &Context) {
         "Rack step, drag cancel, independent and linked copies, movement, resize, loop, split, grid override, zoom, selection and undo passed"
     );
 }
+
+/// Opt-in UI smoke check against one trusted pinned effect. Use a private
+/// ALUJO_HOME, since the scan exercises the real approval catalog.
+pub fn plugin(dir: &Path, file: PathBuf) {
+    assert!(!dir.exists() && file.is_file());
+    assert!(
+        std::env::var_os("ALUJO_HOME").is_some() && !home().exists(),
+        "use a fresh ALUJO_HOME"
+    );
+    let mut db = alujo_desktop::plugins::Catalog::default();
+    let entry = alujo_desktop::plugins::scan(&file, &mut db, true).unwrap();
+    let effect = &entry.effects[0];
+    let root = dir.join("song");
+    drop(Store::create(&root, blank()).unwrap());
+    let mut app = App::new(root, Prefs::default());
+    let ctx = Context::default();
+    style(&ctx);
+    ctx.enable_accesskit();
+    wait(&mut app);
+    app.pick_track(&tracks(&app.client.project)[0]);
+    app.prefs.layout.editor = Editor::Devices;
+    app.prefs.layout.dock = Dock::Full;
+    click_named(&mut app, &ctx, "Plug-ins  ·  CLAP / VST3");
+    click_named(&mut app, &ctx, &format!("+ {}", effect.name));
+    let finish = |app: &mut App| {
+        let start = Instant::now();
+        while app.plugins.busy() {
+            app.plugin_updates();
+            assert!(start.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        wait(app);
+    };
+    finish(&mut app);
+    let id = app.device.clone();
+    let get = |app: &App| app.client.project.devices[&id].clone();
+    assert_eq!(get(&app).plugin.unwrap().id, effect.id, "{}", app.message);
+    for _ in 0..4 {
+        frame(&mut app, &ctx, vec![]);
+    }
+    let p = &effect.params[0];
+    let pos = frame(&mut app, &ctx, vec![])
+        .iter()
+        .find_map(|(_, n)| {
+            if n.label() != Some(p.name.as_str())
+                || !matches!(n.role(), Role::Slider | Role::SpinButton)
+            {
+                return None;
+            }
+            let b = n.bounds()?;
+            Some(pos2((b.x0 + b.x1) as f32 / 2., (b.y0 + b.y1) as f32 / 2.))
+        })
+        .expect("named parameter");
+    let end = pos - vec2(60., 0.);
+    for (p, press) in [
+        (pos, None),
+        (pos, Some(true)),
+        (end, None),
+        (end, Some(false)),
+    ] {
+        mouse(&mut app, &ctx, p, press, Modifiers::NONE);
+    }
+    finish(&mut app);
+    let d = get(&app);
+    assert!(d.params[&p.id.to_string()] < p.default, "{}", app.message);
+    assert_eq!(d.plugin.unwrap().state.is_some(), effect.state);
+    app.run("undo");
+    wait(&mut app);
+    assert!(get(&app).params.is_empty());
+    println!(
+        "{} inserted, adjusted and undone through Devices",
+        effect.name
+    );
+}

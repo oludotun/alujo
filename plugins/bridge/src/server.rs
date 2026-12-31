@@ -10,6 +10,9 @@ pub trait Processor {
         input: &[Parameter],
         output: &mut Vec<Parameter>,
     ) -> io::Result<()>;
+    fn control(&mut self, _kind: u32, _data: &[u8]) -> io::Result<Vec<u8>> {
+        Err(invalid("unsupported control"))
+    }
     fn idle(&mut self) -> io::Result<()> {
         Ok(())
     }
@@ -46,6 +49,12 @@ pub fn serve<P: Processor>(load: impl FnOnce(&Plan) -> io::Result<P>) -> io::Res
             seq = next(seq);
             while !channel.wait(None, Duration::from_millis(20))? {
                 chain.idle()?;
+            }
+            if let Some(kind) = channel.command(seq)? {
+                let reply = chain.control(kind, &channel.blob(REQUEST, seq, kind)?)?;
+                channel.put_blob(RESPONSE, seq, kind, &reply)?;
+                channel.notify()?;
+                continue;
             }
             if !channel.receive(REQUEST, seq, &plan, &mut audio, &mut events)? {
                 return Ok(());

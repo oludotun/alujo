@@ -305,10 +305,47 @@ impl Project {
                             | "delay"
                             | "reverb"
                             | "saturator"
+                            | "plugin"
                             | "utility"
                     ),
                     key,
-                    "Unknown native device",
+                    "Unknown device",
+                )?;
+                check(
+                    (d.kind == "plugin") == d.plugin.is_some(),
+                    key,
+                    "Plugin identity must match device kind",
+                )?;
+                if let Some(info) = &d.plugin {
+                    let hash = |s: &str| {
+                        s.len() == 64
+                            && s.bytes()
+                                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    };
+                    check(
+                        matches!(info.format.as_str(), "clap" | "vst3")
+                            && hash(&info.binary)
+                            && info.state.as_deref().is_none_or(hash)
+                            && !info.id.is_empty()
+                            && info.id.len() <= 1024
+                            && !info.id.contains('\0')
+                            && !info.name.is_empty()
+                            && info.name.len() <= 512
+                            && d.sidechain.is_none()
+                            && d.regions.is_empty()
+                            && d.params.len() <= 4096
+                            && d.params.keys().all(|s| {
+                                s.parse::<u32>()
+                                    .is_ok_and(|v| v != u32::MAX && v.to_string() == *s)
+                            }),
+                        key,
+                        "Invalid external effect metadata",
+                    )?;
+                }
+                check(
+                    d.kind != "plugin" || !self.lanes.values().any(|l| l.target == *key),
+                    key,
+                    "External automation lanes are not supported yet",
                 )?;
                 check(
                     d.params.values().all(|x| (-1e6..=1e6).contains(x)),

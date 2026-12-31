@@ -2,7 +2,7 @@
 
 31 December 2026 · HP ZBook Fury 16 G9 · Windows x64 release · [Build and reproduce](../../../plugins/README.md) · [Phase 4 plan](../../spec/phase-04.md)
 
-**Development milestone.** The new helper and its separate engine-side bridge can process a chain of CLAP effects. The desktop has no third-party insert yet. The [800 previous mid-call terminations](README.md) tested the two lab hosts. This report covers a separate executable.
+**Development milestone.** The new helper and its separate engine-side bridge can process a chain of CLAP effects. This initial milestone preceded the [desktop insert and Windows VST3 checks](desktop.md). The [800 previous mid-call terminations](README.md) tested the two lab hosts. This report covers a separate executable.
 
 ## Fresh results
 

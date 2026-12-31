@@ -61,19 +61,7 @@ pub struct Prefs {
     pub tags: BTreeMap<String, String>,
     pub collections: BTreeMap<String, BTreeSet<String>>,
 }
-pub fn home() -> PathBuf {
-    let dir = |s| std::env::var_os(s).map(PathBuf::from);
-    dir("ALUJO_HOME").unwrap_or_else(|| {
-        let base = if cfg!(windows) {
-            dir("LOCALAPPDATA")
-        } else if cfg!(target_os = "macos") {
-            dir("HOME").map(|d| d.join("Library/Application Support"))
-        } else {
-            dir("XDG_CONFIG_HOME").or_else(|| dir("HOME").map(|d| d.join(".config")))
-        };
-        base.unwrap_or_else(std::env::temp_dir).join("Alujo")
-    })
-}
+pub use alujo_desktop::plugins::home;
 impl Prefs {
     pub fn load(dir: &Path) -> Self {
         let mut p: Self = std::fs::read(dir.join("workspace.json"))

@@ -1,7 +1,16 @@
-//! Headless CLAP effect chain. All library entry points live in this binary.
+//! Headless CLAP and VST3 effect chain. All library entry points live in this binary.
 #![deny(unsafe_code)]
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod vst;
+use alujo_plugin_bridge::{DESCRIBE, Descriptor, ParamInfo, RESTORE, SAVE, SCAN};
 use alujo_plugin_bridge::{MAX_EVENTS, Parameter, Plan, Plugin, Processor, serve};
 use clack_extensions::audio_ports::{AudioPortInfoBuffer, PluginAudioPorts};
+use clack_extensions::{
+    latency::PluginLatency,
+    params::{ParamInfoBuffer, ParamInfoFlags, PluginParams},
+    state::PluginState,
+};
 use clack_host::{
     events::{
         event_types::ParamValueEvent,
@@ -74,6 +83,22 @@ impl OutputEventBuffer for Feedback<'_> {
     }
 }
 
+trait Stage {
+    fn service(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn process(
+        &mut self,
+        n: usize,
+        stage: u32,
+        audio: &mut [f32],
+        scratch: &mut [f32],
+        params: &[Parameter],
+        output: &mut Vec<Parameter>,
+    ) -> io::Result<()>;
+    fn control(&mut self, kind: u32, data: &[u8]) -> io::Result<Vec<u8>>;
+}
+
 struct Effect {
     processor: Option<StartedPluginAudioProcessor<Handlers>>,
     instance: PluginInstance<Handlers>,
@@ -141,6 +166,13 @@ impl Effect {
             .map_err(|_| error("activate"))?
             .start_processing()
             .map_err(|_| error("start processing"))?;
+        let h = instance.plugin_handle();
+        if h.get_extension::<PluginLatency>()
+            .is_some_and(|l| l.get(&h) != 0)
+        {
+            instance.deactivate(processor.stop_processing());
+            return Err(error("uncompensated plugin latency"));
+        }
         Ok(Self {
             processor: Some(processor),
             instance,
@@ -148,6 +180,67 @@ impl Effect {
             outputs: AudioPorts::with_capacity(plan.channels, 1),
             automation: EventBuffer::with_capacity(MAX_EVENTS),
         })
+    }
+
+    fn describe(&mut self, d: &mut Descriptor) -> io::Result<()> {
+        let h = self.instance.plugin_handle();
+        d.state = h.get_extension::<PluginState>().is_some();
+        if let Some(params) = h.get_extension::<PluginParams>() {
+            let mut buf = ParamInfoBuffer::new();
+            let n = params.count(&h);
+            if n > 4096 {
+                return Err(error("too many parameters"));
+            }
+            for i in 0..n {
+                let p = params
+                    .get_info(&h, i, &mut buf)
+                    .ok_or_else(|| error("parameter descriptor"))?;
+                if p.flags
+                    .intersects(ParamInfoFlags::IS_HIDDEN | ParamInfoFlags::IS_READONLY)
+                    || p.min_value == p.max_value
+                {
+                    continue;
+                }
+                d.params.push(ParamInfo {
+                    id: p.id.get(),
+                    name: String::from_utf8_lossy(p.name).into_owned(),
+                    min: p.min_value,
+                    max: p.max_value,
+                    default: p.default_value,
+                    step: if p.flags.contains(ParamInfoFlags::IS_STEPPED) {
+                        1.
+                    } else {
+                        0.
+                    },
+                });
+            }
+        }
+        Ok(())
+    }
+}
+impl Stage for Effect {
+    fn control(&mut self, kind: u32, mut data: &[u8]) -> io::Result<Vec<u8>> {
+        let h = self.instance.plugin_handle();
+        let state = h
+            .get_extension::<PluginState>()
+            .ok_or_else(|| error("no plugin state"))?;
+        match kind {
+            SAVE => {
+                let mut bytes = vec![0; alujo_plugin_bridge::MAX_STATE];
+                let mut w = io::Cursor::new(bytes.as_mut_slice());
+                state.save(&h, &mut w).map_err(|_| error("save failed"))?;
+                let len = w.position() as usize;
+                bytes.truncate(len);
+                Ok(bytes)
+            }
+            RESTORE => {
+                state
+                    .load(&h, &mut data)
+                    .map_err(|_| error("restore failed"))?;
+                Ok(vec![])
+            }
+            _ => Err(error("unsupported control")),
+        }
     }
     fn service(&mut self) -> io::Result<()> {
         let (callback, restart) = self
@@ -223,19 +316,84 @@ impl Drop for Effect {
     }
 }
 
+#[allow(unsafe_code)]
+fn scan(p: &Plugin, plan: &Plan) -> io::Result<Vec<Descriptor>> {
+    #[cfg(windows)]
+    if vst::matches(p) {
+        return vst::scan(p, plan);
+    }
+    if !p
+        .path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("clap"))
+    {
+        return Err(error("unsupported format"));
+    }
+    // SAFETY: the disposable scanner has the same ABI requirements as Effect::load.
+    let entry = unsafe { PluginEntry::load(&p.path) }.map_err(|_| error("CLAP load failed"))?;
+    let factory = entry
+        .get_plugin_factory()
+        .ok_or_else(|| error("missing CLAP factory"))?;
+    let text = |s: Option<&std::ffi::CStr>| {
+        s.map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let mut list = vec![];
+    for desc in factory.plugin_descriptors().take(4096) {
+        let mut d = Descriptor {
+            id: text(desc.id()),
+            name: text(desc.name()),
+            vendor: text(desc.vendor()),
+            version: text(desc.version()),
+            params: vec![],
+            state: false,
+        };
+        if let Ok(mut e) = Effect::load(
+            &Plugin {
+                path: p.path.clone(),
+                id: d.id.clone(),
+            },
+            plan,
+        ) && e.describe(&mut d).is_ok()
+            && d.valid()
+        {
+            list.push(d)
+        }
+    }
+    Ok(list)
+}
+fn stage(p: &Plugin, plan: &Plan) -> io::Result<Box<dyn Stage>> {
+    #[cfg(windows)]
+    if vst::matches(p) {
+        return vst::load(p, plan);
+    }
+    Ok(Box::new(Effect::load(p, plan)?))
+}
 struct Chain {
-    effects: Vec<Effect>,
+    scan: Option<Vec<Descriptor>>,
+    effects: Vec<Box<dyn Stage>>,
     frames: usize,
     scratch: Vec<f32>,
 }
 impl Chain {
     fn load(plan: &Plan) -> io::Result<Self> {
+        if let [p] = plan.chain.as_slice()
+            && p.id == SCAN
+        {
+            return Ok(Self {
+                scan: Some(scan(p, plan)?),
+                effects: vec![],
+                frames: plan.frames,
+                scratch: vec![],
+            });
+        }
         let effects = plan
             .chain
             .iter()
-            .map(|p| Effect::load(p, plan))
+            .map(|p| stage(p, plan))
             .collect::<io::Result<_>>()?;
         Ok(Self {
+            scan: None,
             effects,
             frames: plan.frames,
             scratch: vec![0.; plan.frames * plan.channels],
@@ -243,6 +401,13 @@ impl Chain {
     }
 }
 impl Processor for Chain {
+    fn control(&mut self, kind: u32, data: &[u8]) -> io::Result<Vec<u8>> {
+        match (kind, &self.scan, self.effects.as_mut_slice()) {
+            (DESCRIBE, Some(list), _) => Ok(serde_json::to_vec(list)?),
+            (_, None, [e]) => e.control(kind, data),
+            _ => Err(error("invalid host command")),
+        }
+    }
     fn idle(&mut self) -> io::Result<()> {
         for effect in &mut self.effects {
             effect.service()?

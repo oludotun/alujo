@@ -116,7 +116,13 @@ impl Reporter {
             allocations: f.taps.active.dsp_allocations,
             driver_failures: f.driver_failures,
             worst: std::mem::take(&mut f.worst),
-            error: f.error.clone(),
+            error: if f.error.is_empty() {
+                graph
+                    .and_then(|g| g.warnings.message())
+                    .unwrap_or_else(|| f.error.clone())
+            } else {
+                f.error.clone()
+            },
             device: f
                 .driver
                 .as_ref()

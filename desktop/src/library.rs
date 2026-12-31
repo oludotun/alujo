@@ -83,6 +83,16 @@ fn save(root: &Path, p: Project, dest: &Path, kind: Kind) -> Result<String> {
     let result = (|| -> Result<String> {
         let store = Store::create(&dir, p)?;
         let p = &store.project;
+        for key in p
+            .devices
+            .values()
+            .chain(p.presets.values())
+            .filter_map(|d| d.plugin.as_ref()?.state.as_deref())
+            .collect::<BTreeSet<_>>()
+        {
+            let data = alujo_desktop::plugins::state(root, key).map_err(problem)?;
+            alujo_studio::store::atomic(&dir.join(format!("assets/{key}.plugin")), &data)?;
+        }
         for key in p.assets.keys() {
             let name = format!("assets/{key}.wav");
             copy_file(&root.join(&name), &dir.join(&name))?;

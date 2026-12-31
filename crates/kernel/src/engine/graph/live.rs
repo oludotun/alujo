@@ -83,6 +83,29 @@ impl Live {
         }
         Ok(live)
     }
+    /// Bind external inserts after validation but before latency priming.
+    pub fn hosted(
+        project: &Project,
+        root: &Path,
+        range: [i64; 2],
+        start: Option<usize>,
+        mut bind: impl FnMut(&str, &Device) -> Option<Box<dyn ExternalInsert>>,
+    ) -> Result<Self> {
+        let mut graph = Graph::compile_mode(project, root, false, Some(range), true, start)?;
+        for node in &mut graph.nodes {
+            for insert in &mut node.chain {
+                if let Some(ext) = &mut insert.external {
+                    ext.processor = bind(&insert.id, &insert.device);
+                }
+            }
+        }
+        let mut live = Self::from_graph(graph)?;
+        if start.is_some() && live.skip != 0 {
+            live.graph.run_window(1, false)?;
+            live.consumed = std::mem::take(&mut live.skip);
+        }
+        Ok(live)
+    }
     fn from_graph(mut graph: Graph) -> Result<Self> {
         let write = graph.nodes.last().unwrap().write_start;
         let latency = graph.latency() + write - graph.offset;
