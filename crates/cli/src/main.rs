@@ -8,6 +8,13 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     let mut args: Vec<_> = std::env::args().skip(1).collect();
+    if args == [alujo_ai::WORKER_FLAG] {
+        return if alujo_ai::serve().is_ok() {
+            ExitCode::SUCCESS
+        } else {
+            ExitCode::FAILURE
+        };
+    }
     let machine = args.iter().any(|s| s == "--json");
     args.retain(|s| s != "--json");
     let mut records = vec![];

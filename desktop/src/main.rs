@@ -21,6 +21,7 @@ use browser::Browser;
 mod controls;
 mod devices;
 mod mixer;
+mod models;
 mod plugin_panel;
 mod shell;
 use mixer::Mix;
@@ -106,6 +107,7 @@ fn style(ctx: &Context) {
     });
 }
 struct App {
+    models: models::Panel,
     plugins: plugin_panel::Panel,
     media: library::Media,
     audio_edit: audio_edit::EditorState,
@@ -151,6 +153,7 @@ impl App {
         prefs.remember(root.clone());
         Self {
             prefs,
+            models: Default::default(),
             plugins: plugin_panel::Panel::load(),
             media: Default::default(),
             audio_edit: Default::default(),
@@ -364,6 +367,12 @@ impl eframe::App for App {
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let first = args.next().map(PathBuf::from);
+    if first.as_deref() == Some(Path::new(alujo_ai::WORKER_FLAG)) {
+        if args.next().is_some() || alujo_ai::serve().is_err() {
+            std::process::exit(1);
+        }
+        return;
+    }
     if first.as_deref() == Some(Path::new("--audio-build")) {
         println!(
             "{}",

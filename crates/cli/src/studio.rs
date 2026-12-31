@@ -23,6 +23,7 @@ pub const USAGE: &str = "Alujo headless studio
   replay DIR                             verify DIR/receipt.json
   testsong [DIR] [--seed N] [--level 1..5] [--bars N] [--rate HZ]
   mcp DIR [--connect]                    ops [NAME] [--schema]
+  models                                 worker-check CACHE --accept-licence ID [--seed N]
   probe                                  matrix
 Options accept --json. Positions use ticks (15360 per quarter) or bar.beat.tick.";
 fn bad(s: &str) -> Error {
@@ -70,6 +71,13 @@ fn flags(args: &[String], start: usize) -> Result<()> {
 }
 pub fn run(args: &[String]) -> Result<Value> {
     let cmd = required(args, 0)?;
+    if cmd == "models" && args.len() == 1 {
+        let model = alujo_ai::manifest();
+        return Ok(json!({"models":[{"manifest":model, "id":model.id(), "fixture":true}]}));
+    }
+    if cmd == "worker-check" {
+        return worker_check(&args[1..]);
+    }
     let has = |key: &str| args.iter().any(|s| s == key);
     if cmd == "ops" {
         let mut names = args[1..].iter().filter(|x| *x != "--schema");
@@ -301,5 +309,38 @@ pub fn run(args: &[String]) -> Result<Value> {
         "analyze" if has("--production") => alujo_studio::production::audit(&s.project, root),
         "analyze" => export::analyze(&s),
         _ => Err(bad(USAGE)),
+    }
+}
+
+fn worker_check(args: &[String]) -> Result<Value> {
+    use alujo_ai::{Queue, Request, State};
+    let (root, accepted, seed) = match args {
+        [root, flag, accepted] if flag == "--accept-licence" => (root, accepted, 0),
+        [root, flag, accepted, option, seed]
+            if flag == "--accept-licence" && option == "--seed" =>
+        {
+            (
+                root,
+                accepted,
+                seed.parse().map_err(|_| bad("Expected an unsigned seed"))?,
+            )
+        }
+        _ => {
+            return Err(bad(
+                "Run alujo models, then worker-check CACHE --accept-licence ID [--seed N]",
+            ));
+        }
+    };
+    let queue = Queue::new(root.into())?;
+    let ticket = queue.submit(Request::example(seed), accepted)?;
+    loop {
+        match ticket.state() {
+            state @ State::Complete { .. } => {
+                return Ok(json!({"key":ticket.key(),"result":state}));
+            }
+            State::Failed { code, message } => return Err(Error::new(&code, "worker", message)),
+            State::Cancelled => return Err(Error::new("E_CANCELLED", "worker", "Cancelled")),
+            _ => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
     }
 }

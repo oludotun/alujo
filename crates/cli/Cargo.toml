@@ -12,6 +12,7 @@ name = "alujo"
 path = "src/main.rs"
 
 [dependencies]
+alujo-ai.workspace = true
 alujo-studio.workspace = true
 serde_json.workspace = true
 alujo-kernel.workspace = true

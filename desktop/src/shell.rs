@@ -58,6 +58,10 @@ impl App {
                     self.media.open = true;
                     ui.close();
                 }
+                if ui.button("Model manager…").clicked() {
+                    self.models.open = true;
+                    ui.close();
+                }
                 ui.label("Recent projects");
                 for path in self.prefs.recent.clone() {
                     if ui
@@ -555,6 +559,7 @@ impl App {
 }
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
+        self.models.show(ctx, &self.client.status);
         self.delivery_dialogs(ctx);
         self.recording_dialog(ctx);
         self.audio_tools(ctx);

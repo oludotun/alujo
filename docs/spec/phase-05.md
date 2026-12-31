@@ -5,6 +5,8 @@
 
 This is the largest AI phase. It has three parts that can be released separately: **5A** assistant and safety, **5B** composing and mixing, **5C** song split.
 
+[Phase 5A implementation and validation](../results/phase5/README.md) covers the first P5-01 worker, desktop controls and CLI checks.
+
 ## Design
 
 ### Model workers

@@ -374,6 +374,7 @@ impl App {
                 continue;
             };
             if key == Key::Escape {
+                self.models.open = false;
                 self.palette = false;
                 self.settings = false;
                 self.delivery.cancel();

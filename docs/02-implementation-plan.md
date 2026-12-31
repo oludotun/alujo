@@ -300,6 +300,8 @@ An agent can make and export a simple, complete song with no UI.
 
 ### Phase 5: AI producer and song split
 
+**Started 31 December 2026.** Phase 5A begins with [P5-01, the local worker queue and licence review](results/phase5/README.md). The initial release build uses a synthetic CPU worker. P5-02 covers permissions and approvals before connecting an assistant to project tools.
+
 **Features:** MI-6, MX-10, MX-13, FX-9, BR-2, BR-4, AI-6, AI-7, AI-8, AI-9, AI-10, AI-11, AI-12, AI-13, AI-14, AI-15, AI-16, SR-2, SR-3, SR-4, SR-5, SR-6, SR-7, SR-8, SR-9, SR-10
 
 **Gate:** 20 fixed briefs across 10 genres run from brief to master. All meet their technical targets, all replay exactly, and listeners in a blind test prefer the result to phase 1 output. The pipeline also runs with a local model and no network.

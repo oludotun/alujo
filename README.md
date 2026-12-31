@@ -14,6 +14,8 @@ The [Phase 3 desktop preview](desktop/README.md#record-standalone-audio-phase-3-
 
 The [Phase 4 desktop preview](desktop/README.md#use-a-third-party-effect) hosts compatible CLAP and Windows VST3 effects and instruments in isolated processes. It supports automation, presets, channel routing, printing and verified export with frozen plugin audio. See the [offline checks and remaining gates](docs/results/phase4/printing.md).
 
+The [Phase 5A preview](docs/results/phase5/README.md) adds a local worker queue and a **Model manager** in the project menu. The built-in test worker uses synthetic inputs and runs offline.
+
 ## Compare the earlier UI prototypes
 
 On Windows, double-click [Check Alujo UI.cmd](Check%20Alujo%20UI.cmd) from a local checkout. The [walkthrough](lab/ui-checks.md) covers opening both prototypes, checking input and saving observations. The [ZBook report](docs/results/phase0/zbook.md) separates automated measurements from human checks.

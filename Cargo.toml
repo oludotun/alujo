@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/dsp", "crates/time", "crates/kernel", "crates/cli", "crates/studio", "crates/model", "crates/analysis", "crates/devices", "crates/formats", "crates/ops", "crates/store"]
+members = ["crates/dsp", "crates/time", "crates/kernel", "crates/cli", "crates/studio", "crates/model", "crates/analysis", "crates/devices", "crates/formats", "crates/ops", "crates/store", "crates/ai"]
 exclude = ["vendor/alujo-libm"]
 resolver = "3"
 
@@ -10,6 +10,7 @@ rust-version = "1.95"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+alujo-ai = { path = "crates/ai", version = "0.1.0" }
 alujo-model = { path = "crates/model", version = "0.1.0" }
 alujo-analysis = { path = "crates/analysis", version = "0.1.0" }
 alujo-devices = { path = "crates/devices", version = "0.1.0" }

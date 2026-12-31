@@ -25,6 +25,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "alujo-ai"
+version = "0.1.0"
+dependencies = [
+ "alujo-model",
+ "alujo-store",
+ "blake3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "alujo-analysis"
 version = "0.1.0"
 dependencies = [
@@ -41,6 +52,7 @@ dependencies = [
 name = "alujo-cli"
 version = "0.1.0"
 dependencies = [
+ "alujo-ai",
  "alujo-dsp",
  "alujo-kernel",
  "alujo-studio",

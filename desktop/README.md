@@ -2,6 +2,12 @@
 
 The Graphite workspace pairs a wide Playlist with a floating Channel rack. Press **Alt+I** to open or hide the Inspector. Drag its left edge, or use **F10** to enter the width. Visibility and width are saved in logical points as local preferences, independent of the song. The Inspector follows track and clip selections. Double-click its edge to return to 256 points.
 
+## Check the local model worker
+
+In a build from this checkout, open the project menu and choose **Model manager**. Review the test worker terms, accept for this session and select **Queue test**. Run the same seed twice to see **Complete** followed by **Reused**. Change the seed to request a fresh result. **Pause**, **Resume** and **Cancel** control these jobs only.
+
+The built-in CPU test produces synthetic bytes. It reads no project audio, downloads no weights and changes no tracks. Closing the panel leaves jobs running. A new playback or disk dropout pauses the queue until you resume it. Changing projects or quitting cancels pending work. Verified results stay in the local settings folder under `worker-cache`. See [Phase 5A checks and limits](../docs/results/phase5/README.md).
+
 ## Run from a checkout
 
 Use the repository's Rust toolchain. Linux needs ALSA, udev, Wayland and X11 development headers. The [desktop workflow](../.github/workflows/desktop.yml) lists the packages. The separate workspace keeps graphics and device libraries out of standalone builds.
