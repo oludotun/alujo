@@ -219,6 +219,25 @@ pub fn serve(root: &Path) -> Result<()> {
                 } else {
                     Err(error("Expected 0 to 60 seconds"))
                 }
+            } else if r.method == "apply"
+                && last_update.elapsed() >= interval
+                && live.status()["playing"] == true
+            {
+                // Overlap playback with the journal flush. This server still
+                // serialises all requests and replies only after sync succeeds.
+                let mut previewed = false;
+                let result = store.apply_with_preview(r.params, |p| {
+                    live.update_received(Arc::new(p), root, r.received);
+                    previewed = true;
+                });
+                if previewed {
+                    if result.is_err() {
+                        live.update(Arc::new(store.project.clone()), root);
+                    }
+                    installed = store.revision();
+                    last_update = Instant::now();
+                }
+                result
             } else {
                 dispatch(&mut store, &mut live, levels.as_mut(), &r.method, r.params)
             };

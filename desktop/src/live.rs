@@ -16,6 +16,8 @@ mod diagnostics;
 mod meters;
 mod output;
 #[cfg(windows)]
+pub(crate) use output::cable_sweep;
+#[cfg(windows)]
 pub use output::exclusive::capabilities as exclusive_capabilities;
 mod plans;
 mod priority;
@@ -130,6 +132,8 @@ struct Feeder {
     submitted: Instant,
     revision: usize,
     applied: usize,
+    tail: usize,
+    rewriting: usize,
     applied_at: Option<Instant>,
     edits: usize,
     fast: usize,
@@ -169,6 +173,8 @@ impl Feeder {
             submitted: now,
             revision: 0,
             applied: 0,
+            tail: 0,
+            rewriting: 0,
             applied_at: None,
             edits: 0,
             fast: 0,
@@ -222,6 +228,11 @@ impl Feeder {
         {
             return None;
         }
+        // A shorter endpoint write leaves more audio under our control.
+        // Keep the full reserve even when every observed request is 480.
+        if self.bus.shared.load(Acquire) {
+            return Some(DEPTH);
+        }
         let guard = (rate * 40).div_ceil(1000);
         Some((guard + largest).div_ceil(FRAMES).min(DEPTH))
     }
@@ -274,6 +285,7 @@ impl Feeder {
         }
         self.graph = None;
         self.bus.clear();
+        self.rewriting = 0;
         self.start_frames = self.bus.frames.load(Acquire);
         self.finished = false;
         self.dirty = self.playing;
@@ -350,6 +362,7 @@ impl Feeder {
                 self.dirty = self.playing;
             }
             "gesture" => {
+                self.revisit();
                 if let Some(graph) = &mut self.graph {
                     graph.gesture(
                         cmd["track"].as_str().unwrap_or_default(),
@@ -408,6 +421,7 @@ impl Feeder {
             // when choosing the replacement stream's priming target.
             self.bus.buffer.store(0, Relaxed);
             self.bus.latency.store(0, Relaxed);
+            self.bus.shared.store(false, Release);
             self.bus.stream_us.store(0, Relaxed);
             self.bus.min_buffer.store(usize::MAX, Relaxed);
             self.bus.max_buffer.store(0, Relaxed);
@@ -424,10 +438,48 @@ impl Feeder {
         }
         Ok(())
     }
+    // Only the callback owns the current partially read packet. The unclaimed
+    // suffix may be re-rendered from the exact state before its first sample.
+    fn editable(&self) -> usize {
+        let Some(g) = self.graph.as_ref() else {
+            return 0;
+        };
+        if self.fade.is_some()
+            || self.preview.is_some()
+            || !self.playing
+            || self.finished
+            || self.rate() != self.project.sample_rate
+            || output::is_dedicated(&self.choice)
+            || !g.compatible_mix(&self.root, &self.settings)
+            || g.project().tempo != self.project.tempo
+            || g.project().end_tick() != self.project.end_tick()
+        {
+            return 0;
+        }
+        self.bus
+            .queue
+            .len()
+            .saturating_sub(self.rewriting)
+            .min(g.history())
+    }
+    fn edit_cursor(&self) -> usize {
+        self.graph
+            .as_ref()
+            .map_or(0, |g| g.frame() - self.editable() * FRAMES)
+    }
+    fn revisit(&mut self) {
+        let n = self.editable();
+        if n > 0 {
+            self.graph.as_mut().unwrap().rewind(n);
+            self.rewriting += n;
+            self.bus.start_edit(self.tail - self.rewriting, self.tail);
+        }
+    }
     fn install(&mut self, mut plan: plans::Plan) -> Result<(), String> {
         if plan.revision != self.revision {
             return Ok(());
         }
+        self.revisit();
         if let Some(mut prepared) = plan.new.take() {
             if let Some(old) = &mut self.graph {
                 let Some(moved) = prepared.player.align(old) else {
@@ -536,7 +588,7 @@ impl Feeder {
         if self.finished {
             return Ok(());
         }
-        if self.bus.queue.len() >= self.prime_depth() {
+        if self.rewriting == 0 && self.bus.queue.len() >= self.prime_depth() {
             // The first hardware callback can shrink the target while
             // priming. Do not park forever with a full, stopped queue.
             self.bus.playing.store(true, Release);
@@ -544,6 +596,7 @@ impl Feeder {
         }
         self.bus.begin_packet();
         let mut packet = Packet {
+            ticket: self.tail - self.rewriting,
             generation: self.bus.generation.load(Acquire),
             revision: self.applied,
             submitted: self.applied_at,
@@ -553,13 +606,19 @@ impl Feeder {
         let rate = self.rate();
         if let Some(graph) = &mut self.graph {
             let now = Instant::now();
+            let record = self.fade.is_none()
+                && self.preview.is_none()
+                && !output::is_dedicated(&self.choice)
+                && rate == self.project.sample_rate;
+            let allocations = audit(|| graph.remember(record));
+            self.taps.active.dsp_allocations += allocations;
             graph.fill(
                 &mut packet,
                 rate,
                 self.settings.metro,
                 &mut self.taps.active,
             )?;
-            self.plans.cursor.store(graph.frame(), Release);
+
             if let Some(old) = &mut self.fade {
                 let mut prior = Packet::default();
                 let allocations = old.taps.active.dsp_allocations;
@@ -594,7 +653,19 @@ impl Feeder {
         }
         packet.last = self.preview.is_none() && self.graph.is_none();
         self.finished = packet.last;
-        let _ = self.bus.queue.push(packet);
+        if self.rewriting > 0 {
+            self.bus.replace(packet);
+            self.rewriting -= 1;
+        } else {
+            self.bus
+                .queue
+                .push(packet)
+                .map_err(|_| "Playback queue full")?;
+            self.tail += 1;
+        }
+        if self.plans.waiting() {
+            self.plans.cursor.store(self.edit_cursor(), Release);
+        }
         self.bus.end_packet();
         // Start only when the full reserve is available, even if WASAPI
         // requests a larger period than its nominal 10 ms.
@@ -643,7 +714,7 @@ impl Feeder {
             // Signals from CPAL packet consumption, UI requests and the plan
             // compiler interrupt this wait. The timeout is only for telemetry.
             if self.finished
-                || self.bus.queue.len() >= self.prime_depth()
+                || (self.rewriting == 0 && self.bus.queue.len() >= self.prime_depth())
                 || (self.graph.is_none() && (self.plans.waiting() || self.preview.is_none()))
                 || (self.driver.is_none() && self.retry > Instant::now())
             {

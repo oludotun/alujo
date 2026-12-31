@@ -368,7 +368,32 @@ pub(super) struct Source {
     automation: Vec<graph::Curve>,
     clock: graph::control::TempoClock,
 }
+pub(super) struct Voices {
+    active: Vec<Playing>,
+    next: usize,
+    prev: Option<f64>,
+}
 impl Source {
+    pub(super) fn history_bytes(&self) -> usize {
+        self.active.capacity() * size_of::<Playing>()
+    }
+    pub(super) fn voices(&self) -> Voices {
+        Voices {
+            active: Vec::with_capacity(self.active.capacity()),
+            next: 0,
+            prev: None,
+        }
+    }
+    pub(super) fn save(&self, state: &mut Voices) {
+        state.active.clone_from(&self.active);
+        state.next = self.next;
+        state.prev = self.prev;
+    }
+    pub(super) fn restore(&mut self, state: &Voices) {
+        self.active.clone_from(&state.active);
+        self.next = state.next;
+        self.prev = state.prev;
+    }
     fn add(&mut self, budget: &mut usize, event: Event) -> Result<()> {
         if self.events.len() >= 200_000 || *budget == 0 {
             return Err(Error::new("E_RANGE", "clips", "Too many compiled events"));

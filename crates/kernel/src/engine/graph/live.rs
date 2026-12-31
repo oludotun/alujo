@@ -2,6 +2,7 @@
 //! Prepare on the control thread. No whole-song output, pool creation or file
 //! access in pull. Only the outstanding fragment of a 64-frame block survives.
 use super::*;
+mod history;
 
 /// Optional host taps. The graph never reads a clock. Each tap is called on
 /// the pull thread, where observers must avoid blocking and allocating.
@@ -29,6 +30,8 @@ pub trait Monitor {
 impl Monitor for () {}
 
 pub struct Live {
+    history: Vec<history::Checkpoint>,
+    saved: usize,
     parallel: Option<workers::Parallel>,
     graph: Graph,
     master: usize,
@@ -89,6 +92,8 @@ impl Live {
         }
         let master = graph.nodes.last().unwrap().slot;
         Ok(Self {
+            history: vec![],
+            saved: 0,
             parallel: workers::Parallel::new(&graph),
             master,
             consumed: BLOCK,
@@ -247,6 +252,37 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rewind_replays_identical_pcm_through_effects_and_partial_blocks() {
+        let mut p = crate::song::generate(419, 5, 2, 48000).unwrap();
+        for kind in ["limiter", "reverb", "delay"] {
+            let id = format!("dev_{kind}");
+            p.devices.insert(
+                id.clone(),
+                Device {
+                    kind: kind.into(),
+                    ..Default::default()
+                },
+            );
+            p.master.push(id);
+        }
+        let mut live = Live::prepare(&p, Path::new(".")).unwrap();
+        assert!(!live.prepare_history(8, 100));
+        assert!(live.prepare_history(8, 64 * 1024 * 1024));
+        live.pull(&mut [[0.; 2]; 37]);
+        let mut pcm = vec![[0.; 2]; 128 * 23];
+        for block in pcm.chunks_mut(128) {
+            live.save_packet();
+            assert_eq!(live.pull(block), 128);
+        }
+        assert_eq!(live.available_history(), 8);
+        assert!(!live.rewind_packets(9));
+        assert!(live.rewind_packets(8));
+        let mut replay = vec![[0.; 2]; 8 * 128];
+        live.pull(&mut replay);
+        assert_eq!(replay, pcm[15 * 128..]);
+        assert!(!live.rewind_packets(1));
+    }
     #[test]
     fn edit_preserves_limiter_and_filter_state_at_partial_latency() {
         let mut p = crate::song::generate(419, 5, 2, 48000).unwrap();

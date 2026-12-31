@@ -230,7 +230,7 @@ impl History {
         });
         let mut extra = json!({
             "requested_frames":s.requested_frames,"driver_open":s.active,"queue_target":s.queue_target,"sustained_reserve":s.sustained_reserve,
-            "stream_latency_us":bus.stream_us.load(Relaxed),"recent_gaps":self.gaps,
+            "shared_event_output":bus.shared.load(Acquire),"stream_latency_us":bus.stream_us.load(Relaxed),"recent_gaps":self.gaps,
             "edit_swaps":s.edits,"fast_edits":s.fast,"state_transfers":s.transfers,"edit_us":s.swap_us,
             "applied_revision":bus.applied.load(Acquire),"max_silence":AUDIT.then_some(bus.silence.load(Relaxed)),
             "edit_callback_us":AUDIT.then_some(bus.edit_callback_us.load(Relaxed)),

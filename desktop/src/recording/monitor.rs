@@ -191,6 +191,7 @@ pub fn calibrate(
     channel: usize,
     device: &str,
     buffer: u64,
+    events: bool,
 ) -> Result<(u64, i64), String> {
     let rate = input.rate();
     validate(rate, input.channels(), &[channel])?;
@@ -244,12 +245,20 @@ pub fn calibrate(
         )
     };
     cfg.buffer_size = cpal::BufferSize::Fixed(buffer as u32);
-    let playback = build(cfg)
-        .or_else(|_| {
-            cfg.buffer_size = cpal::BufferSize::Default;
+    // Use the same driver path as playback. Never save a CPAL measurement
+    // against the shorter WASAPI write or vice versa.
+    let playback = if events {
+        None
+    } else {
+        Some(
             build(cfg)
-        })
-        .map_err(|e| e.to_string())?;
+                .or_else(|_| {
+                    cfg.buffer_size = cpal::BufferSize::Default;
+                    build(cfg)
+                })
+                .map_err(|e| e.to_string())?,
+        )
+    };
     capture.play().map_err(|e| e.to_string())?;
     let deadline = Instant::now() + Duration::from_secs(4);
     let wait = |ready: &dyn Fn() -> bool| -> Result<(), String> {
@@ -265,8 +274,23 @@ pub fn calibrate(
         Ok(())
     };
     wait(&|| ring.frames.len() >= rate as usize / 4)?;
-    playback.play().map_err(|e| e.to_string())?;
-    wait(&|| start.load(Acquire) != 0)?;
+    if let Some(stream) = &playback {
+        stream.play().map_err(|e| e.to_string())?;
+        wait(&|| start.load(Acquire) != 0)?;
+    } else {
+        #[cfg(windows)]
+        start.store(
+            crate::live::cable_sweep(
+                output.id().map_err(|e| e.to_string())?.id().into(),
+                rate,
+                buffer,
+                &sweep(rate),
+            )?,
+            Release,
+        );
+        #[cfg(not(windows))]
+        return Err("WASAPI calibration requires Windows".into());
+    }
     let a = status.first_ns.load(Acquire);
     let b = start.load(Acquire);
     let need = elapsed_frames(a, b, rate).max(0) as usize + rate as usize + 2048;

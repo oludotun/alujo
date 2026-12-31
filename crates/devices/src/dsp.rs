@@ -128,7 +128,7 @@ impl Adsr {
 }
 
 /// A fixed integer delay. Reading precedes overwriting, including at wrap.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Delay {
     memory: Vec<Stereo>,
     pos: usize,

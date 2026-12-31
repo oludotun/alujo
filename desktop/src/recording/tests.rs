@@ -162,6 +162,7 @@ fn grouped_loop_commit_undo_replay_and_recovery() {
         cycle: Some([0, 48000]),
         device: "output".into(),
         buffer: 256,
+        shared_event_output: false,
         output_latency: 94,
     };
     files

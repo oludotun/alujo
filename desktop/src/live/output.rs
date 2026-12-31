@@ -7,9 +7,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize};
 
 #[cfg(windows)]
 pub mod exclusive;
+#[cfg(windows)]
+mod shared;
 pub const FRAMES: usize = 128;
 pub const DEPTH: usize = 24;
 pub struct Packet {
+    pub ticket: usize,
     pub audio: [Stereo; FRAMES],
     pub count: usize,
     pub anchor: Option<usize>,
@@ -23,6 +26,7 @@ pub struct Packet {
 impl Default for Packet {
     fn default() -> Self {
         Self {
+            ticket: 0,
             audio: [[0.; 2]; FRAMES],
             count: 0,
             anchor: None,
@@ -65,7 +69,14 @@ pub struct Gap {
     rendering_us: Option<u64>,
     callback_interval_us: Option<u64>,
 }
+/// The FIFO remains readable throughout an edit. A replacement is only
+/// valid for its original packet ticket, even if a callback wins the race
+/// and the slot is reused. The producer never pops the live FIFO to edit it.
 pub struct Bus {
+    replacements: Box<[ArrayQueue<Packet>]>,
+    // Exclusive end of the replacement range and of its ready prefix.
+    edit_end: AtomicUsize,
+    edit_ready: AtomicUsize,
     epoch: Instant,
     rendering: AtomicU64,
     ready: AtomicU64,
@@ -94,11 +105,15 @@ pub struct Bus {
     pub max_time: AtomicUsize,
     pub failed: AtomicBool,
     pub latency: AtomicUsize,
+    pub shared: AtomicBool,
     pub stream_us: AtomicUsize,
 }
 impl Default for Bus {
     fn default() -> Self {
         Self {
+            edit_end: AtomicUsize::new(0),
+            edit_ready: AtomicUsize::new(0),
+            replacements: (0..DEPTH).map(|_| ArrayQueue::new(1)).collect(),
             clock: Clock::default(),
             epoch: Instant::now(),
             rendering: AtomicU64::new(0),
@@ -127,11 +142,36 @@ impl Default for Bus {
             max_time: AtomicUsize::new(0),
             failed: AtomicBool::new(false),
             latency: AtomicUsize::new(0),
+            shared: AtomicBool::new(false),
             stream_us: AtomicUsize::new(0),
         }
     }
 }
 impl Bus {
+    pub fn start_edit(&self, first: usize, end: usize) {
+        self.edit_end.store(end, Release);
+        self.edit_ready.store(first, Release);
+    }
+    pub fn replace(&self, packet: Packet) {
+        let ticket = packet.ticket;
+        self.replacements[ticket % DEPTH].force_push(packet);
+        self.edit_ready.store(ticket + 1, Release);
+    }
+    fn next_packet(&self, left: usize, ready: usize) -> Option<Packet> {
+        let queued = self.queue.pop()?;
+        // Never start playing a new revision halfway through an incomplete
+        // refill. Use the original audio if the feeder missed this read.
+        let need = (queued.ticket + left.div_ceil(FRAMES)).min(self.edit_end.load(Acquire));
+        if ready < need {
+            return Some(queued);
+        }
+        let edited = self.replacements[queued.ticket % DEPTH].pop();
+        Some(
+            edited
+                .filter(|p| p.ticket == queued.ticket && p.generation == queued.generation)
+                .unwrap_or(queued),
+        )
+    }
     pub fn anchor(&self) -> Option<[u64; 2]> {
         use std::sync::atomic::Ordering::SeqCst;
         let c = &self.clock;
@@ -195,12 +235,13 @@ impl Reader {
         let mut longest = 0;
         let gain = bus.gain();
         let out_size = out.len() / channels;
+        let ready = bus.edit_ready.load(Acquire);
         for dst in out.chunks_exact_mut(channels) {
             if self.packet.generation != generation || self.index == self.packet.count {
                 if bus.generation.load(Acquire) != generation {
                     break;
                 }
-                let Some(packet) = bus.queue.pop() else {
+                let Some(packet) = bus.next_packet(out_size - rendered, ready) else {
                     if bus.playing.load(Acquire) {
                         let time_us = bus.micros();
                         let age = |then| (then != 0).then_some(time_us.saturating_sub(then));
@@ -370,10 +411,59 @@ pub fn names(scan_asio: bool) -> Vec<String> {
     }
     out
 }
+/// Explicit cable test only. Play one left-channel sweep through the same
+/// shared writer as the engine, retaining the first callback timestamp.
+#[cfg(windows)]
+pub(crate) fn cable_sweep(
+    id: String,
+    rate: u32,
+    period: u64,
+    signal: &[Stereo],
+) -> Result<u64, String> {
+    let bus = Arc::new(Bus::default());
+    bus.volume.store(1f32.to_bits(), Relaxed);
+    for (i, chunk) in signal.chunks(FRAMES).enumerate() {
+        let mut packet = Packet {
+            ticket: i,
+            count: chunk.len(),
+            generation: 1,
+            rate,
+            anchor: (i == 0).then_some(0),
+            last: (i + 1) * FRAMES >= signal.len(),
+            ..Default::default()
+        };
+        for (dst, src) in packet.audio.iter_mut().zip(chunk) {
+            dst[0] = src[0];
+        }
+        bus.queue
+            .push(packet)
+            .map_err(|_| "Sweep exceeds playback buffer")?;
+    }
+    let _stream = shared::open(id, rate, &bus)?;
+    if bus.buffer.load(Acquire) as u64 != period {
+        return Err("Output period changed".into());
+    }
+    bus.playing.store(true, Release);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !bus.done.load(Acquire) {
+        if bus.failed.load(Acquire) || Instant::now() > deadline {
+            return Err("Sweep playback failed".into());
+        }
+        thread::sleep(Duration::from_millis(2));
+    }
+    if bus.deadlines.load(Acquire) > 0 {
+        return Err("Interrupted loopback sweep".into());
+    }
+    // The final packet must drain through the endpoint before stopping.
+    thread::sleep(Duration::from_millis(100));
+    bus.anchor()
+        .map(|a| a[0])
+        .ok_or_else(|| "No sweep clock".into())
+}
 pub struct Output {
     _stream: Option<cpal::Stream>,
     #[cfg(windows)]
-    _exclusive: Option<exclusive::Driver>,
+    _wasapi: Option<exclusive::Driver>,
     pub label: Arc<str>,
     pub rate: u32,
 }
@@ -383,7 +473,7 @@ impl Output {
         if let Some(name) = choice.strip_prefix(exclusive::PREFIX) {
             return Ok(Self {
                 _stream: None,
-                _exclusive: Some(exclusive::open(name, rate, frames, bus)?),
+                _wasapi: Some(exclusive::open(name, rate, frames, bus)?),
                 label: choice.into(),
                 rate,
             });
@@ -408,6 +498,19 @@ impl Output {
                 .ok_or("Output is disconnected. Waiting for reconnection.")?
         };
         let label = label(&host, &device);
+        #[cfg(windows)]
+        if host.id().name() == "WASAPI"
+            && frames == FRAMES as u32
+            && let Ok(id) = device.id()
+            && let Ok(driver) = shared::open(id.id().to_owned(), rate, bus)
+        {
+            return Ok(Self {
+                _stream: None,
+                _wasapi: Some(driver),
+                label: label.into(),
+                rate,
+            });
+        }
         let default = device.default_output_config().map_err(|e| e.to_string())?;
         let mut cfg = default.config();
         cfg.sample_rate = rate;
@@ -433,7 +536,7 @@ impl Output {
         Ok(Self {
             _stream: Some(stream),
             #[cfg(windows)]
-            _exclusive: None,
+            _wasapi: None,
             label: label.into(),
             rate: cfg.sample_rate,
         })
@@ -456,6 +559,74 @@ mod tests {
             p.audio[i] = [((i + start) % 117) as f32 / 128.; 2]
         }
         assert!(bus.queue.push(p).is_ok())
+    }
+    #[test]
+    fn replacements_preserve_driver_owned_samples_and_ignore_expired_tickets() {
+        let bus = Bus::default();
+        let mut reader = Reader::default();
+        bus.volume.store(1f32.to_bits(), Relaxed);
+        bus.playing.store(true, Release);
+        let packet = |ticket, revision, sample| Packet {
+            ticket,
+            revision,
+            count: 128,
+            audio: [[sample; 2]; 128],
+            end_frame: (ticket + 1) * 128,
+            generation: bus.generation.load(Acquire),
+            ..Default::default()
+        };
+        for ticket in 0..DEPTH {
+            assert!(bus.queue.push(packet(ticket, 1, 0.25)).is_ok());
+        }
+        reader.callback(&bus, &mut [0f32; 64], 2, 48000);
+        bus.start_edit(0, DEPTH);
+        for ticket in 0..DEPTH {
+            bus.replace(packet(ticket, 2, 0.5));
+        }
+        assert!(bus.queue.push(packet(DEPTH, 2, 0.75)).is_ok());
+        let mut out = vec![0f32; (DEPTH + 1) * 128 - 32];
+        reader.callback(&bus, &mut out, 1, 48000);
+        assert!(out[..96].iter().all(|&v| v == 0.25));
+        assert!(out[96..out.len() - 128].iter().all(|&v| v == 0.5));
+        assert!(out[out.len() - 128..].iter().all(|&v| v == 0.75));
+        assert_eq!(bus.allocations.load(Relaxed), 0);
+        assert_eq!(bus.starved.load(Relaxed), 0);
+        assert_eq!(bus.applied.load(Acquire), 2);
+    }
+    #[test]
+    fn unfinished_edit_keeps_the_original_callback_intact() {
+        let bus = Bus::default();
+        for i in 0..8 {
+            assert!(
+                bus.queue
+                    .push(Packet {
+                        ticket: i,
+                        count: 128,
+                        revision: 1,
+                        ..Default::default()
+                    })
+                    .is_ok()
+            );
+        }
+        bus.start_edit(0, 8);
+        for ticket in 0..8 {
+            bus.replace(Packet {
+                ticket,
+                count: 128,
+                revision: 2,
+                ..Default::default()
+            });
+            if ticket == 2 {
+                let ready = bus.edit_ready.load(Acquire);
+                for left in (1..=4).rev() {
+                    assert_eq!(bus.next_packet(left * 128, ready).unwrap().revision, 1);
+                }
+            }
+        }
+        let ready = bus.edit_ready.load(Acquire);
+        for left in (1..=4).rev() {
+            assert_eq!(bus.next_packet(left * 128, ready).unwrap().revision, 2);
+        }
     }
     #[test]
     fn shared_reserve_survives_delayed_refills_without_skipping_audio() {

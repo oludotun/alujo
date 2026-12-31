@@ -103,6 +103,8 @@ pub struct Alignment {
     pub frame: i64,
     pub device: String,
     pub buffer: u64,
+    #[serde(default)]
+    pub shared_event_output: bool,
     pub output_latency: i64,
     pub cycle: Option<[i64; 2]>,
 }
@@ -140,6 +142,7 @@ impl Alignment {
             cycle,
             device: status["device"].as_str()?.into(),
             buffer: status["buffer"].as_u64()?,
+            shared_event_output: status["shared_event_output"] == true,
             output_latency: (status["device_ms"].as_f64()? * f64::from(rate) / 1000.).round()
                 as i64,
         })

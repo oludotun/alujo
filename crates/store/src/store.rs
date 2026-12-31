@@ -142,17 +142,20 @@ impl Store {
         atomic(&root.join(".gitignore"), b".alujo.lock\n*.tmp-*\n")?;
         let changes = ops::initial_diff(&json!(Project::default()), &json!(p));
         let (project, hash) = OpenProject::prepare(p)?;
-        store.append(Entry {
-            revision: 0,
-            base: 0,
-            previous: String::new(),
-            hash,
-            author: "system".into(),
-            ops: vec![json!({"op":"project.new","version":1})],
-            changes,
-            undo_of: None,
-            checksum: String::new(),
-        })?;
+        store.append(
+            Entry {
+                revision: 0,
+                base: 0,
+                previous: String::new(),
+                hash,
+                author: "system".into(),
+                ops: vec![json!({"op":"project.new","version":1})],
+                changes,
+                undo_of: None,
+                checksum: String::new(),
+            },
+            |_| {},
+        )?;
         store.project = project;
         store.after_commit();
         Ok(store)
@@ -360,7 +363,7 @@ impl Store {
         }
         Ok(())
     }
-    fn append(&mut self, mut entry: Entry) -> Result<()> {
+    fn append(&mut self, mut entry: Entry, written: impl FnOnce(&Project)) -> Result<()> {
         self.active()?;
         entry.previous = self
             .entries
@@ -370,7 +373,10 @@ impl Store {
         let mut bytes = serde_json::to_vec(&entry)?;
         bytes.push(b'\n');
         let old = self.log.seek(SeekFrom::End(0))?;
-        if let Err(e) = self.log.write_all(&bytes).and_then(|_| self.log.sync_all()) {
+        if let Err(e) = self.log.write_all(&bytes).and_then(|_| {
+            written(&self.project);
+            self.log.sync_all()
+        }) {
             self.log.set_len(old)?;
             self.log.sync_all()?;
             return Err(e.into());
@@ -483,6 +489,26 @@ impl Store {
         ))
     }
     pub fn apply(&mut self, batch: Value, dry: bool) -> Result<Value> {
+        self.apply_inner(batch, dry, None)
+    }
+
+    /// Audition a validated batch after its complete record is written. Only
+    /// a successful return commits it. On error the caller must restore audio
+    /// from the unchanged project if the callback ran.
+    pub fn apply_with_preview(
+        &mut self,
+        batch: Value,
+        mut preview: impl FnMut(Project),
+    ) -> Result<Value> {
+        self.apply_inner(batch, false, Some(&mut preview))
+    }
+
+    fn apply_inner(
+        &mut self,
+        batch: Value,
+        dry: bool,
+        preview: Option<&mut dyn FnMut(Project)>,
+    ) -> Result<Value> {
         self.active()?;
         if let Some(fields) = batch.as_object() {
             for k in fields.keys() {
@@ -568,6 +594,7 @@ impl Store {
                 },
                 dry,
                 metadata_only,
+                preview,
             );
         }
         let before = json!(current);
@@ -641,6 +668,7 @@ impl Store {
             },
             dry,
             metadata_only,
+            preview,
         )
     }
 
@@ -688,6 +716,7 @@ impl Store {
             },
             false,
             false,
+            None,
         )
     }
 
@@ -721,6 +750,7 @@ impl Store {
             },
             false,
             false,
+            None,
         )
     }
     fn finish(
@@ -729,6 +759,7 @@ impl Store {
         mut e: Entry,
         dry: bool,
         metadata_only: bool,
+        preview: Option<&mut dyn FnMut(Project)>,
     ) -> Result<Value> {
         let end = p.end_tick().max(self.project.end_tick());
         let staged = if metadata_only {
@@ -743,7 +774,20 @@ impl Store {
             "dry_run":dry,"rebased":e.base!=self.revision(),"diff":e.changes,"ops":e.ops,
             "affected_ticks":[0,end]});
         if !dry {
-            self.append(e)?;
+            self.append(e, |previous| {
+                if let Some(send) = preview {
+                    // Metadata edits borrow the existing content bank. Audio
+                    // needs a complete immutable copy, including every note.
+                    let project = match &staged {
+                        Some(full) => (**full).clone(),
+                        None => Project {
+                            contents: previous.contents.clone(),
+                            ..p.clone()
+                        },
+                    };
+                    send(project);
+                }
+            })?;
             if let Some(full) = staged {
                 self.project = full;
             } else {
@@ -774,6 +818,32 @@ impl Drop for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn preview_matches_committed_audio_and_skips_invalid_batches() {
+        let dir = std::env::temp_dir().join(format!("alujo-preview-{}", std::process::id()));
+        {
+            let mut s =
+                Store::create(&dir, crate::song::generate(98, 2, 1, 48000).unwrap()).unwrap();
+            assert!(
+                s.apply_with_preview(json!({"base":9, "ops":[]}), |_| panic!(
+                    "previewed conflict"
+                ))
+                .is_err()
+            );
+            let id = s.project.contents.keys().next().unwrap().clone();
+            for batch in [
+                json!([{"op":"track.update","id":"trk_00","value":{"gain_db":-4.}}]),
+                json!([{"op":"notes.add","id":id,"notes":[{"key":60,"at":0,"length":100}]}]),
+            ] {
+                let mut hashes = Vec::new();
+                s.apply_with_preview(batch, |p| hashes.push(p.hash()))
+                    .unwrap();
+                assert_eq!(hashes, [s.project.hash()]);
+            }
+        }
+        assert_eq!(Store::open(&dir, false).unwrap().revision(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn staged_snapshot_preserves_contents_and_revision() {
         let dir = std::env::temp_dir().join(format!("alujo-stage-{}", std::process::id()));

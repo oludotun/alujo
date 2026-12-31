@@ -26,12 +26,13 @@ def budget(report, edits):
     times = report.get("request_to_output_ms", {})
     if times.get("count") != edits:
         return "incomplete"
-    if any(report[k] for k in ("dropouts", "gap_frames", "allocations", "dsp_allocations")):
+    if any(report[k] for k in ("dropouts", "gap_frames", "allocations", "dsp_allocations")) or any(
+            report.get(k) for k in ("missed", "driver_errors")):
         return "interrupted"
     return "pass" if times["maximum"] < 50 else "over-budget"
 
 
-def exercise(client, endpoint, frames, edits):
+def exercise(client, endpoint, frames, edits, idle=0):
     def request(method, **params):
         line = json.dumps(dict(method=method, params=params))
         print(line, file=client.stdin, flush=True)
@@ -93,6 +94,14 @@ def exercise(client, endpoint, frames, edits):
     generation = state["generation"]
     rows = []
     for i in range(edits):
+        if idle:
+            time.sleep(idle)
+            state = status()
+            verify(state)
+            if not state.get("sustained_reserve"):
+                raise RuntimeError("Shared playback did not reach its idle reserve")
+        queued = state.get("queue_ms")
+        target = state.get("queue_target")
         before = state["applied_revision"]
         if i % 3 == 0:
             op = dict(op="track.update", id=clip["track"], value=dict(gain_db=-14.1+i*0.2))
@@ -119,7 +128,8 @@ def exercise(client, endpoint, frames, edits):
         # spans, from server receipt to submission, then submission to output.
         total = ((before_submit + estimate) / 1000 + state["graph_ms"]
                  if estimate and before_submit is not None else None)
-        rows.append(dict(before_submit_ms=before_submit/1000 if before_submit is not None else None,
+        rows.append(dict(queued_ms=queued, target_frames=target, swap_ms=state["edit_us"]/1000,
+                         before_submit_ms=before_submit/1000 if before_submit is not None else None,
                          request_to_output_ms=total, kind=("gain", "mute", "note")[i % 3], journal_ms=ack,
                          callback_ms=state["edit_callback_us"]/1000,
                          estimated_output_ms=estimate/1000 if estimate else None))
@@ -132,18 +142,22 @@ def exercise(client, endpoint, frames, edits):
         "max_silence", "render_overruns", "min_buffer", "max_buffer", "rate",
         "edit_swaps", "fast_edits", "state_transfers", "device", "requested_frames",
         "stream_latency_us", "queue_target", "graph_ms", "device_ms", "volume")}
+    report["shared_event_output"] = state.get("shared_event_output")
     for key in ("journal_ms", "callback_ms", "estimated_output_ms", "request_to_output_ms"):
         values = [row[key] for row in rows if row[key] is not None]
         if values:
             report[key] = describe_ms(values)
     report["tracks"] = len(project["tracks"])
+    report["idle_seconds"] = idle
     report["startup"] = startup
     report["incidents"] = state["incidents"]
+    report["missed"] = state.get("missed")
+    report["driver_errors"] = state.get("driver_errors")
     report["budget"] = budget(report, edits)
     return dict(summary=report, edits=rows)
 
 
-def run(exe, source, endpoint, frames, edits):
+def run(exe, source, endpoint, frames, edits, idle):
     with tempfile.TemporaryDirectory() as folder:
         song = Path(folder) / "song"
         song.mkdir()
@@ -157,7 +171,7 @@ def run(exe, source, endpoint, frames, edits):
                 with subprocess.Popen([exe, "--connect", song], stdin=subprocess.PIPE,
                                       stdout=subprocess.PIPE, text=True, encoding="utf-8") as client:
                     try:
-                        result = exercise(client, endpoint, frames, edits)
+                        result = exercise(client, endpoint, frames, edits, idle)
                     finally:
                         client.stdin.close()
                 if server.wait(timeout=6) != 0:
@@ -177,7 +191,11 @@ def main():
     parser.add_argument("--edits", type=int, default=12)
     parser.add_argument("--repeat", type=int, default=1)
     parser.add_argument("--summary", type=Path)
+    parser.add_argument("--idle", type=float, default=0,
+                        help="Wait this many quiet seconds before each shared edit and require the sustained reserve")
     args = parser.parse_args()
+    if args.idle and (args.exclusive or not math.isfinite(args.idle) or args.idle < 2.1):
+        parser.error("--idle requires shared output and at least 2.1 seconds")
     if args.repeat < 1 or not 3 <= args.edits <= 60:
         parser.error("Use 3 to 60 edits and at least one repeat")
     if args.frames != 128 and not args.exclusive:
@@ -188,7 +206,7 @@ def main():
         for source in args.songs:
             try:
                 result = run(args.exe.resolve(strict=True), source.resolve(strict=True),
-                             endpoint, args.frames, args.edits)
+                             endpoint, args.frames, args.edits, args.idle)
             except (OSError, RuntimeError, ValueError, KeyError, subprocess.TimeoutExpired) as err:
                 failures.append(dict(trial=i+1, song=source.name, error=str(err)))
                 print(json.dumps(failures[-1]), flush=True)
@@ -196,7 +214,7 @@ def main():
             results.append(result)
             print(json.dumps(result), flush=True)
     rows = [r for result in results for r in result["edits"]]
-    totals = dict(endpoint=endpoint or "System default", requested_frames=args.frames,
+    totals = dict(idle_seconds=args.idle, endpoint=endpoint or "System default", requested_frames=args.frames,
                   expected_edits=args.repeat*len(args.songs)*args.edits, edits=len(rows),
                   errors=failures, runs=[result["summary"] for result in results])
     for field in ("request_to_output_ms", "estimated_output_ms", "callback_ms", "journal_ms"):
@@ -205,14 +223,14 @@ def main():
             totals[field] = describe_ms(values)
     for field in ("dropouts", "gap_frames", "allocations", "dsp_allocations"):
         totals[field] = sum(s[field] for s in totals["runs"])
+    for field in ("missed", "driver_errors"):
+        totals[field] = sum(s.get(field) or 0 for s in totals["runs"])
     totals["budget"] = budget(totals, totals["expected_edits"])
     if args.summary:
         args.summary.write_text(json.dumps(totals, indent=2), encoding="utf-8")
     if failures or totals["budget"] in ("interrupted", "incomplete"):
         return 1
-    if endpoint:
-        return 0 if totals["budget"] == "pass" else 2
-    return int(totals["callback_ms"]["maximum"] > 50)
+    return 0 if totals["budget"] == "pass" else 2
 
 
 if __name__ == "__main__":

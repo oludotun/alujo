@@ -55,8 +55,8 @@ pub fn capabilities(rate: u32) -> Vec<Value> {
     }).join().unwrap_or_default()
 }
 pub struct Driver {
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
+    pub(super) stop: Arc<AtomicBool>,
+    pub(super) thread: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Driver {
     fn drop(&mut self) {

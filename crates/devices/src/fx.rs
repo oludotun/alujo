@@ -394,6 +394,7 @@ impl Config {
         }
     }
 }
+#[derive(Clone)]
 struct Space {
     early: Delay,
     lines: [Delay; 16],
@@ -516,6 +517,7 @@ impl Oversample {
     }
 }
 
+#[derive(Clone)]
 pub struct Fx {
     cfg: Config,
     target: Option<Box<Config>>,
@@ -590,6 +592,36 @@ impl Fx {
             }
         }
         if let (Some(a), Some(b)) = (&mut self.oversampler, &old.oversampler) {
+            **a = (**b).clone();
+        }
+    }
+    /// Replicate an already configured insert on the compiler thread without
+    /// recomputing coefficients. VecDeque::clone may omit unused capacity.
+    pub fn checkpoint(&self) -> Self {
+        let mut state = self.clone();
+        state
+            .history
+            .reserve_exact(self.history.capacity() - state.history.len());
+        state
+    }
+    /// Storage estimate for a bounded history of this exact insert.
+    pub fn checkpoint_bytes(&self) -> usize {
+        let space = self.space.as_ref().map_or(0, |s| {
+            s.early.len() + s.lines.iter().map(Delay::len).sum::<usize>()
+        });
+        size_of::<Self>()
+            + size_of::<Config>()
+            + size_of::<Oversample>()
+            + size_of::<Space>()
+            + size_of::<Stereo>() * (self.delay.len() + self.wet.len() + space)
+            + size_of::<(usize, f64)>() * self.history.capacity()
+    }
+    /// Restore a previously prepared instance of the same insert, including
+    /// automation coefficients that transfer between different plans omits.
+    pub fn restore_checkpoint(&mut self, old: &Self) {
+        self.copy_state(old);
+        self.cfg = old.cfg.clone();
+        if let (Some(a), Some(b)) = (&mut self.target, &old.target) {
             **a = (**b).clone();
         }
     }

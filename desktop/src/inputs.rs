@@ -324,11 +324,12 @@ impl PanelState {
                         let input = device.clone();
                         let output = status["device"].as_str().unwrap_or_default().to_owned();
                         let buffer = status["buffer"].as_u64().unwrap();
+                        let events=status["shared_event_output"]==true;
                         self.message.clear();
                         self.cable = Some(std::thread::spawn(move || {
                             let label = input.label.clone();
-                            let (period, delay) = monitor::calibrate(input, ch, &output, buffer)?;
-                            let file = profile_path(&label, rate, period, &output, buffer);
+                            let (period, delay) = monitor::calibrate(input, ch, &output, buffer,events)?;
+                            let file = profile_path(&label, rate, period, &output, buffer,events);
                             alujo_studio::store::atomic(&file, delay.to_string().as_bytes()).map_err(|e| e.to_string())?;
                             Ok(delay)
                         }));
@@ -588,7 +589,14 @@ impl App {
 }
 fn profile(s: &Session, status: &Value) -> PathBuf {
     if let Some(a) = &s.alignment {
-        profile_path(&s.device, s.rate, s.period, &a.device, a.buffer)
+        profile_path(
+            &s.device,
+            s.rate,
+            s.period,
+            &a.device,
+            a.buffer,
+            a.shared_event_output,
+        )
     } else {
         profile_path(
             &s.device,
@@ -596,10 +604,21 @@ fn profile(s: &Session, status: &Value) -> PathBuf {
             s.period,
             status["device"].as_str().unwrap_or_default(),
             status["buffer"].as_u64().unwrap_or_default(),
+            status["shared_event_output"] == true,
         )
     }
 }
-fn profile_path(input: &str, rate: u32, period: u64, output: &str, buffer: u64) -> PathBuf {
-    let key = json!([input, rate, period, output, buffer]).to_string();
+fn profile_path(
+    input: &str,
+    rate: u32,
+    period: u64,
+    output: &str,
+    buffer: u64,
+    events: bool,
+) -> PathBuf {
+    let mut key = json!([input, rate, period, output, buffer]).to_string();
+    if events {
+        key.push_str("/wasapi-shared-events");
+    }
     home().join(format!("latency-{}.txt", blake3::hash(key.as_bytes())))
 }

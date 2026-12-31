@@ -86,6 +86,7 @@ pub struct Player {
     project: Arc<Project>,
     root: PathBuf,
     graph: engine::Live,
+    clicks: VecDeque<Click>,
     mix_changed: bool,
     gestures: std::collections::BTreeMap<(String, String), (Instant, f64)>,
     map: TempoMap,
@@ -154,6 +155,7 @@ impl Player {
             engine::Live::window(&project, root, [pos, bounds[1]])
         }
         .map_err(|e| e.to_string())?;
+        graph.prepare_history(DEPTH, 48 * 1024 * 1024);
         graph.start_workers::<meters::Taps>();
         #[cfg(feature = "rt-audit")]
         let workers = std::env::var("ALUJO_AUDIT_WORKERS")
@@ -180,6 +182,7 @@ impl Player {
                     let mut next =
                         engine::Live::window(&p, &path, bounds).map_err(|e| e.to_string());
                     if let Ok(g) = &mut next {
+                        g.prepare_history(DEPTH, 48 * 1024 * 1024);
                         g.start_workers::<meters::Taps>();
                         #[cfg(feature = "rt-audit")]
                         if let Some(n) = workers {
@@ -198,6 +201,7 @@ impl Player {
         };
         Ok(Self {
             gestures: Default::default(),
+            clicks: VecDeque::with_capacity(DEPTH),
             mix_changed: false,
             latency: graph.latency(),
             root: root.into(),
@@ -219,6 +223,35 @@ impl Player {
             current: None,
             next: None,
         })
+    }
+    pub fn remember(&mut self, enabled: bool) {
+        // A packet crossing a count-in, a loop or a resampler boundary
+        // cannot be rewound by subtracting 128 native samples.
+        if !enabled
+            || self.count != 0
+            || self.offset != self.valid
+            || self.graph.remaining() < FRAMES
+        {
+            self.graph.forget_history();
+            self.clicks.clear();
+            return;
+        }
+        self.graph.save_packet();
+        if self.clicks.len() == DEPTH {
+            self.clicks.pop_front();
+        }
+        self.clicks.push_back(self.click.clone());
+    }
+    pub fn history(&self) -> usize {
+        self.graph.available_history().min(self.clicks.len())
+    }
+    pub fn rewind(&mut self, n: usize) {
+        assert!(n > 0 && n <= self.history() && self.graph.rewind_packets(n));
+        self.frame -= n * FRAMES;
+        self.click = self.clicks[self.clicks.len() - n].clone();
+        self.clicks.clear();
+        self.valid = 0;
+        self.offset = 0;
     }
     pub fn compatible_mix(&self, root: &Path, t: &Transport) -> bool {
         self.root == root
@@ -321,7 +354,12 @@ impl Player {
     pub fn frame(&self) -> usize {
         self.frame
     }
-    fn refill(&mut self, metro: bool, taps: &mut meters::Taps) -> Result<bool, String> {
+    fn refill(
+        &mut self,
+        metro: bool,
+        taps: &mut meters::Taps,
+        limit: usize,
+    ) -> Result<bool, String> {
         if self.graph.remaining() == 0 {
             let Some(rx) = &self.prepare else {
                 return Ok(false);
@@ -339,7 +377,7 @@ impl Player {
         }
         self.offset = 0;
         if self.count > 0 {
-            self.valid = self.count.min(FRAMES);
+            self.valid = self.count.min(limit);
             for sample in &mut self.buffer[..self.valid] {
                 if self.count.is_multiple_of(self.count_step) {
                     self.click.pulse(self.count == self.count_step)
@@ -350,7 +388,7 @@ impl Player {
         } else {
             taps.range(self.frame, self.end_frame);
             let allocations = audit(|| {
-                self.valid = self.graph.pull_monitored(&mut self.buffer, taps);
+                self.valid = self.graph.pull_monitored(&mut self.buffer[..limit], taps);
             });
             taps.dsp_allocations += allocations;
             if self.graph.fault_frame().is_some() {
@@ -368,7 +406,7 @@ impl Player {
         Ok(self.valid > 0)
     }
     fn native(&mut self, metro: bool, taps: &mut meters::Taps) -> Result<Option<Stereo>, String> {
-        if self.offset >= self.valid && !self.refill(metro, taps)? {
+        if self.offset >= self.valid && !self.refill(metro, taps, FRAMES)? {
             return Ok(None);
         }
         let v = self.buffer[self.offset];
@@ -391,7 +429,9 @@ impl Player {
             (self.count == 0 && rate == self.project.sample_rate).then(|| self.position());
         if rate == self.project.sample_rate {
             while packet.count < FRAMES {
-                if self.offset >= self.valid && !self.refill(metro, taps)? {
+                // A loop or count-in may split a packet. Finish just this
+                // packet so the next checkpoint is at its exact first frame.
+                if self.offset >= self.valid && !self.refill(metro, taps, FRAMES - packet.count)? {
                     break;
                 }
                 let n = (FRAMES - packet.count).min(self.valid - self.offset);
@@ -739,6 +779,33 @@ mod tests {
                 (expected.len() * rate as usize).div_ceil(source as usize)
             );
         }
+    }
+    #[test]
+    fn rewind_resumes_after_a_partial_count_in_packet() {
+        let p = Arc::new(alujo_studio::song::generate(12, 2, 1, 48000).unwrap());
+        let mut taps = meters::Taps::new(&p, String::new());
+        let mut player = Player::new(
+            p,
+            Path::new("."),
+            0,
+            &Transport {
+                beats: 1,
+                ..Default::default()
+            },
+            true,
+        )
+        .unwrap();
+        player.count = 37;
+        let mut packet = Packet::default();
+        player.fill(&mut packet, 48000, true, &mut taps).unwrap();
+        assert_eq!(player.position(), FRAMES - 37);
+        player.remember(true);
+        player.fill(&mut packet, 48000, true, &mut taps).unwrap();
+        let expected = packet.audio;
+        player.rewind(1);
+        assert_eq!(player.position(), FRAMES - 37);
+        player.fill(&mut packet, 48000, true, &mut taps).unwrap();
+        assert_eq!(expected, packet.audio);
     }
     #[test]
     fn count_in_does_not_advance_timeline() {

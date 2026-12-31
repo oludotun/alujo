@@ -141,6 +141,7 @@ impl Plans {
         }
     }
     pub fn submit(f: &mut Feeder, allow_mix: bool) -> Result<(), String> {
+        f.plans.cursor.store(f.edit_cursor(), Release);
         let (reply, rx) = mpsc::channel();
         let job = Job {
             project: f.project.clone(),

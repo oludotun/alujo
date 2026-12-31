@@ -21,13 +21,27 @@ class TimingTests(unittest.TestCase):
         self.report["request_to_output_ms"] = times
         self.assertEqual(budget(self.report, 20), "over-budget")
 
+    @patch("check_live_edits.time.sleep")
+    def test_idle_cannot_pass_on_interactive_queue(self, _sleep):
+        project = dict(clips={"a": dict(track="t")}, tracks={"t": dict(kind="instrument")})
+        state = dict(volume=0, allocations=0, playing=True, applied_revision=1, driver_open=True,
+                     gap_frames=0, dropouts=0, incidents=[], render_overruns=0, generation=1,
+                     sustained_reserve=False)
+        responses = [{}, {}, dict(project=project, revision=1), dict(status=state),
+                     {}, {}, dict(status=state), dict(status=state)]
+        replies = "".join(json.dumps(dict(result=r)) + "\n" for r in responses)
+        client = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(replies))
+        with self.assertRaisesRegex(RuntimeError, "idle reserve"):
+            exercise(client, None, 128, 3, idle=3)
+        self.assertNotIn('"method": "apply"',client.stdin.getvalue())
+
     def test_absent_measurements_never_pass(self):
         self.assertEqual(budget(self.report, 4), "incomplete")
         del self.report["request_to_output_ms"]
         self.assertEqual(budget(self.report, 3), "incomplete")
 
     def test_interruption_disqualifies_fast_edits(self):
-        for key in ("dropouts", "gap_frames", "allocations", "dsp_allocations"):
+        for key in ("dropouts", "gap_frames", "allocations", "dsp_allocations", "missed", "driver_errors"):
             with self.subTest(key=key):
                 self.assertEqual(budget({**self.report, key: 1}, 3), "interrupted")
 

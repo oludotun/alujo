@@ -47,6 +47,14 @@ syncs the whole batch before acknowledgement. On E_CONFLICT read history
 and resolve the implicated fields. When a connection dies mid-commit,
 inspect history before retrying. The first attempt may have succeeded.
 
+While playing, the engine can audition a validated apply batch as soon as
+the complete record is written, in parallel with the storage flush. The
+engine keeps the original project and withholds the reply and replica
+changes until the flush succeeds. If the flush fails, the engine resubmits
+the last committed project. A brief preview can therefore be heard even
+when a storage error ultimately rejects an edit. Only the successful reply
+confirms durability.
+
 | Bridge method | Parameters | Result |
 |---|---|---|
 | summary | none | revision, project_hash and warnings |
