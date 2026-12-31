@@ -39,7 +39,7 @@ windows-core = "0.101"
 thread-priority = "=3.1.1"
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1", features = ["process"] }
+rustix = { version = "1", features = ["process", "time"] }
 
 [features]
 rt-audit = ["dep:allocation-counter"]

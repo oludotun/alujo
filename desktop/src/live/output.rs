@@ -72,11 +72,20 @@ pub struct Gap {
 /// The FIFO remains readable throughout an edit. A replacement is only
 /// valid for its original packet ticket, even if a callback wins the race
 /// and the slot is reused. The producer never pops the live FIFO to edit it.
+struct Replacement {
+    packet: Packet,
+    sequence: usize,
+    following: usize,
+}
 pub struct Bus {
-    replacements: Box<[ArrayQueue<Packet>]>,
-    // Exclusive end of the replacement range and of its ready prefix.
+    // Retain the preceding version while a subsequent edit is incomplete.
+    // A ticket can be rewritten repeatedly, so publication order must be
+    // independent of FIFO position and project revision (e.g. gestures).
+    replacements: Box<[ArrayQueue<Replacement>]>,
+    // Exclusive ticket bound, and a count of all published replacements.
     edit_end: AtomicUsize,
     edit_ready: AtomicUsize,
+    pub reading: AtomicBool,
     epoch: Instant,
     rendering: AtomicU64,
     ready: AtomicU64,
@@ -113,7 +122,8 @@ impl Default for Bus {
         Self {
             edit_end: AtomicUsize::new(0),
             edit_ready: AtomicUsize::new(0),
-            replacements: (0..DEPTH).map(|_| ArrayQueue::new(1)).collect(),
+            reading: AtomicBool::new(false),
+            replacements: (0..DEPTH).map(|_| ArrayQueue::new(2)).collect(),
             clock: Clock::default(),
             epoch: Instant::now(),
             rendering: AtomicU64::new(0),
@@ -149,28 +159,37 @@ impl Default for Bus {
 }
 impl Bus {
     pub fn start_edit(&self, first: usize, end: usize) {
+        debug_assert!(first <= end && end - first <= DEPTH);
         self.edit_end.store(end, Release);
-        self.edit_ready.store(first, Release);
     }
     pub fn replace(&self, packet: Packet) {
         let ticket = packet.ticket;
-        self.replacements[ticket % DEPTH].force_push(packet);
-        self.edit_ready.store(ticket + 1, Release);
+        let sequence = self.edit_ready.load(Relaxed) + 1;
+        let following = self.edit_end.load(Relaxed) - ticket - 1;
+        self.replacements[ticket % DEPTH].force_push(Replacement {
+            packet,
+            sequence,
+            following,
+        });
+        self.edit_ready.store(sequence, SeqCst);
     }
     fn next_packet(&self, left: usize, ready: usize) -> Option<Packet> {
         let queued = self.queue.pop()?;
         // Never start playing a new revision halfway through an incomplete
         // refill. Use the original audio if the feeder missed this read.
-        let need = (queued.ticket + left.div_ceil(FRAMES)).min(self.edit_end.load(Acquire));
-        if ready < need {
-            return Some(queued);
+        let slot = &self.replacements[queued.ticket % DEPTH];
+        let following = left.saturating_sub(1) / FRAMES;
+        let mut result = queued;
+        for _ in 0..2 {
+            let Some(edit) = slot.pop() else { break };
+            if edit.packet.ticket == result.ticket
+                && edit.packet.generation == result.generation
+                && edit.sequence + following.min(edit.following) <= ready
+            {
+                result = edit.packet;
+            }
         }
-        let edited = self.replacements[queued.ticket % DEPTH].pop();
-        Some(
-            edited
-                .filter(|p| p.ticket == queued.ticket && p.generation == queued.generation)
-                .unwrap_or(queued),
-        )
+        Some(result)
     }
     pub fn anchor(&self) -> Option<[u64; 2]> {
         use std::sync::atomic::Ordering::SeqCst;
@@ -235,7 +254,8 @@ impl Reader {
         let mut longest = 0;
         let gain = bus.gain();
         let out_size = out.len() / channels;
-        let ready = bus.edit_ready.load(Acquire);
+        bus.reading.store(true, SeqCst);
+        let ready = bus.edit_ready.load(SeqCst);
         for dst in out.chunks_exact_mut(channels) {
             if self.packet.generation != generation || self.index == self.packet.count {
                 if bus.generation.load(Acquire) != generation {
@@ -256,6 +276,9 @@ impl Reader {
                             callback_interval_us: previous
                                 .map(|t| now.duration_since(t).as_micros() as u64),
                         });
+                        // The last good anchor no longer describes the stream
+                        // once silence has been substituted for missing audio.
+                        bus.clock.time.store(0, std::sync::atomic::Ordering::SeqCst);
                         bus.gap_frames.fetch_add(missing_frames, Relaxed);
                         bus.starved.fetch_add(1, Release);
                     }
@@ -320,6 +343,7 @@ impl Reader {
         if AUDIT {
             bus.silence.fetch_max(longest, Relaxed);
         }
+        bus.reading.store(false, SeqCst);
         bus.frames.fetch_add(rendered, Relaxed);
         if let Some(feeder) = bus.feeder.get() {
             feeder.unpark()
@@ -594,6 +618,40 @@ mod tests {
         assert_eq!(bus.applied.load(Acquire), 2);
     }
     #[test]
+    fn rapid_edits_never_revert_to_the_pre_edit_mix() {
+        let bus = Bus::default();
+        let packet = |ticket, revision| Packet {
+            ticket,
+            revision,
+            count: FRAMES,
+            ..Default::default()
+        };
+        for ticket in 0..8 {
+            assert!(bus.queue.push(packet(ticket, 1)).is_ok());
+        }
+        bus.start_edit(0, 8);
+        for ticket in 0..8 {
+            bus.replace(packet(ticket, 2));
+        }
+        bus.start_edit(0, 8);
+        for ticket in 0..3 {
+            bus.replace(packet(ticket, 3));
+        }
+        // The callback has started. Finishing the edit must not change
+        // its last packets, or bring back the original (unmuted) mix.
+        let ready = bus.edit_ready.load(Acquire);
+        for ticket in 3..8 {
+            bus.replace(packet(ticket, 3));
+        }
+        for left in (1..=4).rev() {
+            assert_eq!(bus.next_packet(left * FRAMES, ready).unwrap().revision, 2);
+        }
+        let ready = bus.edit_ready.load(Acquire);
+        for left in (1..=4).rev() {
+            assert_eq!(bus.next_packet(left * FRAMES, ready).unwrap().revision, 3);
+        }
+    }
+    #[test]
     fn unfinished_edit_keeps_the_original_callback_intact() {
         let bus = Bus::default();
         for i in 0..8 {
@@ -750,7 +808,11 @@ mod tests {
             .split("event.wait_for_event(500)?;")
             .nth(1)
             .unwrap();
-        for source in [shared, exclusive] {
+        let events = include_str!("output/shared.rs")
+            .split("event.wait_for_event(500)?;")
+            .nth(1)
+            .unwrap();
+        for source in [shared, exclusive, events] {
             let compact = source.split_whitespace().collect::<String>();
             for token in [
                 "Mutex",
@@ -787,5 +849,6 @@ mod tests {
         assert_eq!(out[0], 0.);
         assert_eq!(bus.starved.load(Relaxed), 1);
         assert!(out[20..].iter().all(|v| *v == 0.));
+        assert!(bus.anchor().is_none());
     }
 }

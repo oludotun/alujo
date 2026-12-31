@@ -88,12 +88,35 @@ pub fn inputs(rate: u32, asio: bool) -> Vec<Input> {
     list
 }
 
-// Shared time base for the separate desktop and engine processes.
+// Both processes need the same monotonic origin. Wall-clock adjustments
+// must never move audio. Zero means there is no usable timestamp.
+#[cfg(windows)]
+#[allow(unsafe_code)]
 pub(crate) fn clock_ns() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos() as u64
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn QueryPerformanceCounter(counter: *mut i64) -> i32;
+        fn QueryPerformanceFrequency(frequency: *mut i64) -> i32;
+    }
+    let (mut counter, mut frequency) = (0, 0);
+    // SAFETY: each call writes one i64 to a live stack slot.
+    if unsafe { QueryPerformanceCounter(&mut counter) } == 0
+        || unsafe { QueryPerformanceFrequency(&mut frequency) } == 0
+        || counter < 0
+        || frequency <= 0
+    {
+        return 0;
+    }
+    (counter as u128 * 1_000_000_000 / frequency as u128) as u64
+}
+#[cfg(unix)]
+pub(crate) fn clock_ns() -> u64 {
+    let t = rustix::time::clock_gettime(rustix::time::ClockId::Monotonic);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+#[cfg(not(any(unix, windows)))]
+pub(crate) fn clock_ns() -> u64 {
+    0
 }
 fn elapsed_frames(start: u64, end: u64, rate: u32) -> i64 {
     ((i128::from(end) - i128::from(start)) as f64 * f64::from(rate) / 1e9).round() as i64
@@ -113,6 +136,7 @@ impl Alignment {
         let anchor = &status["callback_anchor"];
         let time = anchor[0].as_u64()?;
         if input == 0
+            || time == 0
             || input.abs_diff(time) > 500_000_000
             || status["playing"] != true
             || status["preview"] == true
@@ -159,6 +183,7 @@ struct Status {
     stop: AtomicBool,
     fault: AtomicU8,
     frames: AtomicU64,
+    captured: AtomicU64,
     remaining: AtomicU64,
     monitor: Option<monitor::Direct>,
     seconds: u32,
@@ -169,7 +194,7 @@ struct Status {
     latency: AtomicU64,
     punch: Punch,
 }
-/// F2 and the panel button mark a single range. Use the writer's common
+/// F2 and the panel button mark a single range. Use the input's common
 /// frame counter, and retain everything outside the range in the raw take.
 #[derive(Default)]
 struct Punch {
@@ -243,7 +268,8 @@ impl<const N: usize> Ring<N> {
         }
         if !src.len().is_multiple_of(self.channels) {
             self.status.fail(INVALID);
-        } else if self.status.fault.load(Acquire) == 0 {
+        } else if !src.is_empty() && self.status.fault.load(Acquire) == 0 {
+            let mut accepted = 0;
             self.status
                 .period
                 .store((src.len() / self.channels) as u64, Relaxed);
@@ -263,7 +289,11 @@ impl<const N: usize> Ring<N> {
                     self.status.fail(OVERFLOW);
                     break;
                 }
+                accepted += 1;
             }
+            // Publish only complete frames, once per callback. Disk flushing
+            // and the drain thread must not move a punch boundary.
+            self.status.captured.fetch_add(accepted, Release);
         }
         self.busy.store(false, Release);
     }
@@ -305,14 +335,15 @@ where
             config,
             move |src: &[T], info| {
                 if !src.is_empty() && ring.status.first_ns.load(Relaxed) == 0 {
-                    ring.status.first_ns.store(clock_ns(), Release);
-                }
-                let time = info.timestamp();
-                if let Some(delay) = time.callback.checked_duration_since(time.capture) {
-                    ring.status.latency.store(
-                        (delay.as_secs_f64() * config.sample_rate as f64).round() as u64,
-                        Relaxed,
-                    );
+                    let first = clock_ns();
+                    let time = info.timestamp();
+                    if let Some(delay) = time.callback.checked_duration_since(time.capture) {
+                        ring.status.latency.store(
+                            (delay.as_secs_f64() * config.sample_rate as f64).round() as u64,
+                            Relaxed,
+                        );
+                    }
+                    ring.status.first_ns.store(first, Release);
                 }
                 ring.push(src)
             },
@@ -527,7 +558,7 @@ impl Recorder {
         if self.status.seconds == 0 && !self.status.stop.load(Acquire) {
             self.status
                 .punch
-                .mark(self.status.frames.load(Acquire), tick);
+                .mark(self.status.captured.load(Acquire), tick);
         }
     }
     pub fn marked(&self) -> Option<[u64; 3]> {

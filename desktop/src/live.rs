@@ -574,7 +574,7 @@ impl Feeder {
             Plans::submit(self, self.allow_mix)?;
             self.count = false;
         }
-        if self.fade.is_none() {
+        if self.fade.is_none() && self.accept_edits() {
             match self.plans.poll() {
                 Ok(Some(plan)) => self.install(plan)?,
                 Err(e) if self.graph.is_some() => self.error = e.into(),
@@ -656,6 +656,9 @@ impl Feeder {
         if self.rewriting > 0 {
             self.bus.replace(packet);
             self.rewriting -= 1;
+            if self.finished {
+                self.rewriting = 0;
+            }
         } else {
             self.bus
                 .queue
@@ -674,6 +677,29 @@ impl Feeder {
         }
         Ok(())
     }
+    // Do not restart a partially rendered range. A third edit could
+    // otherwise evict the last complete version or make a partial range
+    // look complete. The reader never waits. It wakes us after consumption.
+    fn accept_edits(&self) -> bool {
+        self.rewriting == 0 && !self.bus.reading.load(SeqCst)
+    }
+    fn process_requests(&mut self, rx: &mpsc::Receiver<Request>) -> bool {
+        for _ in 0..64 {
+            if !self.accept_edits() {
+                break;
+            }
+            match rx.try_recv() {
+                Ok(req) => {
+                    if let Err(e) = self.request(req) {
+                        self.error = e.into()
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => break,
+                Err(mpsc::TryRecvError::Disconnected) => return false,
+            }
+        }
+        true
+    }
     fn run(mut self, rx: mpsc::Receiver<Request>, tx: mpsc::SyncSender<Value>) {
         let reporter = Reporter::start(self.bus.clone(), tx);
         let _ = self.bus.feeder.set(thread::current());
@@ -681,16 +707,8 @@ impl Feeder {
         let period = Duration::from_secs_f64(1. / 60.);
         let mut next = Instant::now();
         loop {
-            for _ in 0..64 {
-                match rx.try_recv() {
-                    Ok(req) => {
-                        if let Err(e) = self.request(req) {
-                            self.error = e.into()
-                        }
-                    }
-                    Err(mpsc::TryRecvError::Empty) => break,
-                    Err(mpsc::TryRecvError::Disconnected) => return,
-                }
+            if !self.process_requests(&rx) {
+                return;
             }
             if let Err(e) = self.produce() {
                 self.bus.cancel_packet();
@@ -722,6 +740,27 @@ impl Feeder {
             }
         }
     }
+}
+
+#[test]
+fn third_edit_waits_for_the_refill_and_callback_snapshot() {
+    let mut f = Feeder::new();
+    let (tx, rx) = mpsc::channel();
+    f.rewriting = 3;
+    f.bus.frames.store(1234, Release);
+    tx.send(Request::Command(json!({
+        "op":"gesture","param":"gain","value":0.5
+    })))
+    .unwrap();
+    assert!(f.process_requests(&rx));
+    assert_ne!(f.last_interaction, 1234);
+    f.bus.reading.store(true, SeqCst);
+    f.rewriting = 0;
+    assert!(f.process_requests(&rx));
+    assert_ne!(f.last_interaction, 1234);
+    f.bus.reading.store(false, SeqCst);
+    assert!(f.process_requests(&rx));
+    assert_eq!(f.last_interaction, 1234);
 }
 
 #[test]

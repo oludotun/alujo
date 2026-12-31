@@ -437,7 +437,7 @@ impl App {
                         state.pos.length = length;
                     }
                     let path = profile(s, &self.client.status);
-                    let measured = std::fs::read_to_string(path).ok().and_then(|v| v.parse::<i64>().ok());
+                    let measured = std::fs::read_to_string(path).ok().and_then(|v| v.parse::<i64>().ok()).filter(|v| (0..=i64::from(s.rate)).contains(v));
                     let estimate = s.latency as i64
                         + s.alignment
                             .as_ref()

@@ -218,6 +218,19 @@ impl Midi {
             });
         }
     }
+    // Re-check after closing the port. A last callback can overflow the
+    // queue between drawing the button and draining the final messages.
+    fn hold_incomplete_replace(&mut self, capture: &mut Capture) -> bool {
+        if self.mode != 1 || !capture.lost.load(Ordering::Acquire) {
+            return false;
+        }
+        capture
+            .recording
+            .take
+            .release(capture.recording.last.map_or(0, |(_, at)| at));
+        self.mode = 0;
+        true
+    }
     pub fn active(&self) -> bool {
         self.capture.is_some()
     }
@@ -348,7 +361,14 @@ impl Midi {
             ui.label("Armed · waiting for playback");
         }
         if capture.lost.load(Ordering::Acquire) {
-            ui.colored_label(egui::Color32::LIGHT_RED, "MIDI queue overflow");
+            ui.colored_label(
+                egui::Color32::LIGHT_RED,
+                if capture.socket.is_none() {
+                    "Input overflow. Replacement cancelled. Overdub the partial take or discard it."
+                } else {
+                    "MIDI queue overflow"
+                },
+            );
         }
         if self.mode == 3 {
             if ui.button("Estimate tempo").clicked() {
@@ -365,7 +385,13 @@ impl Midi {
         let finish = ui
             .button(format!(
                 "{} • {}",
-                if self.mode == 3 { "Capture" } else { "Finish" },
+                if capture.socket.is_none() {
+                    "Overdub partial take"
+                } else if self.mode == 3 {
+                    "Capture"
+                } else {
+                    "Finish"
+                },
                 if self.mode >= 2 {
                     capture.history.len()
                 } else {
@@ -375,8 +401,8 @@ impl Midi {
             .clicked();
         let mut capture = self.capture.take().unwrap();
         let finished_at = Instant::now();
-        if finish {
-            capture.socket.take().unwrap().close();
+        if finish && let Some(socket) = capture.socket.take() {
+            socket.close();
         }
         while let Some((stamp, bytes)) = capture.queue.pop() {
             if bytes[0] >> 4 == 9 && bytes[2] > 0 {
@@ -421,6 +447,10 @@ impl Midi {
                     capture.bend,
                 );
             }
+            if self.hold_incomplete_replace(&mut capture) {
+                self.capture = Some(capture);
+                return vec![];
+            }
             let notes = capture.recording.finish();
             if !notes.is_empty() {
                 if self.mode == 1 {
@@ -440,6 +470,29 @@ impl Midi {
         }
         vec![]
     }
+}
+#[test]
+fn overflow_blocks_range_replacement_and_retains_partial_midi() {
+    let mut midi = Midi {
+        mode: 1,
+        ..Default::default()
+    };
+    let mut capture = Capture {
+        socket: None,
+        queue: Arc::new(ArrayQueue::new(1)),
+        lost: Arc::default(),
+        recording: Recording::default(),
+        history: VecDeque::new(),
+        bend: 48.,
+    };
+    capture.recording.take.event(10, [0x91, 65, 100], 48.);
+    capture.recording.last = Some((120, 120));
+    assert!(!midi.hold_incomplete_replace(&mut capture));
+    capture.lost.store(true, Ordering::Release);
+    assert!(midi.hold_incomplete_replace(&mut capture));
+    assert_eq!(midi.mode, 0);
+    assert!(!midi.hold_incomplete_replace(&mut capture));
+    assert_eq!(capture.recording.finish()[0].length, 110);
 }
 #[test]
 fn independent_member_channels() {

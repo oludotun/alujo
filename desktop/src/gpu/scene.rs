@@ -32,6 +32,33 @@ impl Cached {
         ui.painter().add(egui::Shape::Mesh(self.mesh.clone()));
     }
 }
+// Piano keys repeat vertically, even across non-adjacent scanlines.
+// Compact in place and compare whole rows before sharing texels. Limit
+// lookup work even if every row is distinct (e.g. many expression lanes).
+fn pack_rows(mut pixels: Vec<Color32>, width: usize) -> (ColorImage, Vec<usize>) {
+    let mut rows = Vec::<usize>::with_capacity(pixels.len() / width);
+    let mut used = 0;
+    for start in (0..pixels.len()).step_by(width) {
+        let src = start..start + width;
+        let same = rows.iter().rev().take(6).copied().find(|&row| {
+            let other = row * width;
+            pixels[start + width / 2] == pixels[other + width / 2]
+                && pixels[src.clone()] == pixels[other..other + width]
+        });
+        if let Some(row) = same {
+            rows.push(row);
+        } else {
+            if used * width != start {
+                pixels.copy_within(src, used * width);
+            }
+            rows.push(used);
+            used += 1;
+        }
+    }
+    pixels.truncate(used * width);
+    (ColorImage::new([width, used], pixels), rows)
+}
+
 impl Scene {
     pub fn new(area: Rect, ppp: f32) -> Self {
         let a = (area.min.to_vec2() * ppp).round();
@@ -87,7 +114,7 @@ impl Scene {
             });
         }
     }
-    fn rasterize(mut self) -> Option<(ColorImage, Vec<usize>)> {
+    fn rasterize(mut self) -> Option<(ColorImage, Vec<usize>, Vec<usize>)> {
         let mut starts = Vec::new();
         let [w, h] = self.size;
         self.cuts[0] = 1;
@@ -101,8 +128,10 @@ impl Scene {
         let n = starts.len() - 1;
         // Fall back to hardware instances for pathological overdraw.
         let mut budget = 8 * w * h;
-        let mut img = ColorImage::filled([w, n], Color32::BLACK);
-        let pixels = img.pixels_mut();
+        if w == 0 || n == 0 {
+            return None;
+        }
+        let mut pixels = vec![Color32::BLACK; w * n];
         for strip in self.rects {
             let rows = self.cuts[strip.y.start]..self.cuts[strip.y.end];
             budget = budget.checked_sub(rows.len() * strip.x.len())?;
@@ -127,16 +156,18 @@ impl Scene {
                 }
             }
         }
-        Some((img, starts))
+        let (img, rows) = pack_rows(pixels, w);
+        Some((img, starts, rows))
     }
     pub fn finish(self, ui: &Ui, old: Option<Cached>) -> Option<Cached> {
         let origin = self.origin;
         let ppp = self.ppp;
-        let (img, starts) = self.rasterize()?;
+        let (img, starts, rows) = self.rasterize()?;
         let [w, n] = img.resolution();
         let image = if let Some(old) = old {
             let mut image = old.image;
-            if image.resolution() == [w, n] {
+            let [width, height] = image.resolution();
+            if width == w && (n..=2 * n).contains(&height) {
                 image.set_partial([0, 0], img, TextureOptions::NEAREST);
             } else {
                 image.set(img, TextureOptions::NEAREST);
@@ -146,9 +177,10 @@ impl Scene {
             ui.ctx()
                 .load_texture("Piano rows", img, TextureOptions::NEAREST)
         };
+        let texture_height = image.resolution()[1] as f32;
         let mut mesh = Mesh::with_texture(image.id());
         for (i, pair) in starts.windows(2).enumerate() {
-            let y = (i as f32 + 0.5) / n as f32;
+            let y = (rows[i] as f32 + 0.5) / texture_height;
             let to_pos = |x: usize, y: usize| origin + egui::vec2(x as f32, y as f32) / ppp;
             mesh.add_rect_with_uv(
                 Rect::from_min_max(to_pos(0, pair[0]), to_pos(w, pair[1])),
@@ -180,7 +212,8 @@ mod tests {
             (rect(700., 12., 1., 3.), Color32::WHITE),
         ]);
         scene.add(&bars, area, area.min, Vec2::splat(1.), [0.; 4]);
-        let (image, cuts) = scene.rasterize().unwrap();
+        let (image, cuts, rows) = scene.rasterize().unwrap();
+        assert_eq!(rows, [0, 1, 2]);
         assert_eq!(cuts, [0, 4, 12, 30]);
         assert_eq!(image.resolution(), [512, 3]);
         assert_eq!(image[(0, 0)], Color32::BLUE);
@@ -201,12 +234,28 @@ mod tests {
             Color32::GREEN,
         )]);
         scene.add(&bars, lane, lane.min, vec2(1., 10.), [0., 0., 3., 1.]);
-        let (image, cuts) = scene.rasterize().unwrap();
+        let (image, cuts, rows) = scene.rasterize().unwrap();
+        assert_eq!(rows, [0, 1]);
         assert_eq!(cuts, [0, 15, 30]);
         assert_eq!(image[(1, 0)], Color32::BLACK);
         assert_eq!(image[(1, 1)], Color32::GREEN);
         assert_eq!(image[(5, 1)], Color32::GREEN);
         assert_eq!(image[(6, 1)], Color32::BLACK);
+    }
+
+    #[test]
+    fn repeated_rows_keep_every_pixel_and_band_index() {
+        let mut original = vec![Color32::BLACK; 13 * 128];
+        for row in 0..128 {
+            original[row * 13 + row % 3] = Color32::RED;
+        }
+        original[17 * 13 + 12] = Color32::WHITE;
+        let (image, rows) = pack_rows(original.clone(), 13);
+        assert_eq!(image.resolution(), [13, 4]);
+        assert_eq!(rows.len(), 128);
+        for (src, row) in original.chunks_exact(13).zip(rows) {
+            assert_eq!(src, &image.pixels()[row * 13..row * 13 + 13]);
+        }
     }
 
     #[test]

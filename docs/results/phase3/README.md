@@ -2,6 +2,8 @@
 
 31 December 2026 · Windows development preview · [Usage](../../../desktop/README.md#record-standalone-audio-phase-3-preview) · [Acceptance plan](../../spec/phase-03.md) · [Capture architecture](../../decisions/0007-standalone-inputs.md)
 
+See the [cross-phase review and retest](../phase2/independent-review.md).
+
 **Acceptance remains open.** The software checks below used synthetic input and disposable projects. No new physical input, cable loopback or musician trial was performed. The [Phase 2 playback trials](../phase2/README.md) are separate.
 
 ## What can be tried
@@ -12,7 +14,7 @@
 | P3-03, P3-04 | Opt-in duplex sweep on shared default output, imported return WAV, saved delay profile, estimated callback alignment and signed offset. Off, Auto and Always monitoring with optional low-latency destination inserts | Measure three interfaces and check overdub placement and drift. Automated calibration needs matching shared output, rate and period. The 64-frame monitor budget is a software limit. |
 | P3-05 | WAV/RF64 range reader, multiresolution waveform peaks, asynchronous playback and sampler paging. Misses fade over 32 frames and increment the disk counter. Offline reads wait and verify. | Test sustained cold reads on a known SATA SSD. The processed clip reader follows edits, trims, envelopes and warp. Warped sources use memory. Processed waveform thumbnails are skipped above 268,435,456 frames. |
 | P3-06, P3-07 | Beats, Tones, Signalsmith Full and Resample, pitch and formants, tick or frame markers, tempo estimates and browser preview | [Reference comparison](signalsmith.md) and Windows/Linux x64 checks completed. ARM64, blind listening and pitched impulse review remain open. |
-| P3-08, P3-09 | Punch buttons and F2 marks, retained pre-roll, transport-aligned loop splitting, grouped take swipes, equal-power fades and single-swipe undo | Marks use the latest reported playhead and writer positions. Passes are divided on placement. Verify physical timing, drift and audible transitions. |
+| P3-08, P3-09 | Punch buttons and F2 marks, retained pre-roll, transport-aligned loop splitting, grouped take swipes, equal-power fades and single-swipe undo | Marks use the latest reported playhead and complete input callback. Passes are divided on placement. Verify physical timing, drift and audible transitions. |
 | P3-10, P3-11 | Fades, gain line, polarity, reverse, crossfade, razor, cut/paste with automation, delete, insert and duplicate with track scope and linked groups | More complex overlap, tempo-change and interaction trials remain. |
 | P3-12, P3-13 | Versioned spectral-flux onset cache keyed by PCM digest, source tempo, clip and pad slices, marker quantisation, groove notes, strip silence, peak and LUFS gain, batch names, fades and gain | Source analysis covers the underlying asset. A labelled real drum dataset is still needed for the F-score. |
 | P3-14, P3-15 | MIDI overdub, range replacement, step input, retrospective MIDI with tempo suggestions and rolling audio capture | Buffering starts explicitly. Audio is capped at 300 seconds and 1 GiB. MIDI is capped at 1,800 seconds and one million messages. Measure jitter against hardware. |

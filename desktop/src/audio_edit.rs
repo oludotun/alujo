@@ -193,27 +193,47 @@ fn comp(p: &Project, group: &str, take: u32, a: i64, b: i64) -> Vec<Value> {
         return vec![];
     }
     // A final, partial pass must not erase the rest of the previous comp.
-    let mut segments: Vec<_> = p
-        .clips
-        .values()
-        .filter(|c| {
-            c.audio
-                .as_ref()
-                .is_some_and(|v| v.group == group && v.lane && v.take == take)
-        })
-        .map(|c| (c.at.max(a), (c.at + c.length).min(b)))
-        .filter(|(l, r)| l < r)
-        .collect();
-    segments.sort_unstable();
-    let Some(&(a, mut b)) = segments.first() else {
+    // Only replace audio covered by this pass on *every* grouped track.
+    // Taking the union erased the old comp under a missing or trimmed mic.
+    let mut tracks = BTreeMap::<&str, Vec<(i64, i64)>>::new();
+    for c in p.clips.values() {
+        let Some(edit) = c.audio.as_ref().filter(|e| e.group == group) else {
+            continue;
+        };
+        let intervals = tracks.entry(&c.track).or_default();
+        let (l, r) = (c.at.max(a), (c.at + c.length).min(b));
+        if edit.lane && edit.take == take && l < r {
+            intervals.push((l, r));
+        }
+    }
+    let mut common = vec![(a, b)];
+    for intervals in tracks.values_mut() {
+        intervals.sort_unstable();
+        let mut overlap: Vec<(i64, i64)> = Vec::new();
+        let mut i = 0;
+        for &(lo, hi) in intervals.iter() {
+            while i < common.len() && common[i].1 <= lo {
+                i += 1;
+            }
+            for &(start, end) in &common[i..] {
+                if start >= hi {
+                    break;
+                }
+                let (l, r) = (start.max(lo), end.min(hi));
+                if let Some(last) = overlap.last_mut()
+                    && last.1 >= l
+                {
+                    last.1 = last.1.max(r);
+                } else {
+                    overlap.push((l, r));
+                }
+            }
+        }
+        common = overlap;
+    }
+    let Some(&(a, b)) = common.first() else {
         return vec![];
     };
-    for (l, r) in segments {
-        if l > b {
-            break;
-        }
-        b = b.max(r);
-    }
     let width =
         (map.tick_at(SampleFrame(
             map.frame_at(Tick(a)).0 + i64::from(p.sample_rate) / 100,
@@ -416,9 +436,16 @@ fn slices(p: &Project, id: &str, c: &Clip, regions: &[[usize; 2]]) -> Vec<Value>
         return vec![];
     };
     let mut ops = vec![];
-    let start = map.frame_at(Tick(c.at)).0;
+    // Match the renderer: a left trim first consumes sub-tick placement
+    // delay and only then consumes samples from the underlying asset.
+    let clip_start = map.frame_at(Tick(c.at)).0;
     let data = &p.contents[&c.content];
-    let off = start - map.frame_at(Tick(c.at - c.offset)).0;
+    let delay = c.audio.as_ref().map_or(0, |a| i64::from(a.delay));
+    let off = clip_start - map.frame_at(Tick(c.at - c.offset)).0 - delay;
+    let start = clip_start + (-off).max(0);
+    if start >= map.frame_at(Tick(c.at + c.length)).0 {
+        return vec![];
+    }
     let source = data.start_frame + off.max(0) as usize;
     let end = data
         .end_frame
@@ -444,7 +471,12 @@ fn slices(p: &Project, id: &str, c: &Clip, regions: &[[usize; 2]]) -> Vec<Value>
             t -= 1;
         }
         piece.at = t;
-        piece.audio.get_or_insert_default().delay = (head - map.frame_at(Tick(t)).0) as u32;
+        let audio = piece.audio.get_or_insert_default();
+        audio.delay = (head - map.frame_at(Tick(t)).0) as u32;
+        audio.fade_trim = None;
+        for point in &mut audio.line {
+            point.at -= t - c.at;
+        }
         let e = map.tick_at(SampleFrame(tail)).0;
         piece.length = (e + i64::from(map.frame_at(Tick(e)).0 < tail) - t).max(1);
         piece.offset = 0;
@@ -1246,6 +1278,67 @@ mod tests {
         }
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn slicing_preserves_subtick_delay_before_and_after_trim() {
+        let mut p = fixture(1);
+        p.contents.get_mut("cnt_x").unwrap().start_frame = 10;
+        let map = p.tempo_map().unwrap();
+        let mut c = p.clips["clp_0"].clone();
+        c.audio = Some(AudioEdit {
+            delay: 7,
+            ..Default::default()
+        });
+        for trim in [0, PPQ / 4] {
+            c.at = trim;
+            c.offset = trim;
+            let ops = slices(&p, "clp_0", &c, &[[0, 9000], [9000, 9500]]);
+            let start = map.frame_at(Tick(trim)).0;
+            assert_eq!(ops[1]["value"]["start_frame"], 10 + (start - 7).max(0));
+            for (op, frame) in [(2, start.max(7)), (4, 8997)] {
+                let piece: Clip = serde_json::from_value(ops[op]["value"].clone()).unwrap();
+                assert_eq!(
+                    map.frame_at(Tick(piece.at)).0 + i64::from(piece.audio.unwrap().delay),
+                    frame
+                );
+            }
+        }
+    }
+    #[test]
+    fn a_trimmed_mic_never_erases_the_rest_of_a_grouped_comp() {
+        let mut p = fixture(0);
+        for track in ["trk_x", "trk_y"] {
+            for lane in [true, false] {
+                p.clips.insert(
+                    fresh("clp"),
+                    Clip {
+                        track: track.into(),
+                        content: "cnt_x".into(),
+                        mute: lane,
+                        length: if lane && track == "trk_y" {
+                            PPQ
+                        } else {
+                            3 * PPQ
+                        },
+                        audio: Some(AudioEdit {
+                            group: "kit".into(),
+                            lane,
+                            take: if lane { 2 } else { 1 },
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        let ops = comp(&p, "kit", 2, 0, 2 * PPQ);
+        let pieces: Vec<_> = ops
+            .iter()
+            .filter(|op| op["op"] == "clip.create" && op["value"]["audio"]["take"] == 2)
+            .collect();
+        assert_eq!(pieces.len(), 2);
+        assert!(pieces.iter().all(|op| op["value"]["length"] == PPQ));
+        assert!(comp(&p, "kit", 2, PPQ, 2 * PPQ).is_empty());
     }
     #[test]
     fn five_grouped_passes_comp_with_equal_power_boundaries() {

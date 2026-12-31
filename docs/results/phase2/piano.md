@@ -31,7 +31,7 @@ The engine compiles the first values of the `timing` and `humanise` note express
 
 Connect an MPE controller. Use one member channel per note. Open **MPE**, match the bend range to the controller (±48 or ±2 semitones), then **Scan MIDI inputs** and choose the port. Start playback or arm during playback. Only notes played inside the selected clip enter the take. The playhead position, clip offset, pattern loop and tempo map determine where the notes land. Held notes close at a pattern wrap. For an independent take starting at the first key press, enable **Free take** before choosing the input.
 
-Choose **Finish** to add the take as one batch. **Discard** and Escape discard it. Finish before selecting another clip or closing the app. The recorder uses the same monotonic clock for MIDI callback arrival, transport observations and Finish. The observed playhead can lag the engine by a status update and device latency is uncalibrated.
+Choose **Finish** to add the take as one batch. If the input queue overflowed in Replace mode, Finish preserves the existing notes. Choose **Overdub partial take** to add the recovered notes or **Discard** to abandon them. **Discard** and Escape discard it. Finish before selecting another clip or closing the app. The recorder uses the same monotonic clock for MIDI callback arrival, transport observations and Finish. The observed playhead can lag the engine by a status update and device latency is uncalibrated.
 
 The native synth reads per-note `pitch` in semitones, `pressure` from 0 to 1 and `timbre` from 0 to 1. Channel bend controls pitch, pressure raises amplitude up to 50%, and CC74 moves cutoff up or down by up to two octaves. Polyphonic key pressure also maps to the corresponding note. The curve points are relative to note onset and interpolate in sample time. The synth updates modulation every 16 frames in both live playback and export. The drum generator and sampler do not interpret these three synth modulations.
 
@@ -92,3 +92,17 @@ The [updated renderer](https://github.com/oludotun/alujo/commit/a802cb9e570bf7e2
 | Moving playhead with continuous scroll and zoom, 300 s | 18,000 | 2.976 ms | 7.164 ms | 14.144 ms |
 
 Both runs used the unchanged 10,000-note GPU test at 1280 × 800 and 60 Hz with Windows ASIO release features. The fixed-view readback matched the previous renderer pixel for pixel. The 8 ms target applies to p99. Individual frames exceeded it in both runs. The original muted audio endurance test continued throughout and still showed zero dropouts and missed callbacks at 9,510 seconds. Render overruns remained visible on that separate engine. This is concurrent testing on the development ZBook. The reference laptop and interactive producer trials remain open.
+
+### Independent review on the ZBook, 31 December 2026
+
+The scrolling test missed the p99 target in a short, lower-priority run during compilation (8.136 ms) and then in a five-minute run at normal priority. The [renderer](../../../desktop/src/gpu/scene.rs) now checks the previous six band references for identical pixel rows. It stores only one copy of a matching row, compares every pixel before sharing, and can update part of a taller existing texture. Overlay drawing and the benchmark are unchanged.
+
+The compression regression reconstructs all 128 source rows from four stored rows, including an outlier that differs by one pixel. The GPU readback from the moving viewport after 12 warm-up frames gave identical PNGs before and after the change (SHA-256 `e5fb709adb24652dd6ededed5b975bdc90d692af6bc70e39c52514c01205e3d2`). This checks one frame. The five-minute timing results are reported separately.
+
+| Scrolling and zooming at 60 Hz, Intel UHD 770, Vulkan | Frames | Median | p99 | Maximum |
+| --- | ---: | ---: | ---: | ---: |
+| Before, 300 s | 17,999 | 3.010 ms | 10.061 ms | 28.154 ms |
+| After, 25 s during compilation and recovery tests | 1,499 | 3.099 ms | 9.791 ms | 32.404 ms |
+| After, 300 s | 18,000 | 2.955 ms | 7.459 ms | 16.700 ms |
+
+The final run passed the 8 ms p99 target at the original 1280 × 800 resolution with 10,000 notes. The long recording and playback jobs continued during both five-minute runs. Background load was not controlled. The measurements do not isolate the effect of row sharing or establish that every run under load will pass.

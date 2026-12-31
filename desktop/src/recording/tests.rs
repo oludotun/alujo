@@ -62,6 +62,42 @@ fn variable_callbacks_route_8_inputs_at_192k() {
 }
 
 #[test]
+fn punch_marks_follow_capture_even_when_the_writer_has_not_drained() {
+    let ring = Ring::<2>::new(Arc::default(), 2, vec![0, 1], 512);
+    let recorder = Recorder {
+        rate: 48000,
+        status: ring.status.clone(),
+        worker: None,
+    };
+    ring.push(&[0f32; 256]);
+    recorder.punch(100);
+    ring.push(&[0f32; 512]);
+    recorder.punch(120);
+    assert_eq!(recorder.progress().0, 0);
+    assert_eq!(recorder.marked(), Some([100, 128, 256]));
+    ring.push(&[0f32; 512]);
+    assert_eq!(ring.status.captured.load(Acquire), 512);
+}
+#[test]
+fn capture_clock_is_monotonic_and_rejects_missing_anchors() {
+    let a = clock_ns();
+    std::thread::sleep(Duration::from_millis(2));
+    assert!(a > 0 && clock_ns() > a);
+    let s = serde_json::json!({"playing":true,"rate":48000,"callback_anchor":[0,1000],
+        "buffer":128,"device":"fixture","device_ms":4.});
+    assert!(Alignment::new(100, 48000, &s).is_none());
+    for rate in [44100, 48000, 96000, 192000] {
+        assert_eq!(
+            elapsed_frames(a, a + 3_600_000_000_000, rate),
+            3600 * i64::from(rate)
+        );
+        assert_eq!(
+            elapsed_frames(a + 3_600_000_000_000, a, rate),
+            -3600 * i64::from(rate)
+        );
+    }
+}
+#[test]
 fn overflow_retains_only_a_contiguous_prefix_on_all_inputs() {
     let ring = Ring::<2>::new(Arc::default(), 3, vec![2, 0], 2);
     ring.push(&[1i16, 2, 3, 4, 5, 6, 7, 8, 9]);
@@ -419,6 +455,31 @@ fn endurance() {
     log.sync_all().unwrap();
 }
 
+#[test]
+fn invalid_timing_metadata_cannot_overflow_placement() {
+    let root = scratch();
+    let mut files = disk::Takes::create(&root, "test", 48000, &[0]).unwrap();
+    files.append(&[0.125]).unwrap();
+    let a = Alignment {
+        frame: 0,
+        device: "output".into(),
+        buffer: 128,
+        shared_event_output: false,
+        output_latency: i64::MAX,
+        cycle: Some([0, 100]),
+    };
+    files.timing(128, u64::MAX, None, Some(&a), &[]).unwrap();
+    files.finish(None).unwrap();
+    let s = sessions::list(&root).pop().unwrap();
+    assert!(s.alignment.is_none());
+    assert_eq!(s.latency, 0);
+    let mut pos = sessions::Placement {
+        latency: i64::MAX,
+        ..Default::default()
+    };
+    assert!(!pos.follow(&a, &Project::default().tempo_map().unwrap(), 48000, true));
+    std::fs::remove_dir_all(root).unwrap();
+}
 #[test]
 fn separate_callbacks_align_to_samples_and_loop_boundaries() {
     let map = Project::default().tempo_map().unwrap();

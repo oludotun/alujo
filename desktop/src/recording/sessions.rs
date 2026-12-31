@@ -56,7 +56,9 @@ impl Placement {
         split: bool,
     ) -> bool {
         let mut frame = alignment.frame;
-        if !(-192000..=1_000_000_000_000).contains(&frame) {
+        if !(-192000..=1_000_000_000_000).contains(&frame)
+            || !(0..=1_920_000).contains(&self.latency)
+        {
             return false;
         }
         let mut skip = 0;
@@ -163,7 +165,9 @@ fn load(root: &Path, id: &str) -> Result<Source> {
         info: Session {
             id: id.into(),
             device: h.device,
-            alignment: serde_json::from_value(timing["alignment"].clone()).ok(),
+            alignment: serde_json::from_value::<super::Alignment>(timing["alignment"].clone())
+                .ok()
+                .filter(|a| (0..=i64::from(h.rate) * 10).contains(&a.output_latency)),
             punch: serde_json::from_value::<[u64; 3]>(timing["punch"].clone())
                 .ok()
                 .filter(|&[tick, head, length]| {
@@ -171,7 +175,10 @@ fn load(root: &Path, id: &str) -> Result<Source> {
                 }),
             routes: serde_json::from_value(timing["routes"].clone()).unwrap_or_default(),
             period: timing["period"].as_u64().unwrap_or(0),
-            latency: timing["input_latency"].as_u64().unwrap_or(0),
+            latency: timing["input_latency"]
+                .as_u64()
+                .filter(|&v| v <= u64::from(h.rate) * 10)
+                .unwrap_or(0),
             inputs: h.inputs,
             rate: h.rate,
             frames,
