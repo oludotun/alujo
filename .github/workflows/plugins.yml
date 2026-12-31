@@ -51,6 +51,8 @@ jobs:
           cargo build --manifest-path plugins/Cargo.toml --release --locked --workspace
           cargo build --manifest-path desktop/Cargo.toml --release --locked --bin alujo-desktop
           $env:ALUJO_TEST_HOST = "$PWD/plugins/target/release/alujo-plugin-host.exe"
+          $env:ALUJO_TEST_CLAP = "$PWD/target/gain.clap"
+          $env:ALUJO_TEST_VST3 = "$PWD/target/gain.vst3"
           Copy-Item $env:ALUJO_TEST_HOST desktop/target/release/
           $env:ALUJO_FIXTURES = (New-Item -ItemType Directory target/trusted).FullName
           Copy-Item target/gain.clap,target/gain.vst3,target/polysynth.clap target/trusted
@@ -61,10 +63,18 @@ jobs:
           $env:ALUJO_HOME = "$PWD/target/isolated-settings"
           & ./desktop/target/release/alujo-desktop.exe --plugin-report target/trusted target/compatibility
           python plugins/check_report.py target/compatibility
-          foreach ($case in 'stress_scanner','portable_instrument') {
+          $env:ALUJO_TEST_VST_STATE = "$PWD/target/trusted/stable.vst3"
+          cargo test --manifest-path plugins/Cargo.toml --locked --release -p alujo-plugin-bridge --lib crash_smoke -- --ignored --nocapture
+          cargo test --manifest-path plugins/Cargo.toml --locked --release -p alujo-plugin-host --test lifecycle -- --ignored --nocapture
+          Copy-Item (python plugins/fixture.py --editor) target/trusted/editor.clap
+          Copy-Item (python plugins/state_fixture.py --variant editor) target/trusted/editor.vst3
+          foreach ($case in 'stress_scanner','portable_instrument','stable_project_state','editor_resize_and_crash_recall') {
             $env:ALUJO_HOME = "$PWD/target/$case"
             cargo test --manifest-path desktop/Cargo.toml --locked --release --lib $case -- --ignored
           }
+          Copy-Item $env:ALUJO_TEST_HOST desktop/target/release/deps/
+          $env:ALUJO_HOME = "$PWD/target/scan-panel"
+          cargo test --manifest-path desktop/Cargo.toml --locked --release --bin alujo-desktop scan_while_filtering -- --ignored --nocapture
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always() && runner.os == 'Windows' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch')
         with:

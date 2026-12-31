@@ -6,6 +6,8 @@ use std::{sync::mpsc, thread};
 mod presets;
 mod printing;
 pub(crate) mod routing;
+#[cfg(all(test, windows))]
+mod scan_test;
 enum Update {
     Batch(u64, Vec<Value>),
     Entry(Entry),

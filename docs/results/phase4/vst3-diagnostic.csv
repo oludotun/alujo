@@ -1,0 +1,12 @@
+file,original,short_read,short_read_and_refresh,three_matching_hashes,probe_after
+3BandEQ.vst3,edit,print,matched/matched/matched,True,Fails
+3BandSplitter.vst3,edit,print,matched/matched/matched,True,Fails
+MVerb.vst3,edit,print,matched/matched/matched,True,Stable
+PingPongPan.vst3,edit,print,matched/matched/matched,True,Stable
+SoulForce.vst3,edit,print,matched/matched/matched,True,Stable
+gigaverb.vst3,edit,print,matched/matched/matched,True,Stable
+ZaMaximX2.vst3,edit,print,matched/matched/matched,True,Stable
+ZaMultiCompX2.vst3,edit,print,matched/matched/matched,True,Stable
+ZamChild670.vst3,edit,print,matched/matched/matched,True,Stable
+ZamPiano.vst3,edit,print,matched/matched/matched,True,Stable
+ZamSynth.vst3,edit,print,matched/matched/matched,True,Stable

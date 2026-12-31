@@ -10,7 +10,7 @@ SRC = ROOT / "target/fixture-clack"
 PIN = "27ca28391b57a61bad4bb5099288a7bf9247350d"
 
 
-def build():
+def build(editor=False):
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=SRC)
     dirty = subprocess.check_output(["git", "status", "--porcelain"], cwd=SRC)
     if revision.decode().strip() != PIN or dirty:
@@ -23,8 +23,18 @@ def build():
     loop = "for sample in buf.iter_mut() {"
     if text.count(loop) != 1:
         raise RuntimeError("Unexpected gain fixture source")
-    src.write_text(text.replace(loop, "for sample in &mut buf[event_batch.sample_bounds()] {"),
-                   encoding="utf-8")
+    if editor:
+        manifest = src.parent.parent / "Cargo.toml"
+        manifest.write_text(manifest.read_text(encoding="utf-8").replace(
+            '"params", "state"', '"params", "state", "gui"'), encoding="utf-8")
+        for module in ("window", "clap"):
+            shutil.copyfile(ROOT / f"plugins/editor_fixture/{module}.rs", src.parent / f"{module}.rs")
+        text = text.replace("mod params;", "mod params;\n#[allow(unsafe_code)] mod window;\nmod clap;")
+        text = text.replace(".register::<PluginState>();",
+                            ".register::<PluginState>().register::<clack_extensions::gui::PluginGui>();")
+    else:
+        text = text.replace(loop, "for sample in &mut buf[event_batch.sample_bounds()] {")
+    src.write_text(text, encoding="utf-8")
     subprocess.run(["cargo", "build", "--release", "--offline", "-j", "1",
                     "-p", "clack-plugin-gain", "--target-dir", dest / "build"],
                    cwd=work, check=True)
@@ -34,4 +44,4 @@ def build():
 
 
 if __name__ == "__main__":
-    print(build())
+    print(build(editor=sys.argv[1:] == ["--editor"]))

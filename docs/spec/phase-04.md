@@ -7,6 +7,8 @@
 
 [Windows offline implementation](../results/phase4/printing.md) · [Review, regressions and outstanding acceptance checks](../results/phase4/review.md)
 
+[Software validation results](../results/phase4/validation.md) · [Formal test population](../results/phase4/gate.csv)
+
 ## Design
 
 ### Host processes (PL-5)

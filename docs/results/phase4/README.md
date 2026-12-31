@@ -1,5 +1,7 @@
 # Phase 4 entry check · plugin host isolation
 
+See the [hardware-independent validation report](validation.md) for the later Windows and Linux evidence, including third-party failures and release gates.
+
 See the [Phase 4 review and regression results](review.md) for the latest Windows checks and remaining gates.
 
 For the initial Phase 4 implementation, see the [first isolated CLAP host results](host.md) and [offline plugin, routing and export checks](printing.md).

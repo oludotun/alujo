@@ -61,6 +61,31 @@ def build(variant="stable"):
     if variant == "crash":
         code = code.replace("fn GetPluginFactory() -> *mut IPluginFactory {",
                             "fn GetPluginFactory() -> *mut IPluginFactory { std::process::exit(7);")
+    if variant == "timeout":
+        code = code.replace("fn GetPluginFactory() -> *mut IPluginFactory {",
+                            "fn GetPluginFactory() -> *mut IPluginFactory {"
+                            " std::thread::sleep(std::time::Duration::from_secs(60));")
+    if variant == "editor":
+        for module in ("window", "vst"):
+            shutil.copyfile(ROOT / f"plugins/editor_fixture/{module}.rs",
+                            path.parent / f"{module}.rs")
+        code = code.replace("struct GainController {", """mod window;
+mod vst;
+struct GainController {
+    handler: std::cell::RefCell<Option<vst3::ComPtr<IComponentHandler>>>,""")
+        code = code.replace("gain: Cell::new(1.0),", "gain: Cell::new(1.0), handler: Default::default(),")
+        a = code.index("    unsafe fn setComponentHandler(")
+        b = code.index("\n}", a)
+        code = code[:a] + """
+    unsafe fn setComponentHandler(&self, p: *mut IComponentHandler) -> tresult {
+        self.handler.replace(ComRef::from_raw(p).map(|h| h.to_com_ptr()));
+        kResultOk
+    }
+    unsafe fn createView(&self, _: *const c_char) -> *mut IPlugView {
+        let handler = self.handler.borrow().clone().unwrap();
+        ComWrapper::new(vst::View { handler, fail: self.gain.get() == 0.5 })
+            .to_com_ptr::<IPlugView>().unwrap().into_raw()
+    }""" + code[b:]
     path.write_text(code, encoding="utf-8")
     subprocess.run(["cargo", "build", "--release", "--example", "gain", "--offline",
                     "-j", "1", "--target-dir", work / "build"], cwd=project, check=True)
@@ -69,5 +94,6 @@ def build(variant="stable"):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--variant", choices=("stable", "varies", "fails", "crash", "latency"), default="stable")
+    parser.add_argument("--variant", choices=("stable", "varies", "fails", "crash",
+                                              "latency", "editor", "timeout"), default="stable")
     print(build(parser.parse_args().variant))

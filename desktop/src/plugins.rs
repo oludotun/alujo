@@ -299,6 +299,8 @@ pub fn edit_plugin(root: &Path, rate: u32, mut d: Device, editor: bool) -> io::R
 }
 #[cfg(all(test, windows))]
 mod integration;
+#[cfg(all(test, windows))]
+mod integration_matrix;
 mod print;
 pub mod repeat;
 pub mod sharing;

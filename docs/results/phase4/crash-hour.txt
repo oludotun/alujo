@@ -1,0 +1,79 @@
+running 1 test
+kill,1,lane=0,pid=30328,at_ms=30040,age_ms=2039,recovered_us=24419
+test supervisor::endurance::crash_hour has been running for over 60 seconds
+kill,2,lane=0,pid=59384,at_ms=90040,age_ms=6040,recovered_us=27668
+kill,3,lane=0,pid=12352,at_ms=150040,age_ms=3039,recovered_us=32045
+kill,4,lane=1,pid=76584,at_ms=210040,age_ms=39,recovered_us=32705
+kill,5,lane=1,pid=14716,at_ms=270040,age_ms=4040,recovered_us=32088
+kill,6,lane=0,pid=95512,at_ms=330040,age_ms=1040,recovered_us=23165
+kill,7,lane=1,pid=101008,at_ms=390040,age_ms=5040,recovered_us=33406
+kill,8,lane=0,pid=9392,at_ms=450040,age_ms=2040,recovered_us=28639
+kill,9,lane=0,pid=47928,at_ms=510040,age_ms=6040,recovered_us=25012
+kill,10,lane=1,pid=14948,at_ms=570040,age_ms=3039,recovered_us=24504
+kill,11,lane=0,pid=100564,at_ms=630040,age_ms=40,recovered_us=36124
+kill,12,lane=1,pid=65784,at_ms=690040,age_ms=4040,recovered_us=38340
+kill,13,lane=1,pid=95436,at_ms=750040,age_ms=1039,recovered_us=32097
+kill,14,lane=0,pid=99960,at_ms=810040,age_ms=5040,recovered_us=37630
+kill,15,lane=0,pid=101988,at_ms=870040,age_ms=2040,recovered_us=35834
+kill,16,lane=0,pid=85832,at_ms=930040,age_ms=6039,recovered_us=36790
+kill,17,lane=1,pid=39624,at_ms=990040,age_ms=3040,recovered_us=25646
+kill,18,lane=0,pid=95184,at_ms=1050040,age_ms=40,recovered_us=23954
+kill,19,lane=1,pid=56908,at_ms=1110040,age_ms=4039,recovered_us=26812
+kill,20,lane=1,pid=4120,at_ms=1170040,age_ms=1040,recovered_us=27012
+kill,21,lane=1,pid=100508,at_ms=1230040,age_ms=5039,recovered_us=38869
+kill,22,lane=1,pid=95264,at_ms=1290040,age_ms=2040,recovered_us=37242
+kill,23,lane=0,pid=103596,at_ms=1350040,age_ms=6040,recovered_us=42913
+kill,24,lane=1,pid=28084,at_ms=1410040,age_ms=3039,recovered_us=38583
+kill,25,lane=0,pid=30728,at_ms=1470040,age_ms=39,recovered_us=51975
+kill,26,lane=1,pid=86924,at_ms=1530040,age_ms=4039,recovered_us=46942
+kill,27,lane=1,pid=97328,at_ms=1590040,age_ms=1039,recovered_us=44711
+kill,28,lane=0,pid=94244,at_ms=1650040,age_ms=5039,recovered_us=43210
+kill,29,lane=0,pid=51768,at_ms=1710040,age_ms=2040,recovered_us=46413
+kill,30,lane=0,pid=64740,at_ms=1770040,age_ms=6039,recovered_us=30656
+kill,31,lane=0,pid=76616,at_ms=1830040,age_ms=3040,recovered_us=33546
+kill,32,lane=0,pid=94064,at_ms=1890040,age_ms=39,recovered_us=37258
+kill,33,lane=1,pid=81756,at_ms=1950041,age_ms=4040,recovered_us=32564
+kill,34,lane=1,pid=89148,at_ms=2010040,age_ms=1040,recovered_us=32003
+kill,35,lane=0,pid=95264,at_ms=2070040,age_ms=5039,recovered_us=35287
+kill,36,lane=1,pid=100808,at_ms=2130040,age_ms=2040,recovered_us=30440
+kill,37,lane=1,pid=91368,at_ms=2190040,age_ms=6039,recovered_us=29703
+kill,38,lane=1,pid=93280,at_ms=2250040,age_ms=3039,recovered_us=26897
+kill,39,lane=1,pid=101020,at_ms=2310040,age_ms=39,recovered_us=30867
+kill,40,lane=0,pid=53424,at_ms=2370040,age_ms=4039,recovered_us=26145
+kill,41,lane=0,pid=81164,at_ms=2430040,age_ms=1039,recovered_us=26693
+kill,42,lane=1,pid=95284,at_ms=2490040,age_ms=5040,recovered_us=23504
+kill,43,lane=1,pid=26916,at_ms=2550040,age_ms=2040,recovered_us=26071
+kill,44,lane=1,pid=100576,at_ms=2610040,age_ms=6040,recovered_us=26100
+kill,45,lane=0,pid=94820,at_ms=2670040,age_ms=3039,recovered_us=28504
+kill,46,lane=1,pid=68188,at_ms=2730040,age_ms=39,recovered_us=27904
+kill,47,lane=0,pid=102668,at_ms=2790040,age_ms=4040,recovered_us=40202
+kill,48,lane=1,pid=70480,at_ms=2850040,age_ms=1039,recovered_us=27183
+kill,49,lane=0,pid=5504,at_ms=2910040,age_ms=5040,recovered_us=27128
+kill,50,lane=1,pid=67968,at_ms=2970040,age_ms=2039,recovered_us=25749
+kill,51,lane=1,pid=72784,at_ms=3030040,age_ms=6039,recovered_us=25704
+kill,52,lane=0,pid=101092,at_ms=3090040,age_ms=3040,recovered_us=31800
+kill,53,lane=0,pid=100928,at_ms=3150040,age_ms=40,recovered_us=32260
+kill,54,lane=0,pid=94740,at_ms=3210040,age_ms=4040,recovered_us=32919
+kill,55,lane=0,pid=91500,at_ms=3270040,age_ms=1039,recovered_us=34107
+kill,56,lane=1,pid=98164,at_ms=3330040,age_ms=5040,recovered_us=31840
+kill,57,lane=0,pid=48444,at_ms=3390040,age_ms=2039,recovered_us=31925
+kill,58,lane=0,pid=54896,at_ms=3450040,age_ms=6040,recovered_us=23316
+kill,59,lane=1,pid=103228,at_ms=3510040,age_ms=3040,recovered_us=25638
+kill,60,lane=1,pid=62932,at_ms=3570040,age_ms=39,recovered_us=34517
+lane=1,kills=30,late=6,worst_us=56526
+lane=0,kills=30,late=6,worst_us=55921
+native_frames=172800000,late=1,worst_us=52084,elapsed_ms=3600000
+
+thread 'supervisor::endurance::crash_hour' (70824) panicked at bridge\src\endurance.rs:148:9:
+assertion `left == right` failed: software period deadlines exceeded
+  left: 13
+ right: 0
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+test supervisor::endurance::crash_hour ... FAILED
+
+failures:
+
+failures:
+    supervisor::endurance::crash_hour
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 4 filtered out; finished in 3600.36s

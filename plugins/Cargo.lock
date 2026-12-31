@@ -35,6 +35,7 @@ name = "alujo-plugin-bridge"
 version = "0.1.0"
 dependencies = [
  "allocation-counter",
+ "alujo-kernel",
  "crossbeam-queue",
  "getrandom",
  "libc",

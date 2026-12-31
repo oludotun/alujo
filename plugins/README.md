@@ -1,5 +1,7 @@
 # Alujo isolated plugin host
 
+The [software validation report](../docs/results/phase4/validation.md) covers release and diagnostic results separately.
+
 Phase 4 development build · [Design](../docs/spec/phase-04.md) · [Measurements and open checks](../docs/results/phase4/host.md)
 
 The [desktop preview](../desktop/README.md#use-a-third-party-effect) uses this workspace for CLAP and Windows VST3 instruments and effects. The helper can also run headless against synthetic input. It never opens the audio device. See [desktop checks and limits](../docs/results/phase4/desktop.md).

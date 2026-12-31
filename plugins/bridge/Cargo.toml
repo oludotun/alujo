@@ -24,3 +24,4 @@ harness = false
 
 [dev-dependencies]
 allocation-counter = "0.8"
+alujo-kernel = {path="../../crates/kernel",version="0.1"}

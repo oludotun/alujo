@@ -3,6 +3,9 @@
 // Control, worker and test deadlines are outside the deterministic graph.
 #![allow(clippy::disallowed_methods, clippy::disallowed_types)]
 use crate::{MAX_EVENTS, Parameter, Plan, invalid, platform::Channel, wire::*};
+#[cfg(all(test, windows))]
+#[path = "endurance.rs"]
+mod endurance;
 use std::{
     io,
     path::{Path, PathBuf},
