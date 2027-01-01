@@ -17,6 +17,8 @@ use std::{
     time::{Duration, Instant},
 };
 mod context;
+#[cfg(test)]
+mod evaluation;
 mod provider;
 #[cfg(test)]
 mod tests;
@@ -120,6 +122,8 @@ pub enum Event {
     Rights(String, mpsc::Sender<String>),
     Message(String, Vec<String>),
     Tool(String),
+    #[cfg(test)]
+    ToolError(String, u64, String),
     Review(Card),
     Reviewed(String, Option<u64>),
     Remaining(Budget),
@@ -493,7 +497,13 @@ fn session(
         }
         control.remaining()?;
         emit(Event::Tool(name.clone()))?;
-        let mut result = match client.call(&name, args.clone()) {
+        let outcome = client.call(&name, args.clone());
+        // The catalogue can reject arguments before dispatch to the endpoint.
+        #[cfg(test)]
+        if let Err(e) = &outcome {
+            emit(Event::ToolError(name.clone(), revision, e.code.clone()))?;
+        }
+        let mut result = match outcome {
             Ok(value) => value,
             Err(err)
                 if failed.is_none()
