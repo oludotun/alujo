@@ -26,9 +26,10 @@ class TimingTests(unittest.TestCase):
         project = dict(clips={"a": dict(track="t")}, tracks={"t": dict(kind="instrument")})
         state = dict(volume=0, allocations=0, playing=True, applied_revision=1, driver_open=True,
                      gap_frames=0, dropouts=0, incidents=[], render_overruns=0, generation=1,
-                     sustained_reserve=False)
+                     sustained_reserve=False, frames=480)
         responses = [{}, {}, dict(project=project, revision=1), dict(status=state),
-                     {}, {}, dict(status=state), dict(status=state)]
+                     {}, {}, dict(status=dict(state, frames=0)), dict(status=state),
+                     dict(status=state), dict(status=state)]
         replies = "".join(json.dumps(dict(result=r)) + "\n" for r in responses)
         client = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(replies))
         with self.assertRaisesRegex(RuntimeError, "idle reserve"):
@@ -54,11 +55,23 @@ class TimingTests(unittest.TestCase):
         responses = [{}, {}, dict(project=project, revision=1), dict(status=state),
                      {}, dict(status=state), {}, {},
                      dict(status=dict(**state, playing=True, applied_revision=1, driver_open=True,
-                                      device="System default"))]
+                                      frames=480, device="System default"))]
         replies = "".join(json.dumps(dict(result=r)) + "\n" for r in responses)
         client = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(replies))
         with self.assertRaisesRegex(RuntimeError, "Unexpected audio driver"):
             exercise(client, endpoint, 128, 3)
+
+    @patch("check_live_edits.time.sleep")
+    def test_startup_timeout_does_not_apply_edits(self, _sleep):
+        project = dict(clips={"a": dict(track="t")}, tracks={"t": dict(kind="instrument")})
+        state = dict(volume=0, allocations=0, playing=True, applied_revision=1, frames=0)
+        responses = [{}, {}, dict(project=project, revision=1), dict(status=state),
+                     {}, {}] + [dict(status=state)] * 80
+        replies = "".join(json.dumps(dict(result=r)) + "\n" for r in responses)
+        client = SimpleNamespace(stdin=io.StringIO(), stdout=io.StringIO(replies))
+        with self.assertRaisesRegex(RuntimeError, "Playback did not start"):
+            exercise(client, None, 128, 3)
+        self.assertNotIn('"method": "apply"', client.stdin.getvalue())
 
 
 if __name__ == "__main__":

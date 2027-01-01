@@ -86,12 +86,27 @@ def exercise(client, endpoint, frames, edits, idle=0):
 
     request("transport", op="loop", enabled=True)
     request("transport", op="play")
+    # A sync can return the last pre-play snapshot while WASAPI opens.
+    # Wait for an applied revision and delivered audio, before timing edits.
+    started = time.monotonic()
+    for attempt in range(80):
+        state = status()
+        if state.get("volume") != 0 or state.get("error"):
+            raise RuntimeError(state.get("error") or "Lost application mute")
+        if state.get("playing") and state.get("applied_revision") and state.get("frames", 0) > 0:
+            verify(state)
+            break
+        time.sleep(0.05)
+    else:
+        raise RuntimeError("Playback did not start within 80 status polls")
+    startup = {k: state[k] for k in ("gap_frames", "dropouts", "incidents", "render_overruns")}
+    startup["polls"] = attempt + 1
+    startup["observed_ms"] = round((time.monotonic()-started)*1000, 3)
     time.sleep(0.7)
     state = status()
-    if not state["playing"] or not state["applied_revision"]:
-        raise RuntimeError(state["error"] or "Playback did not start")
     verify(state)
-    startup = {k: state[k] for k in ("gap_frames", "dropouts", "incidents", "render_overruns")}
+    if not state.get("playing") or not state.get("applied_revision"):
+        raise RuntimeError("Playback stopped before the first edit")
     generation = state["generation"]
     rows = []
     for i in range(edits):
@@ -154,6 +169,7 @@ def exercise(client, endpoint, frames, edits, idle=0):
     report["incidents"] = state["incidents"]
     report["missed"] = state.get("missed")
     report["driver_errors"] = state.get("driver_errors")
+    report["recent_gaps"] = state.get("recent_gaps")
     report["budget"] = budget(report, edits)
     return dict(summary=report, edits=rows)
 
