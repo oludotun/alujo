@@ -1,0 +1,87 @@
+source_line,suite,format,file,name,id,probe,project,group,probe_control,probe_param_id,probe_default,probe_target,project_control,project_param_id,binary
+2,dpf,clap,3BandEQ.clap,3 Band EQ,studio.kx.distrho.MVerb,Fails,matched,Other restored audio differences,Low,0,0.0,-24.0,Low,0,ef97a80ebefafdaa0878eae6eebc462eb6caefa453e9b9e72afa126aab6e09a4
+3,dpf,vst3,3BandEQ.vst3,3 Band EQ,2046504473616C635145334400000000,Fails,matched,Other restored audio differences,Current Program,0,0.0,1.0,Current Program,0,fc588a2b3f2b2206d722c5c04dca267400d0b3d5121abc15ac7277e3186d7300
+4,dpf,clap,3BandSplitter.clap,3 Band Splitter,studio.kx.distrho.MVerb,Fails,matched,Other restored audio differences,Low,0,0.0,-24.0,Low,0,2b1ce4514180d583d1c9aeae21b59ce2298ce182d0e342770481ca4f702f7a14
+5,dpf,vst3,3BandSplitter.vst3,3 Band Splitter,2046504473616C635345334400000000,Fails,matched,Other restored audio differences,Current Program,0,0.0,1.0,Current Program,0,f079f6409bf132827bb907b7ed2d8278d3acf2940026404a55a8a414b447b581
+6,dpf,clap,AmplitudeImposer.clap,AmplitudeImposer.clap,,Blocked,blocked,Layout or metadata,,,,,,,8e571626475329f324932d5548e74dfad4e11274083c3eb4ac3f01e3e1d020ea
+7,dpf,vst3,AmplitudeImposer.vst3,AmplitudeImposer.vst3,,Blocked,blocked,Layout or metadata,,,,,,,67304beb9ca9f61bd07b28c6922d6917adde3fae8faf8ddf1e6cf8b83c4a7b1b
+8,dpf,clap,CycleShifter.clap,CycleShifter.clap,,Blocked,blocked,Layout or metadata,,,,,,,2b332c96c86157a942ffa716a0e7cf9c6177cccfce4115c845de88e4b6405902
+9,dpf,vst3,CycleShifter.vst3,CycleShifter.vst3,,Blocked,blocked,Layout or metadata,,,,,,,285e315f3520fa6c78b37d2194782ca073ca748f291fd1b482f405ec46b4398f
+10,dpf,clap,Kars.clap,Kars,studio.kx.distrho.Kars,Stable,matched,Passed both,Sustain,0,0.0,1.0,Release,1,20da7441d217281e9dac4f1271148224c398514060d74275cf86ebd2069dfd32
+11,dpf,vst3,Kars.vst3,Kars.vst3,,Blocked,blocked,Layout or metadata,,,,,,,3c8ad8e25cf066f5fbd80689984099749f786a4cc4efaaede216b1f983c20166
+12,dpf,clap,MVerb.clap,MVerb,studio.kx.distrho.MVerb,Stable,matched,Passed both,Damping,0,50.0,0.0,Damping,0,e84edfd927abc8e456ddd76e1c4c3463120631a1ebe6a7227330328b0530472f
+13,dpf,vst3,MVerb.vst3,MVerb,2046504473616C636272564D00000000,Stable,matched,Passed both,Current Program,0,0.0,1.0,Damping,1,a1a6469236c0d5e1fb0a4e5749b8e0e8eb81fa47d6835062e514e12d44ae9f9d
+14,dpf,clap,Nekobi.clap,Nekobi,studio.kx.distrho.Nekobi,Fails,matched,Other restored audio differences,Waveform,0,0.0,1.0,Tuning,1,1fb40d82815d98f677d9ca2ca61f3c18db1b176f8ccac6c633210b38adcd0c19
+15,dpf,vst3,Nekobi.vst3,Nekobi.vst3,,Blocked,blocked,Layout or metadata,,,,,,,aa49cfac29955824f0c1f78184bde3e2ed7281ddab4744b3e87a97502f91adcf
+16,dpf,clap,PingPongPan.clap,Ping Pong Pan,studio.kx.distrho.MVerb,Stable,matched,Passed both,Frequency,0,50.0,0.0,Frequency,0,0860d33d55ce38aae3ad24d3e46364e968698d57bc9d4bd1ac028a462216f552
+17,dpf,vst3,PingPongPan.vst3,Ping Pong Pan,2046504473616C635050504400000000,Stable,matched,Passed both,Current Program,0,0.0,1.0,Current Program,0,be613cf1a8c0916893307c6edc2107ba0305af4d3e402ea3ae195a4dc0f5cc50
+18,dpf,clap,SoulForce.clap,Soul Force,niallmoody.ndcplugs.soulforce,Stable,matched,Passed both,Shape,0,0.5,0.0,Shape,0,8383e929960ff8ba8cb3c5d741ca7941b3a937801092432be73e939aaf03e4f6
+19,dpf,vst3,SoulForce.vst3,Soul Force,2046504473616C6372466C5300000000,Stable,matched,Passed both,Current Program,0,0.0,1.0,Shape,1,0082494ecf5aedf8c048dee254eb961d6b28151b6248d9e560e972b6d7bee63a
+20,dpf,clap,bitcrush.clap,bitcrush.clap,,Blocked,blocked,Layout or metadata,,,,,,,479baf32a041d8f1fb56b349c591a83a3caeb4489c8186985cec8efcaba632d4
+21,dpf,vst3,bitcrush.vst3,bitcrush.vst3,,Blocked,blocked,Layout or metadata,,,,,,,45d21eb44205b08d5bef37a50d5bfa20f80ab86cc150529e151d589316103da7
+22,dpf,clap,freeverb.clap,freeverb.clap,,Blocked,blocked,Layout or metadata,,,,,,,c751c7e54f20a74df97b22088f7d866a374eb345cf11837085d8ae3a59928330
+23,dpf,vst3,freeverb.vst3,freeverb.vst3,,Blocked,blocked,Layout or metadata,,,,,,,845e3baad8ce757614f4788b9d018f15ba58475abb51cc0a431a0ec19e6a4425
+24,dpf,clap,gigaverb.clap,MaGigaverb,studio.kx.distrho.MaGigaverb,Stable,matched,Passed both,damping,0,0.699999988079071,0.0,damping,0,f641367eb981f077f78b42f3965e823bf3c47206be99f8e9506b5d31ba998b39
+25,dpf,vst3,gigaverb.vst3,MaGigaverb,2046504473616C6376674D4400000000,Stable,matched,Passed both,damping,0,0.699999988079071,0.0,damping,0,bb81bf3a95d5e08864ad4e3c0ced185f5f9d67b362a4dd270fa2c3f14aa2d9b3
+26,dpf,clap,pitchshift.clap,pitchshift.clap,,Blocked,blocked,Layout or metadata,,,,,,,c1de1ba6e5351cd0da66ecd0bc90ad431bdea37ee5592fa1edc15c85364f2eef
+27,dpf,vst3,pitchshift.vst3,pitchshift.vst3,,Blocked,blocked,Layout or metadata,,,,,,,c6757332787d57b7da3d8773cbce2700ddd0e8909a8a4e3236c28e955929d504
+28,sdk,vst3,adelay.vst3,ADelay,69B6DB0CD585A948BFD8371909D24BB3,Stable,matched,Passed both,Bypass,101,0.0,1.0,Delay,100,551dc34752a3df33a7075cebaf952f937e033d2799f3732459dc2b4915cfab2d
+29,sdk,vst3,again-sample-accurate.vst3,AGain Sample Accurate,1E3C8DC19E71294E924D3ECAA5E4DA18,Fails,matched,State bytes,Bypass,0,0.0,1.0,Gain,1,43d6a2f95c3657302666d2ca155c6ec79be86a1dffaae781181d2d69abe62330
+30,sdk,vst3,again-sample-accurate.vst3,Advanced Tutorial,25BF48CC9052DA4380223510FFE8BD02,Fails,edit,Control failed,Gain,1,1.0,0.0,Gain,1,43d6a2f95c3657302666d2ca155c6ec79be86a1dffaae781181d2d69abe62330
+31,sdk,vst3,channel-context.vst3,Test Channel Context,E8EBED01D18C6445AF34B1A2DDC13384,Stable,matched,Passed both,Bypass,0,0.0,1.0,,,ea801e5f36111d7eb4985df54f6d7ad81938d488df25ad51ace8664ca0da8ef0
+32,sdk,clap,clap-plugins.clap,CLAP Synth,com.github.free-audio.clap.synth,Fails,matched,Broken pipe,A,6144,0.1,0.0,A,6144,9a5b5bd99e6c51ed8f5f89a5ec3553eff0b42294e784107b1dd4252db06beafb
+33,sdk,clap,clap-plugins.clap,DC Offset,com.github.free-audio.clap.dc-offset,Fails,matched,Other restored audio differences,offset,0,0.0,-1.0,offset,0,9a5b5bd99e6c51ed8f5f89a5ec3553eff0b42294e784107b1dd4252db06beafb
+34,sdk,clap,clap-plugins.clap,Gain,com.github.free-audio.clap.gain,Fails,matched,Other restored audio differences,gain,0,0.0,-40.0,gain,0,9a5b5bd99e6c51ed8f5f89a5ec3553eff0b42294e784107b1dd4252db06beafb
+35,sdk,clap,clap-plugins.clap,CLAP ADSR,com.github.free-audio.clap.adsr,Fails,matched,Broken pipe,A,1024,0.1,0.0,A,1024,9a5b5bd99e6c51ed8f5f89a5ec3553eff0b42294e784107b1dd4252db06beafb
+36,sdk,clap,clap-plugins.clap,CLAP SVF,com.github.free-audio.clap.svf,Fails,matched,Other restored audio differences,freq,1024,1.0,0.0,freq,1024,9a5b5bd99e6c51ed8f5f89a5ec3553eff0b42294e784107b1dd4252db06beafb
+37,sdk,vst3,legacy-midicc-out.vst3,Test Legacy MIDI CC Out,D4B0DB5D28F9224690FE5A5E1414905A,Stable,matched,Passed both,Bypass,0,0.0,1.0,,,4a7716234abd15763d5481b6b33e1a2f137d0b617b7bb743b9c5d88d688a44f4
+38,sdk,vst3,mda-vst3.vst3,mda Ambience,3A9E79AF4BC94A44B5B24FD5D3E3F9E4,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Size,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+39,sdk,vst3,mda-vst3.vst3,mda Bandisto,6D54535661646D4464612062616E6469,Varies,mixed,Variable probe,Bypass,1651532147,0.0,1.0,L <> M,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+40,sdk,vst3,mda-vst3.vst3,mda BeatBox,6D54535661646D476461206265617462,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Hat Thr,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+41,sdk,vst3,mda-vst3.vst3,mda Combo,6D54535661646D58646120636F6D626F,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Drive,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+42,sdk,vst3,mda-vst3.vst3,mda DeEsser,6D54535661646D7364612064652D6573,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Thresh,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+43,sdk,vst3,mda-vst3.vst3,mda Degrade,6D54535661646D436461206465677261,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Headroom,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+44,sdk,vst3,mda-vst3.vst3,mda Delay,6D54535661646D7964612064656C6179,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,L Delay,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+45,sdk,vst3,mda-vst3.vst3,mda Detune,6D54535661646D74646120646574756E,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Detune,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+46,sdk,vst3,mda-vst3.vst3,mda Dither,6D54535661646D646461206469746865,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Word Len,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+47,sdk,vst3,mda-vst3.vst3,mda DubDelay,6D54535661646D626461206475626465,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Delay,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+48,sdk,vst3,mda-vst3.vst3,mda DX10,4D54535641446D786461206478313000,Fails,matched,State bytes,Factory Presets,1886548852,0.0,1.0,Attack,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+49,sdk,vst3,mda-vst3.vst3,mda Dynamics,6D54535661646D4E64612064796E616D,Varies,mixed,Variable probe,Bypass,1651532147,0.0,1.0,Thresh,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+50,sdk,vst3,mda-vst3.vst3,mda EPiano,4D54535641446D65646120657069616E,Fails,matched,State bytes,Factory Presets,1886548852,0.0,1.0,Envelope Decay,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+51,sdk,vst3,mda-vst3.vst3,mda Image,6D54535661646D49646120696D616765,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,S Width,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+52,sdk,vst3,mda-vst3.vst3,mda JX10,4D54535641446D6A6461206A78313000,Fails,matched,State bytes,Factory Presets,1886548852,0.0,1.0,OSC Mix,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+53,sdk,vst3,mda-vst3.vst3,mda Leslie,6D54535661646D486461206C65736C69,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Lo Width,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+54,sdk,vst3,mda-vst3.vst3,mda Limiter,6D54535661646D4C6461206C696D6974,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Thresh,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+55,sdk,vst3,mda-vst3.vst3,mda Loudness,6D54535661646D6C6461206C6F75646E,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Loudness,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+56,sdk,vst3,mda-vst3.vst3,mda MultiBand,6D54535661646D4D6461206D756C7469,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,L <> M,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+57,sdk,vst3,mda-vst3.vst3,mda Overdrive,6D54535661646D4F6461206F76657264,Varies,matched,Variable probe,Bypass,1651532147,0.0,1.0,Drive,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+58,sdk,vst3,mda-vst3.vst3,mda Piano,4D54535641446D706461207069616E6F,Fails,matched,State bytes,Factory Presets,1886548852,0.0,1.0,Envelope Decay,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+59,sdk,vst3,mda-vst3.vst3,mda RePsycho!,6D54535661646D596461207265707379,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Tune,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+60,sdk,vst3,mda-vst3.vst3,mda RezFilter,6D54535661646D4664612072657A6669,Varies,mixed,Variable probe,Bypass,1651532147,0.0,1.0,Freq,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+61,sdk,vst3,mda-vst3.vst3,mda RingMod,6D54535661646D5264612072696E676D,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Freq,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+62,sdk,vst3,mda-vst3.vst3,mda Round Panner,6D54535661646D50646120726F756E64,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Pan,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+63,sdk,vst3,mda-vst3.vst3,mda Shepard,6D54535661646D686461207368657061,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Rate,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+64,sdk,vst3,mda-vst3.vst3,mda Splitter,6D54535661646D3764612073706C6974,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Freq,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+65,sdk,vst3,mda-vst3.vst3,mda Stereo Simulator,6D54535661646D536461207374657265,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Width,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+66,sdk,vst3,mda-vst3.vst3,mda Sub-Bass Synthesizer,6D54535661646D426461207375626261,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Level,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+67,sdk,vst3,mda-vst3.vst3,mda TestTone,6D54535661646D546461207465737474,Fails,edit,Processor stopped or deadline missed,Bypass,1651532147,0.0,1.0,Level,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+68,sdk,vst3,mda-vst3.vst3,mda Thru-Zero Flanger,6D54535661646D5A646120746872757A,Fails,matched,MDA bypass selected,Bypass,1651532147,0.0,1.0,Rate,0,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+69,sdk,vst3,mda-vst3.vst3,mda Tracker,6D54535661646D4A646120747261636B,Fails,mixed,Processor stopped or deadline missed,Bypass,1651532147,0.0,1.0,Dynamics,1,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+70,sdk,vst3,mda-vst3.vst3,mda SpecMeter,6D54535661646D3F646120737065636D,Fails,edit,Processor stopped or deadline missed,Bypass,1651532147,0.0,1.0,,,530212769a6e106643180a8033b43e1c7ebb4033a1d25ed5a3a0167c8a08b9d2
+71,sdk,vst3,multiple-program-changes.vst3,Test Multiple Program Changes,E1B1E7C2FF4E224BB90DE6D24D147E6C,Fails,edit,Processor stopped or deadline missed,Bypass,0,0.0,1.0,Gain,1000,df4347a9482bd9ff298ba597259c2514299393e752cb85d42b968fbf1b9edcb1
+72,sdk,vst3,prefetchable.vst3,Test Prefetchable Support,E0ECBF0A931A46E78341C6342394798D,Stable,matched,Passed both,Bypass,0,0.0,1.0,,,f686683d767ad3544f26e6beae56bec813e4a7561a2864c31963771e524f8ccf
+73,sdk,vst3,program-change.vst3,Test Program Change,28DA9CC06B3418439906B54E8A7023E2,Stable,matched,Passed both,Bypass,0,0.0,1.0,Gain,2,d8b9e43042d605cdbae008fad70709dca49123a36526283366c9dac78195bc08
+74,sdk,vst3,remap-paramid.vst3,Test Remap ParamID,81FB12102CB9E45785AD3D5D5FC2469D,Stable,matched,Passed both,compatible Gain,123,0.5,0.0,compatible Gain,123,aa2f2c1b8dde204db96bc53684aaa3ffa492c7d1552751badc519febc9a2a312
+75,sdk,vst3,sync-delay.vst3,SyncDelay,25800873C1DF034DACFEE5B50D2C4356,Stable,silent,Silent project,Delay,100,0.0,1.0,,,778d9ba018821313e2e10fe504cfb9f5485a8f98311a54abbd6c52d74358c2f2
+76,sdk,vst3,utf16-name.vst3,utf16-name.vst3,,Blocked,blocked,Load or activation,,,,,,,b1ac9779a1b015c212f8fab27122d544167c53974717d065fa90aad793eaec92
+77,zam,clap,ZaMaximX2.clap,ZaMaximX2,com.zamaudio.ZaMaximX2,Stable,matched,Passed both,Release,0,25.0,1.0,Release,0,ac625593564afcc65034bb5387d50be1815d4e891a1dbde8e73eb223e72bcf1f
+78,zam,vst3,ZaMaximX2.vst3,ZaMaximX2,2046504473616C6332584D5A00000000,Stable,matched,Passed both,Current Program,1,0.0,1.0,Current Program,1,01ddaa5379f8992149a5b301038d6a21108ede883d1b4b2a47dd3036c02b59f3
+79,zam,clap,ZaMultiCompX2.clap,ZaMultiCompX2,com.zamaudio.ZaMultiCompX2,Stable,matched,Passed both,Attack1,0,10.0,0.10000000149011612,Attack1,0,de81df0b203b97c8880eee9388d78478aa03f0542494b5313f4cbea4f3fadd69
+80,zam,vst3,ZaMultiCompX2.vst3,ZaMultiCompX2,2046504473616C63324D4D5A00000000,Stable,matched,Passed both,Current Program,0,0.0,1.0,Attack1,1,d4e3531b43ef4fd06bff9f1b4a418ae3bfe36914b3c2c5512d3a253df126dac7
+81,zam,vst3,ZamChild670.vst3,ZamChild670,2046504473616C63444C435A00000000,Stable,matched,Passed both,Current Program,0,0.0,1.0,Current Program,0,dbf3d5a4b535946cfc1a031688caa12a76fb1167ebed71d80245e309e7f39545
+82,zam,clap,ZamCompX2.clap,ZamCompX2.clap,,Blocked,blocked,Layout or metadata,,,,,,,a386e8b58dce83b437d58b960931d745c74e7a490c9dbadb751be09b4dd8db1a
+83,zam,vst3,ZamCompX2.vst3,ZamCompX2.vst3,,Blocked,blocked,Layout or metadata,,,,,,,e6a5418d5a39965c784685ff6eb174e03417240bc6cfdf5ffd748e5153bebe5e
+84,zam,clap,ZamGateX2.clap,ZamGateX2.clap,,Blocked,blocked,Layout or metadata,,,,,,,129bb3d5b0ef2fa52594eb9a64c3045fc3590d060440705e333020b89a6d7053
+85,zam,vst3,ZamGateX2.vst3,ZamGateX2.vst3,,Blocked,blocked,Layout or metadata,,,,,,,f847e3e191d1d25871e0d9a2ba04d4dac2e3d0ed245c0525c533ea1309df41ca
+86,zam,vst3,ZamPiano.vst3,ZamPiano,2046504473616C63324E505A00000000,Stable,matched,Passed both,Current Program,0,0.0,1.0,Current Program,0,7729d5602d3d10072bf37e446ae161afc11ffca5aa33e9c6490d2aa1d499e7a5
+87,zam,vst3,ZamSynth.vst3,ZamSynth,2046504473616C634854535A00000000,Stable,matched,Passed both,Gain,2080,0.5,0.0,Gain,2080,ac372f7c1ae229cfdc4286e475aac341ea453904cd2d92b1739ba0e9012516a2

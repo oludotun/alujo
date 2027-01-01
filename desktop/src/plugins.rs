@@ -259,14 +259,16 @@ pub fn checkpoint(root: &Path, rate: u32, d: Device) -> io::Result<Device> {
 pub fn edit_plugin(root: &Path, rate: u32, mut d: Device, editor: bool) -> io::Result<Device> {
     let db = catalog()?;
     let (mut host, events, supported) = open(&db, root, rate, &d, N, Mode::Direct)?;
-    if host.process(
+    let status = host.process(
         &[0.; 2 * N],
         &events,
         &mut [0.; 2 * N],
         Instant::now() + TIMEOUT,
-    )? != Status::Processed
-    {
-        return Err(io::Error::other("Plugin failed during edit"));
+    )?;
+    if status != Status::Processed {
+        return Err(io::Error::other(format!(
+            "Plugin failed during edit ({status:?})"
+        )));
     }
     if editor {
         let changes = host.editor().map_err(|_| {
@@ -287,8 +289,15 @@ pub fn edit_plugin(root: &Path, rate: u32, mut d: Device, editor: bool) -> io::R
         }
     }
     if supported {
-        let data = host.save()?;
-        host.restore(&data)?;
+        let data = host.save().map_err(|e| {
+            io::Error::new(e.kind(), format!("Saving edited plugin state failed: {e}"))
+        })?;
+        host.restore(&data).map_err(|e| {
+            io::Error::new(
+                e.kind(),
+                format!("Restoring edited plugin state failed: {e}"),
+            )
+        })?;
         let key = blake3::hash(&data).to_hex().to_string();
         fs::create_dir_all(root.join("assets"))?;
         atomic(&root.join(format!("assets/{key}.plugin")), &data).map_err(io::Error::other)?;

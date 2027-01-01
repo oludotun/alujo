@@ -49,6 +49,10 @@ def build(variant="stable"):
         code = code.replace("let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32;",
                             "let gain = f64::from_bits(self.gain.load(Ordering::Relaxed)) as f32"
                             " + (std::process::id() as f32 / 1000000.0);")
+    if variant == "drift":
+        # Accept the checkpoint but deliberately restore the wrong gain.
+        code = code.replace("self.gain.store(u64::from_le_bytes(bits), Ordering::Relaxed);",
+                            "self.gain.store(0.75_f64.to_bits(), Ordering::Relaxed);")
     if variant == "fails":
         code = code.replace("self.gain.store(u64::from_le_bytes(bits), Ordering::Relaxed);",
                             "if n == 8 { return kResultFalse; }")
@@ -99,6 +103,6 @@ struct GainController {
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--variant", choices=("stable", "varies", "fails", "crash",
+    parser.add_argument("--variant", choices=("stable", "varies", "fails", "drift", "crash",
                                               "latency", "editor", "timeout"), default="stable")
     print(build(parser.parse_args().variant))
