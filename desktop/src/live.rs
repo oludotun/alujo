@@ -60,6 +60,7 @@ pub struct Live {
     reports: mpsc::Receiver<Value>,
     latest: std::cell::RefCell<Value>,
     before_submit_us: u64,
+    dispatch_wait_us: u64,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -77,15 +78,24 @@ impl Live {
             revision: 0,
             reports,
             before_submit_us: 0,
+            dispatch_wait_us: 0,
             latest: std::cell::RefCell::new(json!({"playing":false,"tick":0,"volume":0.65})),
         }
     }
     pub fn update(&mut self, p: Arc<Project>, root: &Path) {
-        self.update_received(p, root, Instant::now())
+        let now = Instant::now();
+        self.update_received(p, root, now, now)
     }
-    pub(crate) fn update_received(&mut self, p: Arc<Project>, root: &Path, received: Instant) {
+    pub(crate) fn update_received(
+        &mut self,
+        p: Arc<Project>,
+        root: &Path,
+        received: Instant,
+        dispatched: Instant,
+    ) {
         let submitted = Instant::now();
         self.before_submit_us = submitted.duration_since(received).as_micros() as u64;
+        self.dispatch_wait_us = dispatched.duration_since(received).as_micros() as u64;
         self.revision += 1;
         let _ = self
             .tx
@@ -100,7 +110,7 @@ impl Live {
         let _ = self.tx.send(Request::Command(cmd));
         self.feeder.unpark();
     }
-    pub fn status(&self) -> Value {
+    fn latest_report(&self) -> std::cell::RefMut<'_, Value> {
         let mut latest = self.latest.borrow_mut();
         match self.reports.try_recv() {
             Ok(status) => *latest = status,
@@ -109,17 +119,56 @@ impl Live {
             }
             _ => (),
         }
+        latest
+    }
+    pub(crate) fn is_playing(&self) -> bool {
+        self.latest_report()["playing"] == true
+    }
+    pub fn status(&self) -> Value {
+        let mut latest = self.latest_report();
         if AUDIT {
             // Pair timings only when this exact update is being consumed.
             latest["submitted_revision"] = self.revision.into();
-            latest["before_submit_us"] = if latest["applied_revision"] == self.revision {
-                self.before_submit_us.into()
-            } else {
-                Value::Null
-            };
+            let applied = latest["applied_revision"] == self.revision;
+            latest["before_submit_us"] = applied.then_some(self.before_submit_us).into();
+            latest["dispatch_wait_us"] = applied.then_some(self.dispatch_wait_us).into();
         }
         latest.clone()
     }
+}
+
+#[test]
+fn edit_timing_belongs_only_to_the_applied_revision() {
+    // Use in-memory channels only. No feeder or endpoint is needed.
+    let (tx, _commands) = mpsc::channel();
+    let (back, reports) = mpsc::channel();
+    let mut live = Live {
+        tx,
+        feeder: thread::current(),
+        revision: 0,
+        reports,
+        latest: std::cell::RefCell::new(json!({"playing":false})),
+        before_submit_us: 0,
+        dispatch_wait_us: 0,
+    };
+    let dispatched = Instant::now();
+    live.update_received(
+        Arc::new(Project::default()),
+        Path::new("."),
+        dispatched - Duration::from_millis(7),
+        dispatched,
+    );
+    back.send(json!({"playing":true,"applied_revision":0}))
+        .unwrap();
+    assert!(live.is_playing());
+    let stale = live.status();
+    assert!(stale["before_submit_us"].is_null());
+    assert!(stale["dispatch_wait_us"].is_null());
+    back.send(json!({"playing":true,"applied_revision":1}))
+        .unwrap();
+    let matched = live.status();
+    assert_eq!(matched["dispatch_wait_us"], 7000);
+    assert!(matched["before_submit_us"].as_u64().unwrap() >= 7000);
 }
 
 // An ordinary callback consumes about four packets. Detect a second

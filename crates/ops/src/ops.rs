@@ -237,16 +237,19 @@ pub use crate::schema::{OPS, describe};
 // Nested entities deserialize with deny_unknown_fields, then model validation
 // checks ranges, references and cross-entity invariants on the final batch.
 pub fn envelope(o: &Value) -> Result<()> {
-    static SCHEMAS: std::sync::OnceLock<Map<Value>> = std::sync::OnceLock::new();
-    let name = text(o, "op")?;
-    let schemas = SCHEMAS.get_or_init(|| {
+    use std::sync::{LazyLock, OnceLock};
+    // A cold fader move should not have to build every other operation's
+    // schema. Only registered names can reserve a slot in the cache.
+    static SCHEMAS: LazyLock<Map<OnceLock<Value>>> = LazyLock::new(|| {
         OPS.iter()
-            .map(|&k| (k.to_owned(), describe(Some(k)).expect("registered schema")))
+            .map(|&k| (k.to_owned(), OnceLock::new()))
             .collect()
     });
-    let schema = schemas
+    let name = text(o, "op")?;
+    let schema = SCHEMAS
         .get(name)
-        .ok_or_else(|| bad("op", "Unknown operation"))?;
+        .ok_or_else(|| bad("op", "Unknown operation"))?
+        .get_or_init(|| describe(Some(name)).expect("registered schema"));
     for key in schema["required"]
         .as_array()
         .unwrap()
@@ -368,7 +371,60 @@ fn delete_track(doc: &mut Value, id: &str, cascade: bool) -> Result<()> {
 }
 
 pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Project> {
-    let mut doc = serde_json::to_value(project)?;
+    let doc = apply_ops(project, serde_json::to_value(project)?, ops, revision)?;
+    let after: Project = serde_json::from_value(doc)?;
+    after.validate()?;
+    Ok(after)
+}
+
+/// Current-head edits that read and write a single record can use the same
+/// dispatcher on just that record. Pins may follow an edit across records,
+/// and text notation reads the meter map, so both use the full document.
+pub fn edit_with_diff(
+    project: &Project,
+    ops: &mut [Value],
+    revision: u64,
+) -> Result<(Project, Vec<Change>)> {
+    if project.pins.is_empty()
+        && let [op] = ops
+    {
+        let id = op["id"].as_str().unwrap_or_default().to_owned();
+        let record = match op["op"].as_str() {
+            Some("track.update") => project
+                .tracks
+                .get(&id)
+                .map(|t| json!({"tracks":{(id.clone()):t}})),
+            Some("notes.add") if op.get("text").is_none() => project
+                .contents
+                .get(&id)
+                .map(|c| json!({"contents":{(id.clone()):c}})),
+            _ => None,
+        };
+        if let Some(before) = record {
+            let mut doc = apply_ops(project, before.clone(), ops, revision)?;
+            // Both handlers write the canonical typed record back into doc.
+            let changes = diff(&before, &doc);
+            let mut after = project.clone();
+            if let Some(tracks) = doc.get_mut("tracks") {
+                after
+                    .tracks
+                    .insert(id.clone(), serde_json::from_value(tracks[&id].take())?);
+            } else {
+                after.contents.insert(
+                    id.clone(),
+                    serde_json::from_value(doc["contents"][&id].take())?,
+                );
+            }
+            after.validate()?;
+            return Ok((after, changes));
+        }
+    }
+    let after = edit(project, ops, revision)?;
+    let changes = diff(&json!(project), &json!(after));
+    Ok((after, changes))
+}
+
+fn apply_ops(project: &Project, mut doc: Value, ops: &mut [Value], revision: u64) -> Result<Value> {
     if ops.is_empty() || ops.len() > 10000 {
         return Err(bad("ops", "Use 1–10000 operations"));
     }
@@ -652,9 +708,7 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
             e
         })?;
     }
-    let after: Project = serde_json::from_value(doc)?;
-    after.validate()?;
-    Ok(after)
+    Ok(doc)
 }
 
 // Include inputs that an edit copied or inspected even if the resulting
@@ -742,6 +796,42 @@ pub fn reads(op: &Value, path: &[String], doc: &Value) -> bool {
 #[cfg(test)]
 mod patch_tests {
     use super::*;
+    #[test]
+    fn single_record_edits_match_full_document_and_replay() {
+        let mut p = Project::default();
+        p.tracks.insert("trk_a".into(), Track::default());
+        p.tracks.insert("trk_b".into(), Track::default());
+        p.contents.insert("cnt_a".into(), Content::default());
+        for (revision, op) in (1..).zip([
+            json!({"op":"track.update","id":"trk_a","value":{"mute":true,"gain_db":-9.25}}),
+            json!({"op":"track.update","id":"trk_a","value":{"mute":true}}),
+            json!({"op":"notes.add","id":"cnt_a","at":240,"notes":[{"key":61,"length":100},{"key":66,"length":200}]}),
+            json!({"op":"notes.add","id":"cnt_a","notes":[{"key":68,"length":120}]}),
+        ]) {
+            let mut reference = [op.clone()];
+            let expected = edit(&p, &mut reference, revision).unwrap();
+            let mut actual = [op];
+            let (after, changes) = edit_with_diff(&p, &mut actual, revision).unwrap();
+            assert_eq!(actual, reference);
+            assert_eq!(json!(after), json!(expected));
+            let mut doc = json!(p);
+            assert_eq!(changes, diff(&doc, &json!(expected)));
+            for change in changes {
+                change.apply(&mut doc).unwrap();
+            }
+            assert_eq!(doc, json!(expected));
+            p = after;
+        }
+        for op in [
+            json!({"op":"track.update","id":"trk_a","value":{"output":"trk_missing"}}),
+            json!({"op":"track.update","id":"trk_a","value":{"unexpected":true}}),
+            json!({"op":"notes.add","id":"cnt_a","notes":[{"key":150,"length":100}]}),
+        ] {
+            let full = edit(&p, &mut [op.clone()], 18).unwrap_err();
+            let narrow = edit_with_diff(&p, &mut [op], 18).unwrap_err();
+            assert_eq!(narrow.to_string(), full.to_string());
+        }
+    }
     #[test]
     fn point_deltas_are_compact_and_reversible() {
         let a = json!({"points":(0..500).map(|at|json!({"at":at,"value":1})).collect::<Vec<_>>()});

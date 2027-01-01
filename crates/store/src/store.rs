@@ -592,7 +592,7 @@ impl Store {
                 checksum: String::new(),
                 hash: String::new(),
             },
-            false,
+            |_| true,
             false,
             None,
         )
@@ -647,7 +647,7 @@ impl Store {
         ))
     }
     pub fn apply(&mut self, batch: Value, dry: bool) -> Result<Value> {
-        self.apply_inner(batch, dry, None)
+        self.apply_if(batch, |_| !dry, None)
     }
 
     /// Audition a validated batch after its complete record is written. Only
@@ -658,13 +658,16 @@ impl Store {
         batch: Value,
         mut preview: impl FnMut(Project),
     ) -> Result<Value> {
-        self.apply_inner(batch, false, Some(&mut preview))
+        self.apply_if(batch, |_| true, Some(&mut preview))
     }
 
-    fn apply_inner(
+    /// Evaluate the exact validated diff once before writing or auditioning.
+    /// Rejection returns a dry-run receipt for the caller's approval workflow.
+    /// A preview has the same rollback contract as in `apply_with_preview`.
+    pub fn apply_if(
         &mut self,
         batch: Value,
-        dry: bool,
+        allow: impl FnOnce(&Value) -> bool,
         preview: Option<&mut dyn FnMut(Project)>,
     ) -> Result<Value> {
         self.active()?;
@@ -747,8 +750,7 @@ impl Store {
         let view = metadata_only.then(|| self.project.arrangement());
         let current = view.as_ref().unwrap_or(&self.project);
         if base == rev && history.is_none() {
-            let p = ops::edit(current, &mut ops, rev + 1)?;
-            let changes = ops::diff(&json!(current), &json!(p));
+            let (p, changes) = ops::edit_with_diff(current, &mut ops, rev + 1)?;
             return self.finish(
                 p,
                 Entry {
@@ -762,7 +764,7 @@ impl Store {
                     previous: String::new(),
                     checksum: String::new(),
                 },
-                dry,
+                allow,
                 metadata_only,
                 preview,
             );
@@ -840,7 +842,7 @@ impl Store {
                 previous: String::new(),
                 checksum: String::new(),
             },
-            dry,
+            allow,
             metadata_only,
             preview,
         )
@@ -888,7 +890,7 @@ impl Store {
                 previous: String::new(),
                 checksum: String::new(),
             },
-            false,
+            |_| true,
             false,
             None,
         )
@@ -922,7 +924,7 @@ impl Store {
                 previous: String::new(),
                 checksum: String::new(),
             },
-            false,
+            |_| true,
             false,
             None,
         )
@@ -931,7 +933,7 @@ impl Store {
         &mut self,
         mut p: Project,
         mut e: Entry,
-        dry: bool,
+        allow: impl FnOnce(&Value) -> bool,
         metadata_only: bool,
         preview: Option<&mut dyn FnMut(Project)>,
     ) -> Result<Value> {
@@ -944,9 +946,12 @@ impl Store {
             e.hash = hash;
             Some(full)
         };
+        let diff = serde_json::to_value(&e.changes)?;
+        let dry = !allow(&diff);
         let mut out = json!({"revision":if dry{self.revision()}else{e.revision},"project_hash":e.hash,
-            "dry_run":dry,"rebased":e.base!=self.revision(),"diff":e.changes,"ops":e.ops,
+            "dry_run":dry,"rebased":e.base!=self.revision(),"ops":e.ops,
             "affected_ticks":[0,end]});
+        out["diff"] = diff;
         if !dry {
             self.append(e, |previous| {
                 if let Some(send) = preview {
@@ -1019,6 +1024,38 @@ mod tests {
         fs::write(&path, [0; 4096]).unwrap();
         assert!(s.check_assets().is_err());
         drop(s);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    #[test]
+    fn approval_precedes_audition_and_uses_the_committed_diff() {
+        let dir = std::env::temp_dir().join(format!("alujo-gate-{}", std::process::id()));
+        let mut s = Store::create(&dir, crate::song::generate(98, 2, 1, 48000).unwrap()).unwrap();
+        let batch = json!([{"op":"track.update","id":"trk_00","value":{"gain_db":-4.}}]);
+        let journal = dir.join("ops.jsonl");
+        let before = fs::read(&journal).unwrap();
+        let denied = s
+            .apply_if(
+                batch.clone(),
+                |_| false,
+                Some(&mut |_| panic!("unapproved audio")),
+            )
+            .unwrap();
+        assert_eq!(denied["dry_run"], true);
+        assert_eq!(s.revision(), 0);
+        assert_eq!(fs::read(&journal).unwrap(), before);
+        let mut played = Vec::new();
+        let receipt = s
+            .apply_if(
+                batch,
+                |diff| *diff == denied["diff"],
+                Some(&mut |p| played.push(p.hash())),
+            )
+            .unwrap();
+        assert_eq!(receipt["diff"], denied["diff"]);
+        assert_eq!(receipt["project_hash"], denied["project_hash"]);
+        assert_eq!(played, [s.project.hash()]);
+        drop(s);
+        assert_eq!(Store::open(&dir, true).unwrap().project.hash(), played[0]);
         fs::remove_dir_all(dir).unwrap();
     }
     #[test]

@@ -33,6 +33,28 @@ def budget(report, edits):
     return "pass" if times["maximum"] < 50 else "over-budget"
 
 
+TIMINGS = ("request_to_output_ms", "estimated_output_ms", "callback_ms", "journal_ms",
+           "before_submit_ms", "dispatch_wait_ms", "dispatch_to_submit_ms")
+
+
+def edit_timing(state):
+    estimate = state["estimated_output_us"]
+    before_submit = state["before_submit_us"]
+    wait = state.get("dispatch_wait_us")
+    # The client RPC timer overlaps the server clock. Add only disjoint
+    # spans, from server receipt to submission, then submission to output.
+    total = ((before_submit + estimate) / 1000 + state["graph_ms"]
+             if estimate and before_submit is not None else None)
+    return dict(swap_ms=state["edit_us"]/1000,
+                dispatch_wait_ms=wait/1000 if wait is not None else None,
+                dispatch_to_submit_ms=(before_submit-wait)/1000
+                if wait is not None and before_submit is not None else None,
+                before_submit_ms=before_submit/1000 if before_submit is not None else None,
+                request_to_output_ms=total,
+                callback_ms=state["edit_callback_us"]/1000,
+                estimated_output_ms=estimate/1000 if estimate else None)
+
+
 def exercise(client, endpoint, frames, edits, idle=0):
     def request(method, **params):
         line = json.dumps(dict(method=method, params=params))
@@ -138,17 +160,8 @@ def exercise(client, endpoint, frames, edits, idle=0):
                 or state["applied_revision"] != state["submitted_revision"]
                 or state["generation"] != generation):
             raise RuntimeError(f"Edit {i+1} missed playback or reset the queue")
-        estimate = state["estimated_output_us"]
-        before_submit = state["before_submit_us"]
-        # The client RPC timer overlaps the server clock. Add only disjoint
-        # spans, from server receipt to submission, then submission to output.
-        total = ((before_submit + estimate) / 1000 + state["graph_ms"]
-                 if estimate and before_submit is not None else None)
-        rows.append(dict(queued_ms=queued, target_frames=target, swap_ms=state["edit_us"]/1000,
-                         before_submit_ms=before_submit/1000 if before_submit is not None else None,
-                         request_to_output_ms=total, kind=("gain", "mute", "note")[i % 3], journal_ms=ack,
-                         callback_ms=state["edit_callback_us"]/1000,
-                         estimated_output_ms=estimate/1000 if estimate else None))
+        rows.append(dict(queued_ms=queued, target_frames=target, journal_ms=ack,
+                         kind=("gain", "mute", "note")[i % 3], **edit_timing(state)))
         time.sleep(max(0, start+1-time.perf_counter()))
     state = status()
     verify(state)
@@ -159,7 +172,7 @@ def exercise(client, endpoint, frames, edits, idle=0):
         "edit_swaps", "fast_edits", "state_transfers", "device", "requested_frames",
         "stream_latency_us", "queue_target", "graph_ms", "device_ms", "volume")}
     report["shared_event_output"] = state.get("shared_event_output")
-    for key in ("journal_ms", "callback_ms", "estimated_output_ms", "request_to_output_ms"):
+    for key in TIMINGS:
         values = [row[key] for row in rows if row[key] is not None]
         if values:
             report[key] = describe_ms(values)
@@ -236,7 +249,7 @@ def main():
     totals = dict(idle_seconds=args.idle, endpoint=endpoint or "System default", requested_frames=args.frames,
                   expected_edits=args.repeat*len(args.songs)*args.edits, edits=len(rows),
                   errors=failures, runs=[result["summary"] for result in results])
-    for field in ("request_to_output_ms", "estimated_output_ms", "callback_ms", "journal_ms"):
+    for field in TIMINGS:
         values = [row[field] for row in rows if row[field] is not None]
         if values:
             totals[field] = describe_ms(values)

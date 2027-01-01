@@ -5,10 +5,23 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from check_live_edits import budget, describe_ms, exercise
+from check_live_edits import budget, describe_ms, edit_timing, exercise, main
 
 
 class TimingTests(unittest.TestCase):
+    def test_dispatch_wait_is_already_in_the_request_clock(self):
+        state = dict(estimated_output_us=42073, before_submit_us=8485, graph_ms=0,
+                     edit_us=5085, edit_callback_us=9000)
+        legacy = edit_timing(state)
+        self.assertIsNone(legacy["dispatch_wait_ms"])
+        self.assertEqual(legacy["request_to_output_ms"], 50.558)
+        split = edit_timing(dict(state, dispatch_wait_us=3000))
+        self.assertEqual(split["dispatch_wait_ms"], 3)
+        self.assertEqual(split["dispatch_to_submit_ms"], 5.485)
+        self.assertEqual(split["request_to_output_ms"], legacy["request_to_output_ms"])
+        state["before_submit_us"] = None
+        self.assertIsNone(edit_timing(state)["request_to_output_ms"])
+
     def setUp(self):
         self.report = dict(dropouts=0, gap_frames=0, allocations=0, dsp_allocations=0,
                            request_to_output_ms=describe_ms([49.999, 22, 23]))
@@ -45,6 +58,13 @@ class TimingTests(unittest.TestCase):
         for key in ("dropouts", "gap_frames", "allocations", "dsp_allocations", "missed", "driver_errors"):
             with self.subTest(key=key):
                 self.assertEqual(budget({**self.report, key: 1}, 3), "interrupted")
+
+    @patch("sys.argv", ["check_live_edits", __file__, ".", "--exclusive", "Speakers"])
+    @patch("check_live_edits.run", side_effect=RuntimeError("stop before playback"))
+    @patch("sys.stdout", new_callable=io.StringIO)
+    def test_cli_uses_exact_wasapi_endpoint_prefix(self, _out, run):
+        self.assertEqual(main(), 1)
+        self.assertEqual(run.call_args.args[2], "WASAPI exclusive \u00b7 Speakers")
 
     @patch("check_live_edits.time.sleep")
     def test_fallback_cannot_qualify_as_exclusive(self, _sleep):

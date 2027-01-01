@@ -285,9 +285,17 @@ fn tool_inner(
     if matches!(name, "apply" | "preview") {
         args["author"] = json!(format!("agent:{grant}"));
     }
-    if name == "apply" {
-        let preview = s.apply(args.clone(), true)?;
-        let review = sensitive(&args, &preview["diff"]);
+    let mut result = if name == "apply" {
+        let live = level == Level::Direct && audition.is_some();
+        let mut review = false;
+        let preview = s.apply_if(
+            args.clone(),
+            |diff| {
+                review = sensitive(&args, diff);
+                level != Level::Suggest && !review
+            },
+            if live { audition } else { None },
+        )?;
         if level == Level::Suggest || review {
             let p = Proposal {
                 grant,
@@ -310,13 +318,13 @@ fn tool_inner(
                 "revision":s.revision(),"diff":preview["diff"]}),
             );
         }
-        if level == Level::Direct
-            && let Some(callback) = audition
-        {
-            return s.apply_with_preview(args, callback);
+        if live {
+            return Ok(preview);
         }
-    }
-    let mut result = crate::mcp::execute(s, name, args)?;
+        crate::mcp::compact_apply(preview)
+    } else {
+        crate::mcp::execute(s, name, args)?
+    };
     if level == Level::Branch && result.is_object() {
         result["branch"] = json!(format!("agent-{grant}"));
     }

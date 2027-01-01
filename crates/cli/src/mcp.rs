@@ -8,7 +8,12 @@ use std::{
     path::Path,
 };
 
-fn tools() -> Value {
+fn tools() -> &'static Value {
+    static TOOLS: std::sync::LazyLock<Value> = std::sync::LazyLock::new(build_tools);
+    &TOOLS
+}
+
+fn build_tools() -> Value {
     let range = json!({"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2,
         "description":"Half-open tick interval [start, end)."});
     let edit = json!({
@@ -108,28 +113,27 @@ impl Endpoint for Connection<'_> {
         response
     }
 }
+pub(crate) fn compact_apply(mut reply: Value) -> Value {
+    reply["change_count"] = json!(reply["diff"].as_array().map_or(0, Vec::len));
+    reply.as_object_mut().unwrap().remove("diff");
+    reply["ops"] = json!(
+        reply["ops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|o| json!({"op":o["op"],"id":o["id"]}))
+            .collect::<Vec<_>>()
+    );
+    reply
+}
+
 /// Run a validated tool on the process that owns the journal.
 pub(crate) fn execute(s: &mut Store, name: &str, args: Value) -> Result<Value> {
     match name {
         "overview" => Ok(inspect::overview(s)),
         "query" => inspect::query(&s.project, &args),
         "describe_ops" => ops::describe(args["name"].as_str()),
-        "apply" | "preview" => {
-            let mut reply = s.apply(args, name == "preview")?;
-            if name == "apply" {
-                reply["change_count"] = json!(reply["diff"].as_array().map_or(0, Vec::len));
-                reply.as_object_mut().unwrap().remove("diff");
-                reply["ops"] = json!(
-                    reply["ops"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|o| json!({"op":o["op"],"id":o["id"]}))
-                        .collect::<Vec<_>>()
-                );
-            }
-            Ok(reply)
-        }
+        "preview" => s.apply(args, true),
         "library" => Ok(inspect::library(
             &s.project,
             args["search"].as_str().unwrap_or(""),
@@ -386,7 +390,7 @@ fn handle(connection: &mut impl Endpoint, msg: Value, session: &mut Session) -> 
                 "Invalid cursor. All tools fit on one page.",
             ));
         }
-        "tools/list" => tools(),
+        "tools/list" => tools().clone(),
         "tools/call" => {
             let Some(name) = params["name"].as_str() else {
                 return Some(error(id, -32602, "Expected a tool name"));

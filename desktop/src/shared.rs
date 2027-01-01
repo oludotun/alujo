@@ -230,6 +230,7 @@ pub fn serve(root: &Path) -> Result<()> {
     let mut installed = store.revision();
     let mut last_update = Instant::now();
     let mut received = last_update;
+    let mut dispatched = last_update;
     let mut next_frame = Instant::now();
     let interval = Duration::from_secs_f64(1.0 / 60.0);
     loop {
@@ -263,11 +264,12 @@ pub fn serve(root: &Path) -> Result<()> {
             && (last_update.elapsed() >= Duration::from_millis(16)
                 || request.as_ref().is_none_or(|r| r.method == "transport"))
         {
-            live.update_received(Arc::new(store.project.clone()), root, received);
+            live.update_received(Arc::new(store.project.clone()), root, received, dispatched);
             installed = store.revision();
             last_update = Instant::now();
         }
         if let Some(r) = request {
+            let started = Instant::now();
             let before = store.revision();
             let bridge = r.method == "agent.bridge";
             let mut params = r.params;
@@ -284,15 +286,12 @@ pub fn serve(root: &Path) -> Result<()> {
             let token = params["token"].as_str().unwrap_or_default();
             let result = if !bridge && name == "versions" {
                 versions.dispatch(&mut store, &mut live, args)
-            } else if name == "apply"
-                && last_update.elapsed() >= interval
-                && live.status()["playing"] == true
-            {
+            } else if name == "apply" && last_update.elapsed() >= interval && live.is_playing() {
                 // Overlap playback with the journal flush. This server still
                 // serialises all requests and replies only after sync succeeds.
                 let mut previewed = false;
                 let mut audition = |p| {
-                    live.update_received(Arc::new(p), root, r.received);
+                    live.update_received(Arc::new(p), root, r.received, started);
                     previewed = true;
                 };
                 let result = if bridge {
@@ -334,12 +333,13 @@ pub fn serve(root: &Path) -> Result<()> {
             if before != store.revision() {
                 versions.invalidate(&mut live);
                 received = r.received;
+                dispatched = started;
             }
             let _ = r.reply.send(result);
             // The first edit after idle must not wait for the next meter tick.
             // During bursts publish the latest revision at most once per period.
             if installed != store.revision() && last_update.elapsed() >= interval {
-                live.update_received(Arc::new(store.project.clone()), root, received);
+                live.update_received(Arc::new(store.project.clone()), root, received, dispatched);
                 installed = store.revision();
                 last_update = Instant::now();
             }
