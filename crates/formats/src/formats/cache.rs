@@ -1,7 +1,6 @@
 //! Shared immutable PCM objects. Project paths always remain ordinary files.
 //! Neither playback nor replay knows about the per-user cache.
 use super::*;
-use std::collections::BTreeSet;
 
 pub(super) fn location() -> Option<PathBuf> {
     // Tests inject scratch paths. Never resolve or mutate a developer's cache.
@@ -25,24 +24,7 @@ pub(super) fn location() -> Option<PathBuf> {
     base.is_absolute().then(|| base.join("pcm-v1"))
 }
 
-fn verified(path: &Path, hash: &str, rate: u32, frames: usize) -> Result<()> {
-    if path.is_symlink() || !path.is_file() {
-        return Err(Error::new(
-            "E_PERMISSION",
-            "assets",
-            "Expected a regular WAV",
-        ));
-    }
-    let (stored_rate, pcm) = audio::read(path)?;
-    if stored_rate != rate || pcm.len() != frames || pcm_hash(rate, &pcm).to_string() != hash {
-        return Err(Error::new(
-            "E_CONFLICT",
-            "assets",
-            format!("PCM mismatch for {hash}"),
-        ));
-    }
-    Ok(())
-}
+use super::media::verified;
 
 // Hard links never overwrite existing entries. If the volume or permissions
 // prevent linking, retain the independent WAV and keep the import successful.
@@ -89,49 +71,6 @@ pub(super) fn store(
     Ok(())
 }
 
-// Imported originals were copied on import and never shared. Verify the exact
-// retained bytes, including MIDI and bank definitions with no standalone WAV.
-fn originals(root: &Path, project: &Project) -> Result<usize> {
-    let files: BTreeSet<_> = project
-        .assets
-        .values()
-        .map(|a| a.original.as_str())
-        .chain(
-            project
-                .origins
-                .values()
-                .filter_map(|v| v["original"].as_str()),
-        )
-        .filter(|s| !s.is_empty())
-        .collect();
-    if files.is_empty() {
-        return Ok(0);
-    }
-    let dir = directory(root, "originals")?;
-    for &file in &files {
-        let bad = || Error::new("E_VERIFY", "originals", format!("Invalid original {file}"));
-        let name = file.strip_prefix("originals/").ok_or_else(bad)?;
-        let (hash, ext) = name.split_once('.').ok_or_else(bad)?;
-        if hash.len() != 64
-            || !hash.bytes().all(|b| b.is_ascii_hexdigit())
-            || ext.is_empty()
-            || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
-        {
-            return Err(bad());
-        }
-        let path = dir.join(name);
-        if path.is_symlink()
-            || blake3::hash(&read_limited(&path, 512 * 1024 * 1024)?)
-                .to_hex()
-                .as_str()
-                != hash
-        {
-            return Err(bad());
-        }
-    }
-    Ok(files.len())
-}
-
 /// Materialize independent WAV files for the current project without changing
 /// revision, PCM identity or any files outside the project. Hold its writer lock.
 pub fn collect(root: &Path, project: &Project) -> Result<Value> {
@@ -144,11 +83,23 @@ pub(super) fn collect_with_cache(
     cache: Option<&Path>,
 ) -> Result<Value> {
     project.validate()?;
-    let originals = originals(root, project)?;
+    let mut media = media::Inventory::default();
+    media.include_current(project)?;
+    materialize(root, &media, cache)
+}
+
+pub(super) fn materialize(
+    root: &Path,
+    media: &media::Inventory,
+    cache: Option<&Path>,
+) -> Result<Value> {
+    // Check all non-cacheable dependencies before replacing any WAV.
+    media.check_support(root)?;
+    let originals = media.originals.len();
     let dir = directory(root, "assets")?;
     let mut restored = 0;
     let mut bytes = 0;
-    for (hash, asset) in &project.assets {
+    for (hash, &(rate, frames)) in &media.wavs {
         let name = format!("{hash}.wav");
         let dest = dir.join(&name);
         let src = if dest.is_symlink() || dest.try_exists()? {
@@ -174,7 +125,7 @@ pub(super) fn collect_with_cache(
             bytes += std::io::copy(&mut fs::File::open(src)?, &mut copy)?;
             copy.sync_all()?;
             drop(copy);
-            verified(&temp, hash, asset.rate, asset.frames)?;
+            verified(&temp, hash, rate, frames)?;
             fs::rename(&temp, &dest)?;
             Ok(())
         })();
@@ -183,7 +134,5 @@ pub(super) fn collect_with_cache(
         }
         result?;
     }
-    Ok(
-        json!({"assets":project.assets.len(),"originals":originals,"restored":restored,"bytes":bytes}),
-    )
+    Ok(json!({"assets":media.wavs.len(),"originals":originals,"restored":restored,"bytes":bytes}))
 }

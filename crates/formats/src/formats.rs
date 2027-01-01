@@ -1,5 +1,6 @@
 //! Note text, local project imports and Standard MIDI File export.
 mod cache;
+pub mod media;
 mod midi;
 mod notes;
 mod sf2;

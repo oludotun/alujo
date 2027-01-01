@@ -84,7 +84,7 @@ In **Piano roll → MPE**, select overdub, replace the clip range, sixteenth-not
 
 ### Save a portable copy
 
-Use **Project files** to collect the current project, omit unused media from a copy or make a track and mixer template. Choose a new folder outside the current project. Copies have independent histories. The source retains raw recording folders and undo history. Open a template and save a new copy before editing it. For missing PCM files choose **Relink** and select matching audio. The app verifies the rate, frame count and decoded sample digest.
+Use **Project files** to collect the current project, save a compact copy or make a track and mixer template. Compact keeps the full library when a device has frozen audio. Refresh or remove stale active prints first. Templates omit frozen audio from devices and presets. Review retained sampler audio and plugin state before sharing. Choose a new folder outside the current project. Copies have independent histories. The source retains raw recording folders and undo history. For a [full backup](../docs/results/phase3/portability-fixes.md), close the project and copy the entire folder. Open a template and save a new copy before editing it. For missing PCM files choose **Relink** and select matching audio. The app verifies the rate, frame count and decoded sample digest.
 
 See [recording limits, test evidence and open work](../docs/results/phase3/README.md) before relying on the preview.
 
@@ -135,3 +135,7 @@ cargo run --manifest-path desktop/Cargo.toml --locked --release -- --ui-check ta
 ```
 
 Use a fresh folder for each UI check. It runs a real engine and feeds keyboard and pointer events into egui. It saves the fixture, workspace preferences and an accessibility summary to that folder. The screen reader and producer trials still require human participants.
+
+## Windows playback queue
+
+The [restart-aware queue](../tools/playback-queue.md) runs two muted eight-hour trials and then 192 live edits. Use a separate directory for each campaign.

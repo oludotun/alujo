@@ -1,0 +1,104 @@
+{
+  "copies": {
+    "collect": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": true,
+      "versions": 0
+    },
+    "compact": {
+      "assets": 1,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": false,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": "E_IN_USE",
+      "versions": 0
+    },
+    "restored": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 2,
+      "revision": 4,
+      "same_project": true,
+      "same_render": true,
+      "versions": 1
+    },
+    "template": {
+      "assets": 0,
+      "assets_verified": true,
+      "clips": 0,
+      "has_original": false,
+      "has_print": true,
+      "has_state": true,
+      "print_current": false,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": null,
+      "versions": 0
+    },
+    "verified": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": true,
+      "versions": 0
+    }
+  },
+  "damaged": {
+    "frozen": {
+      "check_assets_passed": false,
+      "collect_in_place_passed": true,
+      "copy_published": false
+    },
+    "original": {
+      "check_assets_passed": true,
+      "collect_in_place_passed": false,
+      "copy_published": false
+    },
+    "pcm": {
+      "check_assets_passed": false,
+      "collect_in_place_passed": false,
+      "copy_published": false
+    },
+    "state": {
+      "check_assets_passed": false,
+      "collect_in_place_passed": true,
+      "copy_published": false
+    }
+  },
+  "history_only": {
+    "current_head_verified": true,
+    "redo_error": "E_ASSET_MISSING",
+    "repaired_revision": 3
+  },
+  "receipt_after_move": true,
+  "source_unchanged": true,
+  "unplaced_recovered": true
+}

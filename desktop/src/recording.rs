@@ -121,56 +121,44 @@ pub(crate) fn clock_ns() -> u64 {
 fn elapsed_frames(start: u64, end: u64, rate: u32) -> i64 {
     ((i128::from(end) - i128::from(start)) as f64 * f64::from(rate) / 1e9).round() as i64
 }
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct Alignment {
-    pub frame: i64,
-    pub device: String,
-    pub buffer: u64,
-    #[serde(default)]
-    pub shared_event_output: bool,
-    pub output_latency: i64,
-    pub cycle: Option<[i64; 2]>,
-}
-impl Alignment {
-    fn new(input: u64, rate: u32, status: &serde_json::Value) -> Option<Self> {
-        let anchor = &status["callback_anchor"];
-        let time = anchor[0].as_u64()?;
-        if input == 0
-            || time == 0
-            || input.abs_diff(time) > 500_000_000
-            || status["playing"] != true
-            || status["preview"] == true
-            || status["rate"].as_u64() != Some(rate.into())
-        {
-            return None;
-        }
-        let frame = anchor[1]
-            .as_i64()?
-            .checked_add(elapsed_frames(time, input, rate))?;
-        if !(-192000..=1_000_000_000_000).contains(&frame) {
-            return None;
-        }
-        let mut cycle = None;
-        let mut frame = frame;
-        if status["loop"] == true {
-            let lo = status["cycle"][0].as_i64()?;
-            let hi = status["cycle"][1].as_i64()?;
-            if lo < 0 || hi <= lo {
-                return None;
-            }
-            frame = lo + (frame - lo).rem_euclid(hi - lo);
-            cycle = Some([lo, hi]);
-        }
-        Some(Self {
-            frame,
-            cycle,
-            device: status["device"].as_str()?.into(),
-            buffer: status["buffer"].as_u64()?,
-            shared_event_output: status["shared_event_output"] == true,
-            output_latency: (status["device_ms"].as_f64()? * f64::from(rate) / 1000.).round()
-                as i64,
-        })
+pub use alujo_studio::store::RecordingAlignment as Alignment;
+fn alignment_at(input: u64, rate: u32, status: &serde_json::Value) -> Option<Alignment> {
+    let anchor = &status["callback_anchor"];
+    let time = anchor[0].as_u64()?;
+    if input == 0
+        || time == 0
+        || input.abs_diff(time) > 500_000_000
+        || status["playing"] != true
+        || status["preview"] == true
+        || status["rate"].as_u64() != Some(rate.into())
+    {
+        return None;
     }
+    let frame = anchor[1]
+        .as_i64()?
+        .checked_add(elapsed_frames(time, input, rate))?;
+    if !(-192000..=1_000_000_000_000).contains(&frame) {
+        return None;
+    }
+    let mut cycle = None;
+    let mut frame = frame;
+    if status["loop"] == true {
+        let lo = status["cycle"][0].as_i64()?;
+        let hi = status["cycle"][1].as_i64()?;
+        if lo < 0 || hi <= lo {
+            return None;
+        }
+        frame = lo + (frame - lo).rem_euclid(hi - lo);
+        cycle = Some([lo, hi]);
+    }
+    Some(Alignment {
+        frame,
+        cycle,
+        device: status["device"].as_str()?.into(),
+        buffer: status["buffer"].as_u64()?,
+        shared_event_output: status["shared_event_output"] == true,
+        output_latency: (status["device_ms"].as_f64()? * f64::from(rate) / 1000.).round() as i64,
+    })
 }
 const OVERFLOW: u8 = 1;
 const DRIVER: u8 = 2;
@@ -540,7 +528,7 @@ impl Recorder {
     pub fn follow(&self, status: &serde_json::Value) {
         if self.status.seconds == 0
             && self.status.alignment.get().is_none()
-            && let Some(a) = Alignment::new(self.status.first_ns.load(Acquire), self.rate, status)
+            && let Some(a) = alignment_at(self.status.first_ns.load(Acquire), self.rate, status)
         {
             let _ = self.status.alignment.set(a);
         }

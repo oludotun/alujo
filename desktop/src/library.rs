@@ -11,10 +11,27 @@ enum Kind {
 fn problem(msg: impl ToString) -> Error {
     Error::new("E_VERIFY", "media", msg)
 }
-fn snapshot(mut p: Project, kind: Kind) -> Project {
+fn snapshot(mut p: Project, kind: Kind) -> Result<Project> {
     p.id = fresh("prj");
     p.versions.clear();
+    // Pruning even an unused asset changes the conservative freeze key. Keep
+    // the entire dependency set. Never certify an old print under a new key.
+    if kind == Kind::Compact && p.devices.values().any(|d| d.frozen.is_some()) {
+        let key = p.freeze_key();
+        if p.devices
+            .values()
+            .any(|d| !d.bypass && d.frozen.as_ref().is_some_and(|f| f.key != key))
+        {
+            return Err(problem(
+                "Stale frozen audio. Refresh or remove stale prints before compacting.",
+            ));
+        }
+        return Ok(p);
+    }
     if kind == Kind::Template {
+        for device in p.devices.values_mut().chain(p.presets.values_mut()) {
+            device.frozen = None;
+        }
         p.name = "Untitled".into();
         p.clips.clear();
         p.lanes.clear();
@@ -57,10 +74,10 @@ fn snapshot(mut p: Project, kind: Kind) -> Project {
             p.origins.retain(|id, _| keep.contains(id));
         }
     }
-    p
+    Ok(p)
 }
 fn copy_file(from: &Path, to: &Path) -> Result<()> {
-    if from.is_symlink() || !from.is_file() {
+    if from.parent().is_some_and(Path::is_symlink) || from.is_symlink() || !from.is_file() {
         return Err(problem(format!(
             "Missing or linked media {}",
             from.display()
@@ -99,9 +116,9 @@ fn save_as(
     if parent.canonicalize()?.starts_with(root.canonicalize()?) {
         return Err(problem("Choose a folder outside the current project"));
     }
+    let p = snapshot(p, kind)?;
     let dir = parent.join(fresh("stage"));
     fs::create_dir(&dir)?;
-    let p = snapshot(p, kind);
     let result = (|| -> Result<String> {
         alujo_studio::provenance::Index::new(&p)?;
         let store = Store::create(&dir, p)?;
@@ -113,6 +130,14 @@ fn save_as(
             .filter_map(|d| d.plugin.as_ref()?.state.as_deref())
             .collect::<BTreeSet<_>>()
         {
+            let assets = root.join("assets");
+            if key.len() != 64
+                || !key.bytes().all(|b| b.is_ascii_hexdigit())
+                || assets.is_symlink()
+                || assets.join(format!("{key}.plugin")).is_symlink()
+            {
+                return Err(problem("Invalid or linked plugin state"));
+            }
             let data = alujo_desktop::plugins::state(root, key).map_err(problem)?;
             alujo_studio::store::atomic(&dir.join(format!("assets/{key}.plugin")), &data)?;
         }
@@ -133,31 +158,12 @@ fn save_as(
             let name = format!("assets/{key}.wav");
             copy_file(&root.join(&name), &dir.join(&name))?;
         }
-        let originals: BTreeSet<_> = p
-            .assets
-            .values()
-            .map(|a| a.original.as_str())
-            .chain(p.origins.values().filter_map(|v| v["original"].as_str()))
-            .filter(|s| !s.is_empty())
-            .collect();
-        for file in originals {
-            let name = file
-                .strip_prefix("originals/")
-                .ok_or_else(|| problem("Unexpected original path"))?;
-            let (digest, ext) = name
-                .split_once('.')
-                .ok_or_else(|| problem("Unexpected original path"))?;
-            if digest.len() != 64
-                || !digest.bytes().all(|b| b.is_ascii_hexdigit())
-                || ext.is_empty()
-                || !ext.bytes().all(|b| b.is_ascii_alphanumeric())
-            {
-                return Err(problem("Invalid original filename"));
-            }
+        let mut media = formats::media::Inventory::default();
+        media.include(p)?;
+        for file in media.originals() {
             copy_file(&root.join(file), &dir.join(file))?;
         }
         let count = p.assets.len();
-        formats::collect(&dir, p)?;
         if let Some(settings) = verify {
             alujo_studio::export::export(&store, settings, None)?;
         }
@@ -253,7 +259,7 @@ impl App {
             }
             for (name, kind) in [
                 ("Collect and save copy", Kind::Collect),
-                ("Save copy without unused media", Kind::Compact),
+                ("Save compact copy", Kind::Compact),
                 ("Save track and mixer template", Kind::Template),
             ] {
                 if ui.button(name).clicked()
@@ -265,6 +271,8 @@ impl App {
                     return;
                 }
             }
+            ui.small("Compact keeps the full library when devices have frozen audio.");
+            ui.small("Templates omit frozen audio but retain sampler media and plugin state. Review before sharing.");
             ui.small("Open a template with the project menu, then save a copy before editing it.");
             ui.separator();
             ui.strong("Missing PCM files");
@@ -330,3 +338,6 @@ fn portable_template_compact_and_relink() {
     drop(standalone);
     fs::remove_dir_all(parent).unwrap();
 }
+
+#[cfg(test)]
+mod audit;

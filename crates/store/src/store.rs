@@ -157,6 +157,28 @@ fn restore(project: &mut OpenProject, e: &Entry) -> Result<()> {
     }
     Ok(())
 }
+mod backup;
+pub use backup::{Alignment as RecordingAlignment, Timing as RecordingTiming};
+
+fn read_entries(bytes: &[u8], entries: &mut Vec<Entry>) -> Result<usize> {
+    let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |v| v + 1);
+    if end == 0 {
+        return Err(verification("ops.jsonl", "Missing complete initial record"));
+    }
+    for line in bytes[..end - 1].split(|b| *b == b'\n') {
+        let e: Entry = serde_json::from_slice(line).map_err(|x| verification("ops.jsonl", x))?;
+        let previous = entries.last().map_or("", |r| r.checksum.as_str());
+        if e.revision != entries.len() as u64 || e.checksum != e.seal() || e.previous != previous {
+            return Err(verification(
+                "ops.jsonl",
+                format!("Broken log chain at {}", entries.len()),
+            ));
+        }
+        entries.push(e);
+    }
+    Ok(end)
+}
+
 impl Store {
     pub fn create(root: &Path, p: Project) -> Result<Self> {
         p.validate()?;
@@ -240,25 +262,7 @@ impl Store {
     pub fn open(root: &Path, replay: bool) -> Result<Self> {
         let mut s = Self::locked(root, false)?;
         let bytes = fs::read(root.join("ops.jsonl"))?;
-        let end = bytes.iter().rposition(|b| *b == b'\n').map_or(0, |v| v + 1);
-        if end == 0 {
-            return Err(verification("ops.jsonl", "Missing complete initial record"));
-        }
-        for line in bytes[..end - 1].split(|b| *b == b'\n') {
-            let e: Entry =
-                serde_json::from_slice(line).map_err(|x| verification("ops.jsonl", x))?;
-            let previous = s.entries.last().map_or("", |r| r.checksum.as_str());
-            if e.revision != s.entries.len() as u64
-                || e.checksum != e.seal()
-                || e.previous != previous
-            {
-                return Err(verification(
-                    "ops.jsonl",
-                    format!("Broken log chain at {}", s.entries.len()),
-                ));
-            }
-            s.entries.push(e);
-        }
+        let end = read_entries(&bytes, &mut s.entries)?;
         // Replay bypasses the cache, but must still respect evidence of lost history.
         let snapshot = match fs::read(root.join("project.json")) {
             Ok(raw) => {
@@ -341,7 +345,18 @@ impl Store {
     pub fn summary(&self) -> Value {
         json!({"revision":self.revision(),"project_hash":self.project.hash(),"warnings":self.warnings})
     }
+    /// Check the current library and all historical media, including redo.
     pub fn check_assets(&self) -> Result<()> {
+        backup::inventory(&self.entries, &self.project)?.verify(&self.root)
+    }
+    /// Materialize the same set verified by replay, including redo-only WAVs.
+    pub fn collect_assets(&self) -> Result<Value> {
+        self.active()?;
+        self.project.validate()?;
+        backup::inventory(&self.entries, &self.project)?.collect(&self.root)
+    }
+    /// Playback and export only require the selected revision.
+    pub fn check_current_assets(&self) -> Result<()> {
         self.check_project_assets(&self.project)
     }
     // A restored clip or device can start using media which never left the
@@ -387,69 +402,17 @@ impl Store {
                 added.assets.insert(id.clone(), asset.clone());
             }
         }
+        for (id, origin) in &project.origins {
+            if old.origins.get(id) != Some(origin) {
+                added.origins.insert(id.clone(), origin.clone());
+            }
+        }
         self.check_project_assets(&added)
     }
     pub fn check_project_assets(&self, project: &Project) -> Result<()> {
-        // An audible later freeze can hide damaged earlier prints and state.
-        // Verify the entire saved device library without loading any plugin.
-        let mut seen = std::collections::BTreeSet::new();
-        for d in project.devices.values().chain(project.presets.values()) {
-            for (kind, key, limit) in [
-                (
-                    "plugin",
-                    d.plugin.as_ref().and_then(|r| r.state.as_deref()),
-                    1_048_576u64,
-                ),
-                (
-                    "freeze",
-                    d.frozen.as_ref().map(|f| f.pcm.as_str()),
-                    1_000_000_000,
-                ),
-            ] {
-                let Some(key) = key else { continue };
-                if !seen.insert((kind, key)) {
-                    continue;
-                }
-                if key.len() != 64 || !key.bytes().all(|v| v.is_ascii_hexdigit()) {
-                    return Err(verification("assets", "Invalid device asset key"));
-                }
-                let path = self.root.join("assets").join(format!("{key}.{kind}"));
-                if !path.is_file() || path.is_symlink() {
-                    return Err(Error::new("E_ASSET_MISSING", "assets", key));
-                }
-                let file = File::open(path)?;
-                let size = file.metadata()?.len();
-                if size > limit || (kind == "freeze" && (size == 0 || size % 8 != 0)) {
-                    return Err(verification(
-                        "assets",
-                        format!("Invalid {kind} asset size {key}"),
-                    ));
-                }
-                let mut digest = blake3::Hasher::new();
-                if std::io::copy(&mut file.take(limit + 1), &mut digest)? != size
-                    || digest.finalize().to_hex().as_str() != key
-                {
-                    return Err(verification(
-                        "assets",
-                        format!("Damaged {kind} asset {key}"),
-                    ));
-                }
-            }
-        }
-        for (id, asset) in &project.assets {
-            let path = self.root.join("assets").join(format!("{id}.wav"));
-            if !path.is_file() || path.is_symlink() {
-                return Err(Error::new("E_ASSET_MISSING", "assets", id));
-            }
-            let (rate, pcm) = crate::audio::read(&path)?;
-            if pcm.len() != asset.frames
-                || rate != asset.rate
-                || alujo_dsp::pcm_hash(rate, &pcm).to_string() != *id
-            {
-                return Err(verification("assets", format!("Asset PCM mismatch {id}")));
-            }
-        }
-        Ok(())
+        let mut inventory = alujo_formats::formats::media::Inventory::default();
+        inventory.include_current(project)?;
+        inventory.verify(&self.root)
     }
     fn snapshot(&mut self) -> Result<()> {
         #[derive(Serialize)]

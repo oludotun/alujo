@@ -18,9 +18,17 @@ Treat hashed WAVs as immutable. An external program that edits a shared file in 
 
 Set `ALUJO_CACHE_DIR` to an absolute directory on the same volume as your projects to override the default. Alujo uses the `pcm-v1` subdirectory. Set it to `off` to disable sharing for new imports. Existing hard links remain in place until collected. The cache stores decoded audio only. Imports still decode and resample the source to establish its identity.
 
-Run `alujo collect song/ --json` before modifying files independently or archiving a project. The command verifies the retained originals referenced by the current project and copies each WAV to a private file in the project. It checks the staged copy before replacing the local directory entry. A missing WAV can be restored from the cache. A changed local WAV, a missing original or a failed hash check produces an error. Restore changed or missing originals from backup. Collection is atomic per WAV, so an interrupted run can leave some files already detached. Run it again to finish.
+Run `alujo collect song/ --json` before modifying files independently or archiving a project. The command verifies retained originals, plugin state and frozen audio referenced anywhere in the journal, including undo and redo. It copies each referenced WAV to a private file in the project. It checks the staged copy before replacing the local directory entry. A missing WAV can be restored from the cache. A changed local WAV, a missing original or a failed hash check produces an error. Restore changed or missing originals from backup. Collection is atomic per WAV, so an interrupted run can leave some files already detached. Run it again to finish.
 
 The result counts `assets`, unique `originals`, WAVs `restored` from cache, and WAV `bytes` copied. The project revision and hash stay unchanged. Collection leaves unreferenced files alone.
+
+## Checking a backup
+
+Close the project. Keep an independent file manifest and copy the entire directory, including the journal, originals and recording folders. Run `alujo check-backup song/ --json` on a restored copy before opening it. This read-only command checks the journal chain, replays all revisions, compares an existing snapshot to its revision and verifies referenced media by digest. It checks finalized version 2 raw takes, including archived and unplaced takes. Missing, incomplete or damaged inputs and unverifiable legacy takes need investigation on a separate copy.
+
+Compare the returned revision, project hash, journal checksum, snapshot revision, media counts, raw take count and recordings hash with the source. Review `stale_prints` before rendering and investigate any `stopped_takes` flagged by the writer. The command never repairs files. An independent manifest is still needed to detect an entire unregistered take folder missing from the backup. See [restore checks and limits](../results/phase3/portability-fixes.md).
+
+`alujo replay song/ --json` also checks historical project media. It can recover a torn journal or rebuild the snapshot, and it does not check raw recording folders. Receipt verification remains specific to an export.
 
 ## Note text
 

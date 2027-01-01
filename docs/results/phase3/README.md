@@ -22,7 +22,7 @@ See the [cross-phase review and retest](../phase2/independent-review.md).
 | P3-10, P3-11 | Fades, gain line, polarity, reverse, crossfade, razor, cut/paste with automation, delete, insert and duplicate with track scope and linked groups | More complex overlap, tempo-change and interaction trials remain. |
 | P3-12, P3-13 | Versioned spectral-flux onset cache keyed by PCM digest, source tempo, clip and pad slices, marker quantisation, groove notes, strip silence, peak and LUFS gain, batch names, fades and gain | Source analysis covers the underlying asset. A labelled real drum dataset is still needed for the F-score. |
 | P3-14, P3-15 | MIDI overdub, range replacement, step input, retrospective MIDI with tempo suggestions and rolling audio capture | Buffering starts explicitly. Audio is capped at 300 seconds and 1 GiB. MIDI is capped at 1,800 seconds and one million messages. Measure jitter against hardware. |
-| P3-16 | Collect, compact and template copies, digest-checked relink, verification on save | Copies start fresh histories. Unplaced recordings remain in the source folder. Test transfer to a second machine. |
+| P3-16 | Collect, compact and template copies, digest-checked relink, verification on save | [Portability fixes](portability-fixes.md) passed the offline restore drill. Compact preserves current prints and templates omit them. Copies start fresh histories and exclude raw takes. Second-machine transfer remains open. |
 | P3-17, P3-18 | Repeatable paced recorder, editor and writer-interruption harness. The full simulated test passed on 31 December. | Physical input and loopback remain open. Three performer sessions and at least six interfaces still required. |
 
 ## Recording and recovery

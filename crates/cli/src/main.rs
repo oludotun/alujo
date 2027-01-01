@@ -113,7 +113,11 @@ fn main() -> ExitCode {
             }
             ExitCode::from(match e.code.as_str() {
                 "E_BUSY" | "E_CONFLICT" => 2,
-                "E_VERIFY" | "E_ASSET_MISSING" if args[0] == "verify" || args[0] == "replay" => 3,
+                "E_VERIFY" | "E_ASSET_MISSING"
+                    if matches!(args[0].as_str(), "verify" | "replay" | "check-backup") =>
+                {
+                    3
+                }
                 "E_IO" => 4,
                 _ => 1,
             })

@@ -85,7 +85,7 @@ fn capture_clock_is_monotonic_and_rejects_missing_anchors() {
     assert!(a > 0 && clock_ns() > a);
     let s = serde_json::json!({"playing":true,"rate":48000,"callback_anchor":[0,1000],
         "buffer":128,"device":"fixture","device_ms":4.});
-    assert!(Alignment::new(100, 48000, &s).is_none());
+    assert!(alignment_at(100, 48000, &s).is_none());
     for rate in [44100, 48000, 96000, 192000] {
         assert_eq!(
             elapsed_frames(a, a + 3_600_000_000_000, rate),
@@ -486,7 +486,7 @@ fn separate_callbacks_align_to_samples_and_loop_boundaries() {
     let map = Project::default().tempo_map().unwrap();
     let mut status = serde_json::json!({"playing":true,"rate":48000,"callback_anchor":[1_000_000_000,24007],
         "buffer":128,"device":"fixture","device_ms":4.,"queue_ms":40.});
-    let a = Alignment::new(990_000_000, 48000, &status).unwrap();
+    let a = alignment_at(990_000_000, 48000, &status).unwrap();
     assert_eq!(a.frame, 23527);
     assert_eq!(a.output_latency, 192);
     let mut pos = sessions::Placement {
@@ -498,11 +498,11 @@ fn separate_callbacks_align_to_samples_and_loop_boundaries() {
         map.frame_at(alujo_time::Tick(pos.at)).0 + pos.offset - pos.latency,
         23200
     );
-    assert!(Alignment::new(1, 48000, &status).is_none());
-    assert!(Alignment::new(990_000_000, 44100, &status).is_none());
+    assert!(alignment_at(1, 48000, &status).is_none());
+    assert!(alignment_at(990_000_000, 44100, &status).is_none());
     status["loop"] = true.into();
     status["cycle"] = serde_json::json!([24000, 48000]);
-    let a = Alignment::new(990_000_000, 48000, &status).unwrap();
+    let a = alignment_at(990_000_000, 48000, &status).unwrap();
     assert_eq!(a.frame, 47527);
     assert!(!pos.follow(&a, &map, 24799, true));
     assert!(pos.follow(&a, &map, 48000, true));

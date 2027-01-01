@@ -1,6 +1,7 @@
 //! Read only our own mono session files. Recover the common physical prefix even
 //! if the writer was interrupted while patching one of the RF64 length fields.
 use super::disk::Manifest;
+use alujo_studio::store::RecordingTiming as Timing;
 use alujo_studio::{Error, Result, audio, formats, model::*, store::Store};
 use alujo_time::{Frame, Tick};
 use serde::{Deserialize, Serialize};
@@ -107,31 +108,6 @@ struct Source {
 struct Channel {
     file: File,
     proof: Option<(u64, String)>,
-}
-#[derive(Deserialize, Default)]
-struct Timing {
-    period: u64,
-    input_latency: u64,
-    alignment: Option<super::Alignment>,
-    punch: Option<[u64; 3]>,
-    routes: Vec<String>,
-}
-impl Timing {
-    fn valid(&self, header: &Header, frames: u64) -> bool {
-        let limit = u64::from(header.rate) * 10;
-        self.period <= limit
-            && self.input_latency <= limit
-            && (self.routes.is_empty() || self.routes.len() == header.inputs.len())
-            && self.alignment.as_ref().is_none_or(|a| {
-                (0..=limit as i64).contains(&a.output_latency)
-                    && (-192000..=1_000_000_000_000).contains(&a.frame)
-                    && a.cycle
-                        .is_none_or(|[lo, hi]| lo >= 0 && hi > lo && hi <= 1_000_000_000_000)
-            })
-            && self.punch.is_none_or(|[tick, head, length]| {
-                tick <= 2_000_000_000 && head < frames && length <= frames - head
-            })
-    }
 }
 fn metadata(path: &Path) -> Result<Vec<u8>> {
     let mut bytes = vec![];
@@ -280,7 +256,7 @@ fn load(root: &Path, id: &str) -> Result<Source> {
     let timing_hash = blake3::hash(&raw).to_string();
     let timing = serde_json::from_slice::<Timing>(&raw)
         .ok()
-        .filter(|t| t.valid(&h, frames))
+        .filter(|t| t.valid(h.rate, h.inputs.len(), frames))
         .filter(|_| {
             result
                 .as_ref()

@@ -147,7 +147,7 @@ name = "alujo-store"
 version = "0.1.0"
 dependencies = [
  "alujo-analysis",
- "alujo-dsp",
+ "alujo-formats",
  "alujo-model",
  "alujo-ops",
  "blake3",

@@ -30,7 +30,7 @@ fn device_error(e: impl ToString) -> Error {
 
 pub fn play(root: &Path, silent: bool, check: bool) -> Result<Value> {
     let store = Store::open(root, false)?;
-    store.check_assets()?;
+    store.check_current_assets()?;
     let project = store.project.clone();
     drop(store);
     let rate = project.sample_rate;

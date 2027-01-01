@@ -215,7 +215,7 @@ pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Resul
     Ok(mix)
 }
 pub fn analyze(s: &Store) -> Result<Value> {
-    s.check_assets()?;
+    s.check_current_assets()?;
     let mix = mix(
         s,
         &Settings {
@@ -277,7 +277,7 @@ fn run(
     legacy: bool,
 ) -> Result<Value> {
     let _guard = alujo_dsp::environment::AudioFp::enter();
-    s.check_assets()?;
+    s.check_current_assets()?;
     let rate = s.project.sample_rate;
     let seed = s.project.seed;
     let mut mix = mix(s, opt)?;

@@ -28,7 +28,7 @@ pub const USAGE: &str = "Alujo headless studio
   theory list | scale ROOT NAME | chord ROOT QUALITY | identify MIDI,MIDI,... | range NAME
   theory voice ROOT QUALITY INSTRUMENT [--voices N] [--bass PITCH_CLASS] [--from MIDI,MIDI,...]
   verify-c2pa FILE                       export DIR --c2pa [--verified]
-  collect DIR
+  collect DIR                            check-backup DIR
   replay DIR                             verify DIR/receipt.json
   testsong [DIR] [--seed N] [--level 1..5] [--bars N] [--rate HZ]
   access DIR issue [read|suggest|branch|direct]  access DIR list
@@ -214,6 +214,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             | "export"
             | "import"
             | "collect"
+            | "check-backup"
             | "replay"
             | "verify"
             | "analyze"
@@ -260,6 +261,9 @@ pub fn run(args: &[String]) -> Result<Value> {
         };
         return Ok(Store::create(root, p)?.summary());
     }
+    if cmd == "check-backup" {
+        return Store::verify_backup(root);
+    }
     if cmd == "verify" {
         return export::verify(root);
     }
@@ -285,7 +289,7 @@ pub fn run(args: &[String]) -> Result<Value> {
         }
         "provenance" => Ok(json!(alujo_studio::provenance::Index::new(&s.project)?)),
         "overview" => Ok(inspect::overview(&s)),
-        "collect" => formats::collect(root, &s.project),
+        "collect" => s.collect_assets(),
         "query" => {
             let q = required(args, 2)?;
             let args = if q.starts_with('{') || q == "-" || q.ends_with(".json") {

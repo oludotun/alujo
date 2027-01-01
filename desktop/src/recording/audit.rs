@@ -218,19 +218,21 @@ fn takes(root: &Path) -> Value {
         "E_VERIFY"
     );
     fs::remove_file(&path).unwrap();
-    let after_undo = s.check_assets().is_ok();
+    let after_undo = s.check_current_assets().is_ok();
+    assert_eq!(s.check_assets().unwrap_err().code, "E_ASSET_MISSING");
     let redo = s.apply(history.clone(), false).unwrap_err();
     assert_eq!(redo.code, "E_ASSET_MISSING");
     assert!(redo.message.contains(&asset));
     assert_eq!(s.revision(), 2);
     assert_eq!(fs::read(dir.join("ops.jsonl")).unwrap(), before);
-    s.check_assets().unwrap();
+    s.check_current_assets().unwrap();
     let raw_intact = fs::read(missing).unwrap() == source
         && fs::read(ch).unwrap() == good_wav[..80 + 400 * 4 + 2];
     drop(s);
     let mut reopened = Store::open(&dir, true).unwrap();
     let replay_check = reopened.check_assets().err().map(|e| e.code);
-    assert!(replay_check.is_none() && raw_intact && busy_hidden && after_undo);
+    assert_eq!(replay_check.as_deref(), Some("E_ASSET_MISSING"));
+    assert!(raw_intact && busy_hidden && after_undo);
     assert_eq!(reopened.revision(), 2);
     fs::write(path, intact).unwrap();
     reopened.apply(history, false).unwrap();

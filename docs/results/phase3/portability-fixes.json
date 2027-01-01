@@ -1,0 +1,129 @@
+{
+  "backup": {
+    "archived_take_verified": true,
+    "corruption": {
+      "input-01.wav": "E_VERIFY",
+      "ops.jsonl": "E_VERIFY",
+      "project.json": "E_VERIFY",
+      "session.json": "E_VERIFY",
+      "timing.json": "E_VERIFY"
+    },
+    "media": {
+      "originals": 1,
+      "plugin_states": 1,
+      "prints": 1,
+      "wavs": 2
+    },
+    "raw_takes": 2,
+    "read_only": true
+  },
+  "copies": {
+    "collect": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": true,
+      "versions": 0
+    },
+    "compact": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": true,
+      "versions": 0
+    },
+    "restored": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 2,
+      "revision": 4,
+      "same_project": true,
+      "same_render": true,
+      "versions": 1
+    },
+    "template": {
+      "assets": 0,
+      "assets_verified": true,
+      "clips": 0,
+      "has_original": false,
+      "has_print": false,
+      "has_state": true,
+      "print_current": null,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": null,
+      "versions": 0
+    },
+    "verified": {
+      "assets": 2,
+      "assets_verified": true,
+      "clips": 1,
+      "has_original": true,
+      "has_print": true,
+      "has_state": true,
+      "print_current": true,
+      "raw_takes": 0,
+      "revision": 0,
+      "same_project": false,
+      "same_render": true,
+      "versions": 0
+    }
+  },
+  "damaged": {
+    "frozen": {
+      "backup_passed": false,
+      "check_assets_passed": false,
+      "collect_in_place_passed": false,
+      "copy_published": false
+    },
+    "original": {
+      "backup_passed": false,
+      "check_assets_passed": false,
+      "collect_in_place_passed": false,
+      "copy_published": false
+    },
+    "pcm": {
+      "backup_passed": false,
+      "check_assets_passed": false,
+      "collect_in_place_passed": false,
+      "copy_published": false
+    },
+    "state": {
+      "backup_passed": false,
+      "check_assets_passed": false,
+      "collect_in_place_passed": false,
+      "copy_published": false
+    }
+  },
+  "history_only": {
+    "backup_error": "E_ASSET_MISSING",
+    "current_head_verified": true,
+    "history_wav_detached": true,
+    "redo_error": "E_ASSET_MISSING",
+    "repaired_revision": 3
+  },
+  "receipt_after_move": true,
+  "source_unchanged": true,
+  "stale_compact_refused": true,
+  "unplaced_recovered": true
+}
