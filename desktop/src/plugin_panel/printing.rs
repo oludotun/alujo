@@ -134,6 +134,12 @@ fn prepare(
     if !p.assets.contains_key(&hash) {
         edits.push(json!({"op":"asset.register","id":hash,"value":work.assets[&hash]}))
     }
+    let method = match action {
+        Action::Resample => "resample",
+        Action::Consolidate => "consolidate",
+        _ => "bounce",
+    };
+    edits.push(json!({"op":"asset.derive","id":hash,"track":track,"method":method}));
     let target = if resample {
         let id = fresh("trk");
         edits.push(
@@ -293,7 +299,15 @@ mod tests {
             let ops = prepare(&root, &s.project, "trk_test", "dev_voice", action, 0).unwrap();
             s.apply(json!(ops), false).unwrap();
             assert_eq!(render(&s.project), dry);
+            let index = alujo_studio::provenance::Index::new(&s.project).unwrap();
+            assert!(
+                index
+                    .origins
+                    .values()
+                    .all(|v| v["contains_original_recording"] == false)
+            );
             if action == Action::Track {
+                assert!(index.freezes.values().any(|ids| !ids.is_empty()));
                 let copy = temp.join("portable");
                 crate::library::verified(
                     &root,
@@ -307,7 +321,13 @@ mod tests {
                 .unwrap();
                 alujo_studio::export::verify(&copy.join("receipt.json")).unwrap();
             } else {
-                assert_eq!(s.project.assets.len(), 1)
+                assert_eq!(s.project.assets.len(), 1);
+                let record = index
+                    .origins
+                    .values()
+                    .find(|v| v["kind"] == "derived")
+                    .unwrap();
+                assert_eq!(record["parents"].as_array().unwrap().len(), 1);
             }
             s.apply(json!([{"op":"history.undo"}]), false).unwrap();
             assert!(s.project.clips.contains_key("clp_test"));

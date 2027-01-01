@@ -41,16 +41,20 @@ fn snapshot(mut p: Project, kind: Kind) -> Project {
             )
             .collect();
         p.assets.retain(|key, _| assets.contains(key));
-        let originals: BTreeSet<_> = p.assets.values().map(|a| a.original.as_str()).collect();
-        p.origins.retain(|_, v| {
-            v["original"]
-                .as_str()
-                .is_some_and(|k| originals.contains(k))
-                || v["clips"].as_array().is_some_and(|ids| {
-                    ids.iter()
-                        .any(|id| id.as_str().is_some_and(|id| p.clips.contains_key(id)))
-                })
-        });
+        // A remaining bounce can depend on a recording with no remaining
+        // clip of its own. Preserve the whole parent chain in compact copies.
+        if let Ok(index) = alujo_studio::provenance::Index::new(&p) {
+            let ids = p
+                .assets
+                .keys()
+                .filter_map(|key| index.assets.get(key))
+                .chain(p.contents.keys().filter_map(|key| index.contents.get(key)))
+                .flatten()
+                .cloned()
+                .collect();
+            let keep = index.ancestors(ids);
+            p.origins.retain(|id, _| keep.contains(id));
+        }
     }
     p
 }
@@ -98,6 +102,7 @@ fn save_as(
     fs::create_dir(&dir)?;
     let p = snapshot(p, kind);
     let result = (|| -> Result<String> {
+        alujo_studio::provenance::Index::new(&p)?;
         let store = Store::create(&dir, p)?;
         let p = &store.project;
         for key in p
@@ -225,6 +230,24 @@ impl App {
             ui.label("Save a separate project from the current revision. Each copy starts a fresh history. Raw take folders stay with the source.");
             if !self.client.connected || self.client.pending > 0 {
                 ui.label("Waiting for the latest revision…");
+                return;
+            }
+            if project.clips.contains_key(&self.clip) && ui.button("Trace selected clip").clicked(){
+                let p=project.clone();
+                let id=self.clip.clone();
+                let revision=self.client.revision;
+                state.job=Some(thread::spawn(move || {
+                    let index=alujo_studio::provenance::Index::new(&p)?;
+                    let mut details=vec![format!("Clip {id} at revision {revision}")];
+                    for origin in index.ancestors(index.clips[&id].clone()){
+                        let v=&index.origins[&origin];
+                        let kind=v["kind"].as_str().unwrap_or_default();
+                        let model=v["model"].as_str().map_or(String::new(),|s|format!(" from {s}"));
+                        let original=if v["contains_original_recording"]==true{" (contains original recording)"}else{""};
+                        details.push(format!("{kind}{model}{original} · {origin}"));
+                    }
+                    Ok(details.join("\n"))
+                }));
                 return;
             }
             for (name, kind) in [

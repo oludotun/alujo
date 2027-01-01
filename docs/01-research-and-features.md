@@ -86,7 +86,6 @@ AI models. **Code licence and weights licence are separate questions.**
 | Song sections | [All-In-One](https://github.com/openmirlab/all-in-one-infer) | CC BY-NC-SA 4.0 (code MIT) | Do not bundle |
 | Beat tracking | Beat This! | MIT, per a secondary source | Use after checking the weights licence |
 | Beat tracking | madmom | Non-commercial model files | Avoid |
-| Watermarking | [AudioSeal](https://github.com/facebookresearch/audioseal) | MIT | Use for generated audio |
 
 ## 5. Rebuilding a finished song: what is possible
 
@@ -297,7 +296,7 @@ The gap is a rebuild that lives inside the DAW, measures its own accuracy, recov
 | AI-11 | Audio to MIDI; tempo, key, chord and beat detection | Logic, Live | 5 |
 | AI-12 | Generated audio clips, continuation, inpainting | OpenStudio, Suno | 5 |
 | AI-13 | Mix and mastering assistant that explains its measurements | Logic | 5 |
-| AI-14 | Origin record for every clip, plus watermark and disclosure | none found | 5 |
+| AI-14 | Origin record for every clip and C2PA disclosure on audio export | none found | 5 |
 | AI-15 | Permission levels and approval gates | FL Gopher | 5 |
 | AI-16 | Comments pinned to bars, tracks or notes for agents to resolve | MaxDaw | 5 |
 | AI-17 | Singing synthesis | Yeban | 10 |

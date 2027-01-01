@@ -61,13 +61,7 @@ fn render(
     if let Some(lufs) = settings.lufs {
         audio::normalize(project.sample_rate, &mut mix.master, lufs, settings.tp)?;
     }
-    audio::write(
-        &dest,
-        project.sample_rate,
-        &mix.master,
-        settings.bits,
-        project.seed,
-    )?;
+    export::publish_master(&printed, settings, &dest, &mix.master)?;
     Ok(dest)
 }
 impl App {
@@ -141,6 +135,12 @@ impl App {
             });
             ui.checkbox(&mut options.verified,"Verified bundle · freeze effects and include project, master and receipt");
             ui.weak("Active plug-ins are printed before rendering. Missing or failed effects stop export.");
+            ui.weak("Each output includes a source disclosure beside the audio file.");
+            let ready=alujo_studio::credentials::signer_ready();
+            ui.add_enabled(ready || options.c2pa,Checkbox::new(&mut options.c2pa,"Sign detached C2PA credential"));
+            if !ready{
+                ui.weak("Set ALUJO_C2PA_PYTHON, ALUJO_C2PA_CERT and ALUJO_C2PA_KEY before starting Alujo to sign.");
+            }
             let mut normalize = options.lufs.is_some();
             if ui.checkbox(&mut normalize, "Normalise loudness").changed() {
                 options.lufs = normalize.then_some(-14.);
@@ -153,7 +153,7 @@ impl App {
             ui.horizontal(|ui| {
                 cancel = ui.button("Cancel").clicked();
                 start = ui
-                    .add_enabled(self.client.pending == 0 && !self.plugins.busy() && self.delivery.job.is_none(), Button::new("Choose location…"))
+                    .add_enabled((!options.c2pa || ready) && self.client.pending == 0 && !self.plugins.busy() && self.delivery.job.is_none(), Button::new("Choose location…"))
                     .clicked();
             });
         });

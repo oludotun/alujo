@@ -5,7 +5,7 @@
 
 This is the largest AI phase. It has three parts that can be released separately: **5A** assistant and safety, **5B** composing and mixing, **5C** song split.
 
-[Phase 5A implementation and validation](../results/phase5/README.md) covers the first P5-01 worker, desktop controls and CLI checks. [P5-02 implementation and tests](../results/phase5/access.md) cover the project access gate, token revocation, approval screen and hostile inputs.
+[Phase 5A implementation and validation](../results/phase5/README.md) covers the first P5-01 worker, desktop controls and CLI checks. [P5-02 implementation and tests](../results/phase5/access.md) cover the project access gate, token revocation, approval screen and hostile inputs. [P5-03 implementation and tests](../results/phase5/provenance.md) cover audio origins, disclosure files and detached C2PA signing.
 
 ## Design
 
@@ -59,7 +59,7 @@ Always ask, at every level: deleting audio, downloading or installing, sending a
 ### Origin and disclosure (AI-14, SR-10)
 
 Every content item points to an `Origin` (F5). Derived audio inherits `contains_original_recording` from its parents. Export lists each generated and each original part.
-Generated audio gets an AudioSeal watermark before it is stored, so the stored asset is what plays. Exports carry a C2PA record. The user cannot switch off the origin record. Whether the watermark may be optional is a question for the legal review.
+Origin tracking stays enabled. Each audio export carries a per-output disclosure. Signed C2PA export uses a detached credential and requires a configured signer. Watermarking is out of scope across all phases until explicitly reconsidered. No signal is added to stored or exported audio.
 
 ### Composing (AI-7, AI-8, MI-6)
 
@@ -127,7 +127,7 @@ For 32-bit float files, the match is exact at 24 bits, and the import screen say
 |---|---|---|---|---|---|
 | P5-01 | Worker protocol, model manager, licence screen, job queue, fake worker | – | – | 1.8 | Cancel, crash and out-of-memory leave no broken state; results are reused |
 | P5-02 | Permission levels, MCP tokens, approval screen, prompt-injection tests | AI-15 | – | 1.1 | 100 hostile track names, lyrics and files cause no unapproved action |
-| P5-03 | Origin records, watermark, C2PA export, original-recording tracing | AI-14, SR-10 | P5-01 | 1.2 | Origin survives split, freeze, bounce, sampling and merge |
+| P5-03 | Origin records, C2PA export, original-recording tracing | AI-14, SR-10 | P5-01 | 1.2 | Origin survives split, freeze, bounce, sampling and merge |
 | P5-04 | Branches, three-way merge, synced loudness-matched comparison, mixer snapshots | AI-9, MX-10 | – | 2.2 | Random merges keep all model rules; merge order does not matter without conflicts |
 | P5-05 | Comments pinned to bars, tracks, notes | AI-16 | – | 0.5 | Pins follow their target through edits |
 | P5-06 | Assistant: providers, context, tool loop, budgets, panel | AI-6 | P5-02, P5-04 | 2.4 | Works with one cloud and one local model; stops at budget |

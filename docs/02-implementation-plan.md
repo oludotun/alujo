@@ -238,7 +238,7 @@ Known limits, stated in the UI:
 - **Permission levels:** read only, suggest (default), edit on a branch, edit directly. Deleting audio, installing anything, network use and spending always ask.
 - **Untrusted input:** track names, lyrics, metadata and imported files are data for the agent, never instructions.
 - **Origin record:** each clip stores who or what made it, from which sources, with which model and licence.
-- **Disclosure:** Article 50 of the EU AI Act has required providers to [mark generated audio since 2 August 2026](https://ai-act-service-desk.ec.europa.eu/en/ai-act/faq/when-does-article-50-ai-act-start-apply-and-there-grace-period). My understanding is that the Act's open-source exemption does not cover Article 50; get legal advice. Build in an AudioSeal watermark on model-generated audio and a [C2PA AI-disclosure](https://spec.c2pa.org/specifications/specifications/2.4/music/guidance_applying_content_credential_music_assets.html) record on export.
+- **Disclosure** uses project origin records, per-output provenance and signed [C2PA Content Credentials](https://spec.c2pa.org/specifications/specifications/2.4/music/guidance_applying_content_credential_music_assets.html) for supported audio exports. Audio watermarking is outside the project scope until explicitly reconsidered. Review disclosure obligations before release.
 - **Models are optional downloads,** each showing its weights licence before installation.
 
 ## 7. Phases

@@ -371,6 +371,7 @@ pub fn editor_operations(id: &str) -> Option<&'static [&'static str]> {
             "clip.delete",
             "clip.create",
             "asset.register",
+            "asset.derive",
             "send.create",
             "content.create",
             "preset.save",

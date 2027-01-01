@@ -224,6 +224,7 @@ operations! {
     "automation.clear" => "Delete a lane." [target("lan")],
     "automation.thin" => "Remove exactly collinear intermediate points." [target("lan")],
     "asset.register" => "Register an asset by its hexadecimal hash at the project sample rate." [target("ast"),object::<Asset>(json!({"name":"Sample"}))],
+    "asset.derive" => "Record the inputs to a bounced or resampled asset before replacing its sources." [target("ast"),track(),string("method","bounce")],
     "asset.relink" => "Replace metadata for an existing asset hash." [target("ast"),object::<Asset>(json!({"name":"Restored"}))],
     "history.undo" => "Reverse a matching edit. Must be alone in its batch." [history(),switch("by_author")],
     "history.redo" => "Reverse a matching undo. Must be alone in its batch." [integer("batch",2).optional("latest matching revision"),switch("by_author")],
@@ -565,7 +566,7 @@ mod tests {
             if name == "content.delete" {
                 p.clips.clear();
             }
-            if name == "asset.relink" {
+            if matches!(name, "asset.relink" | "asset.derive") {
                 p.assets.insert(HASH.into(), Asset::default());
             }
             for seed in [0, 1, 2, 42, u64::MAX] {

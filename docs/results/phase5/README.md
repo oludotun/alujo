@@ -1,5 +1,7 @@
 # Phase 5A · Local model worker
 
+[P5-03 audio provenance and C2PA](provenance.md) covers clip tracing, export disclosures, optional signing and verification.
+
 31 December 2026 · Windows x64 · [Phase plan](../../spec/phase-05.md) · [Desktop guide](../../../desktop/README.md#check-the-local-model-worker)
 
 **P5-01 has started.** The desktop and CLI now share a [Rust queue](../../../crates/ai/src/queue.rs) and a deterministic test worker. The only registered job returns a small synthetic vector for a supplied input digest and seed. It exercises the transport without interpreting music, editing a project or contacting a provider. No weights, training data, API key, Python environment, GPU or audio device are needed.

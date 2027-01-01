@@ -409,7 +409,13 @@ pub fn commit(store: &mut Store, id: &str, pos: Placement, base: u64) -> Result<
             }
         }
     }
-    let report = json!({"first_unavailable_frame":stopped.then_some(info.frames),"kind":"recording","session":id,"frames":info.frames,"inputs":info.inputs,"tracks":tracks,"clips":clips,
+    let contents: std::collections::BTreeSet<_> =
+        clips.iter().map(|id| p.clips[id].content.clone()).collect();
+    let assets: std::collections::BTreeSet<_> = contents
+        .iter()
+        .filter_map(|id| p.contents[id].asset.clone())
+        .collect();
+    let report = json!({"assets":assets,"contents":contents,"author":"desktop","parents":[],"contains_original_recording":true,"first_unavailable_frame":stopped.then_some(info.frames),"kind":"recording","session":id,"frames":info.frames,"inputs":info.inputs,"tracks":tracks,"clips":clips,
         "interrupted":info.interrupted,"warning":info.warning,"placement":pos,"passes":passes});
     p.origins.insert(origin, report.clone());
     store.recorded(p, report)

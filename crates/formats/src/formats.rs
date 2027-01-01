@@ -370,10 +370,17 @@ fn import_with_cache(
     let origin = ctx.id("ori");
     ctx.report.assets.sort();
     ctx.report.assets.dedup();
+    let contents: Vec<_> = ctx
+        .report
+        .clips
+        .iter()
+        .filter_map(|id| ctx.project.clips.get(id).map(|clip| clip.content.clone()))
+        .collect();
     ctx.project.origins.insert(
         origin.clone(),
         json!({"kind":"import","original":ctx.original,
-        "name":label(path),"assets":ctx.report.assets,"licence":"user supplied"}),
+        "name":label(path),"assets":ctx.report.assets,"contents":contents,"clips":ctx.report.clips,
+        "author":"import","parents":[],"contains_original_recording":!ctx.report.assets.is_empty(),"licence":"user supplied"}),
     );
     let report = json!({"format":ext,"original":ctx.original,"origin":origin,"tracks":ctx.report.tracks,
         "clips":ctx.report.clips,"assets":ctx.report.assets,"regions":ctx.report.regions,"ignored":ctx.report.ignored});

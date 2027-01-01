@@ -18,7 +18,9 @@ pub const USAGE: &str = "Alujo headless studio
   render DIR [--range START:END] [--tracks ID,ID] [--quick] [-o FILE]
   export DIR [--master] [--stems] [--dry] [--through-master] [--verified]
              [--lufs LU] [--tp DB] [--bits 16|24|32] [--format wav|aiff|rf64|flac|midi]
-  import DIR FILE                        analyze DIR|FILE [--production]
+  import DIR FILE [--model ID --licence NAME [--seed N] [--prompt-hash HEX] [--parents IDS]]
+  provenance DIR                         analyze DIR|FILE [--production]
+  verify-c2pa FILE                       export DIR --c2pa [--verified]
   collect DIR
   replay DIR                             verify DIR/receipt.json
   testsong [DIR] [--seed N] [--level 1..5] [--bars N] [--rate HZ]
@@ -58,10 +60,11 @@ fn flags(args: &[String], start: usize) -> Result<()> {
     let mut i = start;
     while i < args.len() {
         match args[i].as_str() {
-            "--production" | "--quick" | "--dry" | "--verified" | "--stems"
+            "--c2pa" | "--production" | "--quick" | "--dry" | "--verified" | "--stems"
             | "--through-master" | "--master" | "--dry-run" | "--schema" => (),
-            "--bits" | "--format" | "--lufs" | "--tp" | "--tracks" | "--range" | "-o"
-            | "--author" | "--seed" | "--level" | "--bars" | "--rate" | "--name" | "--batch" => {
+            "--model" | "--licence" | "--prompt-hash" | "--parents" | "--bits" | "--format"
+            | "--lufs" | "--tp" | "--tracks" | "--range" | "-o" | "--author" | "--seed"
+            | "--level" | "--bars" | "--rate" | "--name" | "--batch" => {
                 i += 1;
                 required(args, i)?;
             }
@@ -75,6 +78,12 @@ pub fn run(args: &[String]) -> Result<Value> {
     let cmd = required(args, 0)?;
     if cmd == "access" {
         return alujo_cli::access::command(&args[1..]);
+    }
+    if cmd == "verify-c2pa" && args.len() == 2 {
+        return alujo_studio::credentials::verify(Path::new(&args[1]));
+    }
+    if args.iter().any(|s| s == "--c2pa") && !matches!(cmd, "export" | "render") {
+        return Err(bad("Use --c2pa with audio export or render"));
     }
     if cmd == "models" && args.len() == 1 {
         let model = alujo_ai::manifest();
@@ -125,6 +134,7 @@ pub fn run(args: &[String]) -> Result<Value> {
         "new"
             | "apply"
             | "query"
+            | "provenance"
             | "overview"
             | "history"
             | "undo"
@@ -197,6 +207,7 @@ pub fn run(args: &[String]) -> Result<Value> {
             s.check_assets()?;
             Ok(s.summary())
         }
+        "provenance" => Ok(json!(alujo_studio::provenance::Index::new(&s.project)?)),
         "overview" => Ok(inspect::overview(&s)),
         "collect" => formats::collect(root, &s.project),
         "query" => {
@@ -236,7 +247,73 @@ pub fn run(args: &[String]) -> Result<Value> {
         "apply" => s.apply(batch(required(args, 2)?)?, has("--dry-run")),
         "import" => {
             let mut p = s.project.clone();
-            let report = formats::import(root, &mut p, Path::new(required(args, 2)?))?;
+            let file = Path::new(required(args, 2)?);
+            let generated = opt(args, "--model");
+            if generated.is_none()
+                && ["--licence", "--seed", "--prompt-hash", "--parents"]
+                    .iter()
+                    .any(|key| has(key))
+            {
+                return Err(bad("Generated audio metadata requires --model"));
+            }
+            if let Some(model) = generated {
+                if model.trim().is_empty()
+                    || opt(args, "--licence").is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(bad("Generated audio needs a model identifier and licence"));
+                }
+                if opt(args, "--prompt-hash")
+                    .is_some_and(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                {
+                    return Err(bad("Expected a 64-digit prompt digest, never prompt text"));
+                }
+                if !matches!(
+                    file.extension()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or_default()
+                        .to_ascii_lowercase()
+                        .as_str(),
+                    "wav" | "wave" | "rf64" | "aif" | "aiff" | "flac" | "mp3" | "ogg"
+                ) {
+                    return Err(bad("Expected generated audio"));
+                }
+            }
+            let mut report = formats::import(root, &mut p, file)?;
+            if let Some(model) = generated {
+                let id = report["origin"].as_str().unwrap().to_owned();
+                let parents = opt(args, "--parents")
+                    .map(|s| s.split(',').collect::<Vec<_>>())
+                    .unwrap_or_default();
+                let prior = alujo_studio::provenance::Index::new(&s.project)?;
+                for key in &parents {
+                    let source = prior
+                        .origins
+                        .get(*key)
+                        .ok_or_else(|| bad("Unknown input origin"))?;
+                    p.origins
+                        .entry(key.to_string())
+                        .or_insert_with(|| source.clone());
+                }
+                let origin = p.origins.get_mut(&id).unwrap();
+                origin["kind"] = json!("generated");
+                origin["author"] = json!("owner declaration");
+                origin["model"] = json!(model);
+                origin["licence"] = json!(opt(args, "--licence"));
+                origin["parents"] = json!(parents);
+                origin["contains_original_recording"] = json!(
+                    parents
+                        .iter()
+                        .any(|key| prior.origins[*key]["contains_original_recording"] == true)
+                );
+                if has("--seed") {
+                    origin["seed"] = json!(num(args, "--seed", 0u64)?);
+                }
+                if let Some(prompt) = opt(args, "--prompt-hash") {
+                    origin["prompt"] = json!(prompt);
+                }
+                report["generated"] = json!(true);
+                alujo_studio::provenance::Index::new(&p)?;
+            }
             let update = s.imported(p, report.clone())?;
             Ok(
                 json!({"revision":update["revision"],"project_hash":update["project_hash"],"report":report}),
@@ -267,7 +344,7 @@ pub fn run(args: &[String]) -> Result<Value> {
                 }
             }
             if matches!(format.as_str(), "mid" | "midi") {
-                if has("--verified") {
+                if has("--verified") || has("--c2pa") {
                     return Err(bad("PCM verification requires an audio format"));
                 }
                 let path = output
@@ -296,6 +373,7 @@ pub fn run(args: &[String]) -> Result<Value> {
                 stems: has("--stems"),
                 dry: has("--dry"),
                 through_master: has("--through-master"),
+                c2pa: has("--c2pa"),
                 verified: has("--verified"),
                 quick: has("--quick"),
                 lufs: if has("--lufs") {

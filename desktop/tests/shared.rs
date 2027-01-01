@@ -398,6 +398,15 @@ fn recovery_commit_replicates_and_undoes_as_one_edit() {
     assert_eq!(ui.project.hash(), observer.project.hash());
     assert_eq!(observer.project.clips.len(), 2);
     assert_eq!(observer.project.assets.len(), 2);
+    let origins = alujo_studio::provenance::Index::new(&observer.project).unwrap();
+    assert!(
+        origins
+            .clips
+            .values()
+            .flatten()
+            .all(|id| origins.origins[id]["kind"] == "recording"
+                && origins.origins[id]["contains_original_recording"] == true)
+    );
     assert!(
         observer
             .project

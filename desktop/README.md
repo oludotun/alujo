@@ -12,6 +12,8 @@ In a build from this checkout, open the project menu and choose **Model manager*
 
 The built-in CPU test produces synthetic bytes. It reads no project audio, downloads no weights and changes no tracks. Closing the panel leaves jobs running. A new playback or disk dropout pauses the queue until you resume it. Changing projects or quitting cancels pending work. Verified results stay in the local settings folder under `worker-cache`. See [Phase 5A checks and limits](../docs/results/phase5/README.md).
 
+Select a clip and open **Project files → Trace selected clip** to inspect its sources. **Export song** writes an origin record next to each audio file. See [the P5-03 guide](../docs/results/phase5/provenance.md) for optional C2PA signing.
+
 ## Run from a checkout
 
 Use the repository's Rust toolchain. Linux needs ALSA, udev, Wayland and X11 development headers. The [desktop workflow](../.github/workflows/desktop.yml) lists the packages. The separate workspace keeps graphics and device libraries out of standalone builds.

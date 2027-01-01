@@ -438,6 +438,19 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                     drop_lanes(&mut doc, k);
                     remove(&mut doc, map, k);
                 }
+                "asset.derive" => {
+                    let method = text(o, "method")?;
+                    if !matches!(method, "bounce" | "consolidate" | "resample" | "merge") {
+                        return Err(bad("method", "Unknown print method"));
+                    }
+                    let current: Project = serde_json::from_value(doc.clone())?;
+                    doc["origins"] = json!(crate::provenance::derive(
+                        &current,
+                        text(o, "track")?,
+                        k,
+                        method
+                    )?);
+                }
                 "device.replace" | "asset.relink" => {
                     existing(&doc, map, k)?;
                     doc[map][k] = entity(f, &v)?;
@@ -654,6 +667,9 @@ pub fn reads(op: &Value, path: &[String], doc: &Value) -> bool {
     let id = op["id"].as_str().unwrap_or("");
     let key = path.get(1).map_or("", String::as_str);
     let field = path.get(2).map_or("", String::as_str);
+    if name == "asset.derive" {
+        return true;
+    }
     if kind == "pattern" {
         return collection == "meter"
             || collection == "tracks" && op["track"] == key && path.len() == 2;

@@ -49,7 +49,7 @@ Unlike earlier phases, this is a list of **independent projects**, each with its
 
 ### 5. Singing (AI-17)
 
-- Input: notes, lyrics, language, and curves for pitch, energy, breath and timing. Output is stored audio with an origin record and watermark (level D4).
+- Input: notes, lyrics, language, and curves for pitch, energy, breath and timing. Output is stored audio with an origin record and export disclosure.
 - **Voices only with documented consent and pay.** The manifest carries the agreement's reference and permitted uses. No tool to clone a voice from a recording is included.
 - First languages: English and one more chosen by available voice partners. Yoruba is a goal worth pursuing: it is tonal, so melody and word tones must be handled together with native speakers.
 - With phase 8, state D can then include vocals sung by a different, licensed voice.

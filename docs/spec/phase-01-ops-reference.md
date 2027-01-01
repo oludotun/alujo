@@ -1335,6 +1335,22 @@ Register an asset by its hexadecimal hash at the project sample rate.
 {"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","op":"asset.register","value":{"frames":0,"licence":"user supplied","name":"Sample","original":"","rate":48000,"tags":[]},"version":1}
 ```
 
+## asset.derive
+
+Record the inputs to a bounced or resampled asset before replacing its sources.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^[a-fA-F0-9]{64}$" | required | `"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"` |
+| `method` | string | — | nonempty | required | `"bounce"` |
+| `op` | constant | — | "asset.derive" | required | `"asset.derive"` |
+| `track` | string | — | nonempty | required | `"trk_a"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","method":"bounce","op":"asset.derive","track":"trk_a","version":1}
+```
+
 ## asset.relink
 
 Replace metadata for an existing asset hash.

@@ -1,7 +1,8 @@
 //! Export and verify against a fresh render and the actual decoded deliverables.
 use crate::{
-    Error, Result, audio, engine,
+    Error, Result, audio, credentials, engine,
     model::*,
+    provenance::Index,
     store::{Store, atomic},
 };
 use alujo_dsp::math::wide::max;
@@ -25,6 +26,11 @@ pub struct Settings {
     pub quick: bool,
     pub verified: bool,
     pub through_master: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub c2pa: bool,
+}
+fn is_false(v: &bool) -> bool {
+    !*v
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -40,6 +46,7 @@ impl Default for Settings {
             quick: false,
             verified: false,
             through_master: false,
+            c2pa: false,
         }
     }
 }
@@ -83,7 +90,7 @@ fn hash(rate: u32, x: &[Stereo]) -> String {
 fn mix(s: &Store, opt: &Settings) -> Result<engine::Render> {
     render_selection(&s.root, &s.project, opt)
 }
-pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Result<engine::Render> {
+fn selection(project: &Project, opt: &Settings) -> Result<Project> {
     let mut p = project.clone();
     if !opt.tracks.is_empty() {
         for id in &opt.tracks {
@@ -116,6 +123,10 @@ pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Resul
             }
         }
     }
+    Ok(p)
+}
+pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Result<engine::Render> {
+    let p = selection(project, opt)?;
     if opt.verified && opt.quick {
         return Err(Error::new(
             "E_SCHEMA",
@@ -216,7 +227,55 @@ pub fn analyze(s: &Store) -> Result<Value> {
     crate::inspect::notes(&s.project, &mut data);
     Ok(data)
 }
-fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result<Value> {
+pub struct Disclosures<'a> {
+    selected: Project,
+    index: Index,
+    opt: &'a Settings,
+    project_hash: String,
+}
+impl<'a> Disclosures<'a> {
+    pub fn new(project: &Project, opt: &'a Settings) -> Result<Self> {
+        Ok(Self {
+            selected: selection(project, opt)?,
+            index: Index::new(project)?,
+            opt,
+            project_hash: project.hash(),
+        })
+    }
+    pub fn output(&self, name: &str, pcm_hash: &str) -> Value {
+        let target = name.strip_prefix("dry_").unwrap_or(name);
+        let mut data = self
+            .index
+            .disclosure(&self.selected, target, self.opt.range);
+        data["output"] = json!(name);
+        data["project_hash"] = json!(self.project_hash);
+        data["pcm_hash"] = json!(pcm_hash);
+        data["sample_rate"] = json!(self.selected.sample_rate);
+        data["format"] = json!(self.opt.format);
+        data["bits"] = json!(self.opt.bits);
+        data["quick"] = json!(self.opt.quick);
+        data
+    }
+}
+pub fn publish_master(
+    project: &Project,
+    opt: &Settings,
+    dest: &Path,
+    pcm: &[Stereo],
+) -> Result<Value> {
+    let rate = project.sample_rate;
+    let q = audio::quantize(pcm, opt.bits, project.seed)?;
+    let record = Disclosures::new(project, opt)?.output("master", &hash(rate, &q));
+    credentials::publish(dest, rate, pcm, opt.bits, project.seed, &record, opt.c2pa)
+}
+
+fn run(
+    s: &Store,
+    opt: &Settings,
+    verify: bool,
+    output: Option<&Path>,
+    legacy: bool,
+) -> Result<Value> {
     let _guard = alujo_dsp::environment::AudioFp::enter();
     s.check_assets()?;
     let rate = s.project.sample_rate;
@@ -226,6 +285,13 @@ fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result
     if let Some(lufs) = opt.lufs {
         normalization = audio::normalize(rate, &mut mix.master, lufs, opt.tp)?;
     }
+    let disclosures = if legacy {
+        None
+    } else {
+        Some(Disclosures::new(&s.project, opt)?)
+    };
+    let mut original = Map::new();
+    let mut models = std::collections::BTreeSet::new();
     let mut outputs = vec![];
     let outdir = s.root.join("exports");
     if output.is_none() && !verify {
@@ -259,8 +325,26 @@ fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result
         }
         let q = audio::quantize(pcm, opt.bits, seed)?;
         let expected = hash(rate, &q);
-        if !verify {
-            audio::write(&path, rate, pcm, opt.bits, seed)?;
+        let mut metadata = Value::Null;
+        if let Some(index) = &disclosures {
+            let record = index.output(name, &expected);
+            for (id, origin) in record["origins"].as_object().unwrap() {
+                if origin["contains_original_recording"] == true {
+                    original.insert(id.clone(), origin.clone());
+                }
+                if let Some(model) = origin["model"].as_str() {
+                    models.insert(model.to_owned());
+                }
+            }
+            let status = if verify {
+                credentials::check(&path, &record, opt.c2pa)?
+            } else {
+                credentials::publish(&path, rate, pcm, opt.bits, seed, &record, opt.c2pa)?
+            };
+            metadata = json!({"hash":crate::rules::digest(record.clone()),"generated":record["generated"],"original_recordings":record["original_recordings"]});
+            if opt.c2pa {
+                metadata["manifest_hash"] = status["manifest_hash"].clone();
+            }
         }
         if opt.verified || verify {
             let (actual_rate, actual) = audio::read(&path).map_err(verify_err)?;
@@ -276,6 +360,14 @@ fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result
             }
         }
         let mut entry = json!({"name":name,"file":if output.is_some(){path.to_string_lossy().into_owned()}else{format!("exports/{filename}")},"frames":pcm.len(),"pcm_hash":expected});
+        if !legacy {
+            let file = entry["file"].as_str().unwrap().to_owned();
+            metadata["file"] = json!(format!("{file}.provenance.json"));
+            if opt.c2pa {
+                metadata["c2pa"] = json!(format!("{file}.c2pa"));
+            }
+            entry["provenance"] = metadata;
+        }
         if name == "master" {
             entry["measurements"] = audio::measure(rate, &q);
         }
@@ -314,6 +406,11 @@ fn run(s: &Store, opt: &Settings, verify: bool, output: Option<&Path>) -> Result
         "settings":opt,"outputs":outputs,"stored_inputs":s.project.assets.keys().collect::<Vec<_>>(),
         "normalization":normalization,"unverified":[],"models":[],"original_recordings":s.project.origins,
         "stem_sum_max_error":if opt.stems{Some(residual)}else{None}});
+    if !legacy {
+        receipt["format"] = json!(2);
+        receipt["original_recordings"] = json!(original);
+        receipt["models"] = json!(models);
+    }
     if s.project.devices.values().any(|d| d.frozen.is_some()) {
         let key = s.project.freeze_key();
         let frozen: Map<_> = s
@@ -348,11 +445,12 @@ pub fn export(s: &Store, opt: &Settings, output: Option<&Path>) -> Result<Value>
             "Use the project exports directory for verified or multi-file output",
         ));
     }
-    let receipt = run(s, opt, false, output)?;
+    let receipt = run(s, opt, false, output, false)?;
     let mut reply = receipt["outputs"][0].clone();
     reply["normalization"] = receipt["normalization"].clone();
     reply["approximate"] = opt.quick.into();
     reply["outputs"] = receipt["outputs"].clone();
+    reply["models"] = receipt["models"].clone();
     reply["stem_sum_max_error"] = receipt["stem_sum_max_error"].clone();
     if opt.verified {
         let dir = s.root.join("receipts");
@@ -393,7 +491,10 @@ pub fn verify(receipt: &Path) -> Result<Value> {
         dir
     };
     let s = Store::open(root, true)?;
-    let mut fresh = run(&s, &settings, true, None)?;
+    if expected["format"] == 1 && settings.c2pa {
+        return Err(verify_err("Legacy receipt cannot claim C2PA"));
+    }
+    let mut fresh = run(&s, &settings, true, None, expected["format"] == 1)?;
     // Legacy exports must still pass full PCM and journal verification.
     if expected["engine"] == "0.1.0" {
         fresh["engine"] = expected["engine"].clone();
