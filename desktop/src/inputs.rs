@@ -68,19 +68,38 @@ impl PanelState {
             };
         }
         if self.listing.as_ref().is_some_and(|j| j.is_finished()) {
+            self.picked.clear();
             self.sessions = self.listing.take().unwrap().join().unwrap_or_default();
             self.ready = true;
+        }
+        if self.calibration.as_ref().is_some_and(|j| j.is_finished()) {
+            match self
+                .calibration
+                .take()
+                .unwrap()
+                .join()
+                .unwrap_or_else(|_| Err("Calibration failed".into()))
+            {
+                Ok(n) => {
+                    if !self.picked.is_empty() {
+                        self.pos.latency = n;
+                    }
+                    self.message =
+                        format!("Measured {n} frames. Saved for this device and period.");
+                }
+                Err(e) => self.message = e,
+            }
         }
         if self.initial
             && self.ready
             && let Some(project) = project
         {
             if self.sessions.iter().any(|s| {
-                s.interrupted && !project.origins.contains_key(&format!("ori_{}", &s.id[5..]))
+                s.recovery.is_some()
+                    && !project.origins.contains_key(&format!("ori_{}", &s.id[5..]))
             }) {
                 self.open = true;
-                self.message =
-                    "Interrupted recording found. Review the aligned channels below.".into();
+                self.message = "A recording needs review. Check inputs and placement below.".into();
             }
             self.initial = false;
         }
@@ -415,7 +434,7 @@ impl App {
                 let committed = project.origins.contains_key(&format!("ori_{}", &s.id[5..]));
                 let badge = if committed {
                     "In project"
-                } else if s.interrupted {
+                } else if s.recovery.is_some() {
                     "Recover"
                 } else {
                     "Saved"
@@ -435,6 +454,10 @@ impl App {
                         state.pos.at = tick as i64;
                         state.pos.preroll = head;
                         state.pos.length = length;
+                    }
+                    if !s.timing_valid {
+                        state.message = "Choose start tick and latency manually.".into();
+                        continue;
                     }
                     let path = profile(s, &self.client.status);
                     let measured = std::fs::read_to_string(path).ok().and_then(|v| v.parse::<i64>().ok()).filter(|v| (0..=i64::from(s.rate)).contains(v));
@@ -463,6 +486,29 @@ impl App {
             ui.label(format!("{}   {} Hz   {} frames", s.device, s.rate, s.frames));
             if !s.warning.is_empty() {
                 ui.colored_label(RED, &s.warning);
+            }
+            if ui
+                .add_enabled(
+                    free && self.client.pending == 0,
+                    Button::new(if state.archive { "Confirm archive (keep files)" } else { "Archive take…" }),
+                )
+                .clicked()
+            {
+                if state.archive {
+                    match sessions::archive(&self.root, &s.id) {
+                        Ok(()) => {
+                            state.picked.clear();
+                            state.refresh(&self.root);
+                            return;
+                        }
+                        Err(e) => state.message = e.to_string(),
+                    }
+                } else {
+                    state.archive = true;
+                }
+            }
+            if s.frames == 0 {
+                return;
             }
             let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.), Sense::hover());
             ui.painter().rect_filled(rect, 2., WELL);
@@ -545,43 +591,23 @@ impl App {
                     }));
                 }
             });
-            if state.calibration.as_ref().is_some_and(|j| j.is_finished()) {
-                match state.calibration.take().unwrap().join().unwrap_or_else(|_| Err("Calibration failed".into())) {
-                    Ok(n) => {
-                        pos.latency = n;
-                        state.message = format!("Measured {n} frames. Saved for this device and period.");
-                    }
-                    Err(e) => state.message = e,
-                }
-            }
             let committed = project.origins.contains_key(&format!("ori_{}", &s.id[5..]));
+            if let Some(review) = &s.recovery {
+                let mut confirmed = pos.recovery.as_ref() == Some(review);
+                if ui.checkbox(&mut confirmed, "I reviewed the warnings, available inputs and placement").changed() {
+                    pos.recovery = confirmed.then(|| review.clone());
+                }
+            } else {
+                ui.small("Input checksums will be verified during placement.");
+            }
             if ui
                 .add_enabled(
-                    !committed && free && s.rate == rate && self.client.pending == 0 && self.client.connected,
-                    Button::new("Place all inputs in one edit"),
+                    pos.recovery == s.recovery && !committed && free && s.rate == rate && self.client.pending == 0 && self.client.connected,
+                    Button::new("Place available inputs in one edit"),
                 )
                 .clicked()
             {
                 self.client.commit_take(&s.id, pos);
-            }
-            if ui
-                .add_enabled(
-                    free && self.client.pending == 0,
-                    Button::new(if state.archive { "Confirm archive (keep files)" } else { "Archive take…" }),
-                )
-                .clicked()
-            {
-                if state.archive {
-                    match sessions::archive(&self.root, &s.id) {
-                        Ok(()) => {
-                            state.picked.clear();
-                            state.refresh(&self.root);
-                        }
-                        Err(e) => state.message = e.to_string(),
-                    }
-                } else {
-                    state.archive = true;
-                }
             }
         });
         state.open = open || state.busy();

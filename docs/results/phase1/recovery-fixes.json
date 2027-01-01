@@ -1,0 +1,79 @@
+{
+  "journal": {
+    "bad_prefix_and_tail": {
+      "journal_rewritten": false,
+      "open_error": "E_VERIFY",
+      "replay_error": "E_VERIFY",
+      "snapshot_rewritten": false
+    },
+    "bad_record": {
+      "journal_rewritten": false,
+      "open_error": "E_VERIFY",
+      "replay_error": "E_VERIFY",
+      "snapshot_rewritten": false
+    },
+    "bad_snapshot": {
+      "alpha": true,
+      "journal_rewritten": false,
+      "revision": 1,
+      "snapshot_rewritten": true,
+      "warnings": [
+        "Missing or damaged snapshot. Rebuilt from journal."
+      ]
+    },
+    "lost_delimiter": {
+      "journal_rewritten": false,
+      "open_error": "E_VERIFY",
+      "replay_error": "E_VERIFY",
+      "snapshot_rewritten": false
+    },
+    "lost_record": {
+      "journal_rewritten": false,
+      "open_error": "E_VERIFY",
+      "replay_error": "E_VERIFY",
+      "snapshot_rewritten": false
+    },
+    "torn_append": {
+      "alpha": true,
+      "journal_rewritten": true,
+      "revision": 1,
+      "snapshot_rewritten": false,
+      "suffix_saved": true,
+      "warnings": [
+        "Saved 13 uncommitted bytes in ops.uncommitted-ef8b80b4a1860edaad22105275aa4f1811576b96027be22701abadd107bcbfe1.bin"
+      ]
+    }
+  },
+  "takes": {
+    "active_hidden": true,
+    "changed_sample_error": "E_VERIFY",
+    "changed_sample_revision": 0,
+    "damaged_asset": "E_VERIFY",
+    "duplicate_error": "E_RECORD",
+    "first_unavailable": 400,
+    "interrupted": true,
+    "partial_frames": 400,
+    "raw_intact": true,
+    "redo_after_repair": 3,
+    "redo_error": "E_ASSET_MISSING",
+    "replay_asset_error": null,
+    "surviving_inputs": [
+      2
+    ],
+    "timing_damaged": {
+      "interrupted": false,
+      "latency": 0,
+      "warning": "Timing metadata damaged or changed. Set placement and latency manually."
+    },
+    "undo_assets_ok": true
+  },
+  "writers": {
+    "accepted_after_damage": false,
+    "cooperative_refresh": true,
+    "corrupt_prefix_error": "E_VERIFY",
+    "overlapping_edit": "E_CONFLICT",
+    "replay_error": "E_VERIFY",
+    "resume_while_busy": "E_BUSY",
+    "second_writer": "E_BUSY"
+  }
+}

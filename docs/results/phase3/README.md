@@ -1,5 +1,7 @@
 # Phase 3 recording and audio editing
 
+**1 January 2027.** [Recovery fixes and verification](../phase1/recovery-fixes.md) cover the five faults in the [original audit](../phase1/recovery-audit.md). Preserve an untouched copy before investigating a suspect project.
+
 31 December 2026 · Windows development preview · [Usage](../../../desktop/README.md#record-standalone-audio-phase-3-preview) · [Acceptance plan](../../spec/phase-03.md) · [Capture architecture](../../decisions/0007-standalone-inputs.md)
 
 See the [cross-phase review and retest](../phase2/independent-review.md).
@@ -29,7 +31,9 @@ The writer stores one float32 mono RF64 file per selected input under `recording
 
 - `session.json` identifies the device, channels, sample rate and local clock. `writer.lock` excludes concurrent recovery while recording.
 - `timing.json` stores the observed input period, estimated input latency, routes, available playback alignment and any punch marks at finalization. `result.json` records the common frame count and early-stop reason.
-- Normal imports follow the last published RF64 lengths. Recovery reads the common complete physical prefix from recognized session files, including when a header update was interrupted. It leaves the originals intact. A warning or interruption records the first unavailable source frame and marks the timeline if it lies within the placed range.
+- Version 2 stores BLAKE3 checksums of each input's PCM in `checkpoint.json` and the final `result.json`. The writer publishes each manifest after syncing all inputs. Placement checks the applicable digests. A mismatch blocks the edit.
+- In **Takes and recovery**, review the listed inputs, warnings and placement before confirming salvage. A missing input leaves its original number unused. If timing is missing or damaged, set start and latency manually. Legacy takes and audio beyond the last verifiable boundary require explicit review.
+- Normal imports follow the last published RF64 lengths. Recovery reads the common complete physical prefix from recognized session files, including when a header update was interrupted. It leaves the originals intact. An interrupted or stopped capture records the first unavailable source frame and marks the timeline if it lies within the placed range. A timing warning alone creates no dropout marker.
 - The engine validates the base revision and take ID. It stages chunks of up to 4,194,304 frames, then journals a single `record.commit`. Placement uses the start tick converted to samples, minus latency, plus the signed offset. The remaining sub-tick delay is preserved. Long imports can block other engine requests while staging.
 
 ## Local checks

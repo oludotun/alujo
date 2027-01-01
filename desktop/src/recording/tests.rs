@@ -1,7 +1,7 @@
 use super::*;
 use alujo_studio::{audio, formats, model::Project, store::Store};
 
-fn scratch() -> PathBuf {
+pub(super) fn scratch() -> PathBuf {
     std::env::temp_dir().join(format!("alujo-record-{:016x}", getrandom::u64().unwrap()))
 }
 
@@ -214,6 +214,7 @@ fn grouped_loop_commit_undo_replay_and_recovery() {
     assert_eq!((a.frame, a.cycle, a.buffer), (12345, Some([0, 48000]), 256));
     let pos = sessions::Placement {
         at: alujo_time::PPQ,
+        recovery: session.recovery.clone(),
         latency: 73,
         offset: 3,
         preroll: 100,

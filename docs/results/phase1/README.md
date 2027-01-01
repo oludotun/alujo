@@ -1,5 +1,7 @@
 # Phase 1 headless studio results
 
+**1 January 2027.** [Recovery fixes and verification](../phase1/recovery-fixes.md) cover the five faults in the [original audit](../phase1/recovery-audit.md). Preserve an untouched copy before investigating a suspect project.
+
 30 December 2026 · [Specification](../../spec/phase-01.md) · [Implementation](https://github.com/oludotun/alujo/commit/a9aaa2b) · [Four-platform CI](https://github.com/oludotun/alujo/actions/runs/52730688781)
 
 **The [follow-up trials](arrangements.md) also passed 10/10** with linked phrases, insert effects, moving automation, return sends and master processing. See [edit timings](edit-speed.md), [offline throughput](render-speed.md), [native codecs](codecs.md) and [shared live playback](arrangements.md#playback-and-other-checks). The original results below describe the earlier build and its 55 operations. The updated catalogue includes `pattern.place` as operation 56.

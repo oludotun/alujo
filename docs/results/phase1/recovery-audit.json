@@ -1,0 +1,81 @@
+{
+  "journal": {
+    "bad_prefix_and_tail": {
+      "journal_rewritten": true,
+      "open_error": "E_VERIFY",
+      "snapshot_rewritten": false
+    },
+    "bad_record": {
+      "journal_rewritten": false,
+      "open_error": "E_VERIFY",
+      "snapshot_rewritten": false
+    },
+    "bad_snapshot": {
+      "alpha": true,
+      "journal_rewritten": false,
+      "revision": 1,
+      "snapshot_rewritten": true,
+      "warnings": [
+        "Missing or damaged snapshot. Rebuilt from journal."
+      ]
+    },
+    "lost_delimiter": {
+      "alpha": false,
+      "journal_rewritten": true,
+      "revision": 0,
+      "snapshot_rewritten": true,
+      "warnings": [
+        "Discarded 446 uncommitted bytes",
+        "Missing or damaged snapshot. Rebuilt from journal."
+      ]
+    },
+    "lost_record": {
+      "alpha": false,
+      "journal_rewritten": false,
+      "revision": 0,
+      "snapshot_rewritten": true,
+      "warnings": [
+        "Missing or damaged snapshot. Rebuilt from journal."
+      ]
+    },
+    "torn_append": {
+      "alpha": true,
+      "journal_rewritten": true,
+      "revision": 1,
+      "snapshot_rewritten": false,
+      "warnings": [
+        "Discarded 13 uncommitted bytes"
+      ]
+    }
+  },
+  "takes": {
+    "active_hidden": true,
+    "changed_sample_accepted": true,
+    "changed_sample_flagged": false,
+    "damaged_asset": "E_VERIFY",
+    "duplicate_error": "E_RECORD",
+    "first_unavailable": 400,
+    "interrupted": true,
+    "missing_input_hidden": true,
+    "partial_frames": 400,
+    "raw_intact": true,
+    "redo_asset_error": "E_ASSET_MISSING",
+    "redo_committed": true,
+    "replay_asset_error": "E_ASSET_MISSING",
+    "timing_damaged": {
+      "interrupted": false,
+      "latency": 0,
+      "warning": ""
+    },
+    "undo_assets_ok": true
+  },
+  "writers": {
+    "accepted_after_damage": true,
+    "cooperative_refresh": true,
+    "corrupt_prefix_resumed": true,
+    "overlapping_edit": "E_CONFLICT",
+    "replay_error": "E_VERIFY",
+    "resume_while_busy": "E_BUSY",
+    "second_writer": "E_BUSY"
+  }
+}

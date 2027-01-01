@@ -449,7 +449,7 @@ fn capture<const N: usize>(
     drop(stream);
     drain(&mut takes, &mut history)?;
     let issue = status.issue();
-    let takes = match takes {
+    let mut takes = match takes {
         Some(files) => files,
         None => {
             if status.discard.load(Acquire) || history.frames() == 0 {
@@ -594,5 +594,7 @@ impl Drop for Recorder {
     }
 }
 
+#[cfg(test)]
+mod audit;
 #[cfg(test)]
 mod tests;

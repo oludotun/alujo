@@ -392,7 +392,14 @@ fn recovery_commit_replicates_and_undoes_as_one_edit() {
     let mut ui = join(&root);
     let mut observer = join(&root);
     let previous = observer.project.hash();
-    ui.commit_take(id, &Placement::default());
+    assert!(take.recovery.is_some());
+    ui.commit_take(
+        id,
+        &Placement {
+            recovery: take.recovery,
+            ..Default::default()
+        },
+    );
     wait(&mut ui, |c| c.pending == 0 && c.revision == 1);
     wait(&mut observer, |c| c.revision == 1);
     assert_eq!(ui.project.hash(), observer.project.hash());

@@ -1,5 +1,5 @@
 //! Only the writer thread touches the filesystem during recording.
-use alujo_studio::audio::take_header;
+use alujo_studio::{audio::take_header, store::atomic};
 use serde_json::json;
 use std::{
     fs::{self, File},
@@ -7,10 +7,38 @@ use std::{
     path::{Path, PathBuf},
 };
 
+// Hash successful buffered PCM writes only. Header patches bypass this writer.
+struct Channel {
+    file: File,
+    hash: blake3::Hasher,
+}
+impl Write for Channel {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        Ok(n)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub(super) struct Manifest {
+    pub frames: u64,
+    pub session_blake3: String,
+    // Decode entries independently so a damaged input cannot disable its siblings.
+    pub pcm_blake3: Vec<serde_json::Value>,
+    pub timing_blake3: Option<String>,
+    pub error: Option<String>,
+}
+
 pub(super) struct Takes {
     dir: PathBuf,
     _lock: File,
-    files: Vec<BufWriter<File>>,
+    files: Vec<BufWriter<Channel>>,
+    session_hash: String,
+    timing_hash: Option<String>,
     rate: u32,
     frames: u64,
 }
@@ -35,17 +63,24 @@ impl Takes {
         let lock = File::create_new(dir.join("writer.lock"))?;
         lock.try_lock().map_err(io::Error::other)?;
         let inputs: Vec<_> = armed.iter().map(|i| i + 1).collect();
-        let session = json!({"version":1,"rate":rate,"device":name,"inputs":inputs,
+        let session = json!({"version":2,"rate":rate,"device":name,"inputs":inputs,
             "start_frame":0,"latency_frames":null,"clock":"standalone"});
         let mut info = File::create_new(dir.join("session.json"))?;
-        info.write_all(&serde_json::to_vec_pretty(&session)?)?;
+        let bytes = serde_json::to_vec_pretty(&session)?;
+        info.write_all(&bytes)?;
         info.sync_all()?;
         let mut files = Vec::new();
         for ch in inputs {
             let mut file = File::create_new(dir.join(format!("input-{ch:02}.wav")))?;
             take_header(&mut file, rate, 0).map_err(io::Error::other)?;
             file.sync_data()?;
-            files.push(BufWriter::with_capacity(65536, file));
+            files.push(BufWriter::with_capacity(
+                65536,
+                Channel {
+                    file,
+                    hash: blake3::Hasher::new(),
+                },
+            ));
         }
         Ok(Self {
             dir,
@@ -53,6 +88,8 @@ impl Takes {
             files,
             rate,
             frames: 0,
+            session_hash: blake3::hash(&bytes).to_string(),
+            timing_hash: None,
         })
     }
 
@@ -66,6 +103,15 @@ impl Takes {
     }
 
     pub(super) fn checkpoint(&mut self) -> io::Result<u64> {
+        self.publish("checkpoint.json", None)?;
+        Ok(seconds_left(
+            fs2::available_space(&self.dir)?,
+            self.rate,
+            self.files.len(),
+        ))
+    }
+
+    fn publish(&mut self, name: &str, issue: Option<&str>) -> io::Result<()> {
         for f in &mut self.files {
             f.flush()?;
         }
@@ -78,21 +124,29 @@ impl Takes {
             dest.copy_from_slice(&n.to_le_bytes());
         }
         for f in &mut self.files {
-            let file = f.get_mut();
+            let file = &mut f.get_mut().file;
             file.seek(SeekFrom::Start(20))?;
             file.write_all(&sizes)?;
             file.seek(SeekFrom::Start(80 + bytes))?;
             file.sync_data()?;
         }
-        Ok(seconds_left(
-            fs2::available_space(&self.dir)?,
-            self.rate,
-            self.files.len(),
-        ))
+        // Publish a common boundary only after every input has reached disk.
+        let manifest = Manifest {
+            frames: self.frames,
+            session_blake3: self.session_hash.clone(),
+            pcm_blake3: self
+                .files
+                .iter()
+                .map(|f| json!(f.get_ref().hash.finalize().to_string()))
+                .collect(),
+            timing_blake3: self.timing_hash.clone(),
+            error: issue.map(str::to_owned),
+        };
+        atomic(&self.dir.join(name), &serde_json::to_vec(&manifest)?).map_err(io::Error::other)
     }
 
     pub(super) fn timing(
-        &self,
+        &mut self,
         period: u64,
         input_latency: u64,
         punch: Option<[u64; 3]>,
@@ -100,17 +154,16 @@ impl Takes {
         routes: &[String],
     ) -> io::Result<()> {
         let mut f = File::create_new(self.dir.join("timing.json"))?;
-        f.write_all(&serde_json::to_vec(
+        let bytes = serde_json::to_vec(
             &json!({"period":period,"input_latency":input_latency,"estimated":true,"alignment":alignment,"punch":punch,"routes":routes}),
-        )?)?;
-        f.sync_data()
+        )?;
+        f.write_all(&bytes)?;
+        f.sync_data()?;
+        self.timing_hash = Some(blake3::hash(&bytes).to_string());
+        Ok(())
     }
     pub(super) fn finish(mut self, issue: Option<&str>) -> io::Result<PathBuf> {
-        self.checkpoint()?;
-        let report = json!({"frames":self.frames,"error":issue});
-        let mut file = File::create_new(self.dir.join("result.json"))?;
-        file.write_all(&serde_json::to_vec_pretty(&report)?)?;
-        file.sync_all()?;
+        self.publish("result.json", issue)?;
         Ok(self.dir)
     }
 }
