@@ -4,7 +4,7 @@
 
 The [LLM workflow audit](workflow-audit.md) maps the 14 MCP tools to the desktop assistant, identifies handoffs and defines the first real-model evaluation. [Recovery and project context](workflow-audit.md#recovery-and-project-context) now have a scripted 50-track regression test using the actual approval gate. The desktop allows one bounded correction and keeps complete records on large result pages.
 
-The [desktop model evaluation](evaluation.md) has eight repeatable tasks with owner review. Scripted replies passed seven tasks at the default budget and eight at a larger budget. Both real-provider trials remain open.
+The [desktop model evaluation](evaluation.md) has eight repeatable tasks with owner review. After compacting tool and analysis context, scripted replies passed all eight at the unchanged 48,000-unit default. The [matched comparison](evaluation.md#request-size-and-budget) used 23.3% fewer reserved units. Both real-provider trials remain open.
 
 ## Phase 5A · Local model worker
 

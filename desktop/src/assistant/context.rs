@@ -3,6 +3,92 @@ use serde_json::{Value, json};
 
 const LIMIT: usize = 8192;
 
+// The provider sees these signatures on every turn. Derive argument names,
+// required fields and choices from MCP. Dispatch still uses the full schema.
+pub(super) fn tools(catalogue: &Value, read_only: bool) -> Value {
+    let mut out = json!({});
+    for tool in catalogue["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        let hint = match name {
+            "overview" => "Song, revision, tracks and warnings.",
+            "query" => {
+                "Select tracks, clips, contents, notes, devices, tempo, sections, lanes or other collections. Range [start,end) in ticks. JSON for note IDs."
+            }
+            "describe_ops" => "List operations or get one schema.",
+            "preview" => "Validate and diff without committing.",
+            "apply" if !read_only => {
+                "Propose ops at current revision. Use pattern.place for linked loops."
+            }
+            "analyze" => {
+                "Unnormalised mix and score. harmony for score only, production for slower bypass comparisons."
+            }
+            "library" => "Find presets, kits and assets by name, role or tag.",
+            "branch" => "Versions and merges. choices maps paths to ours/theirs.",
+            "comments" => {
+                "Pins. target.kind is bar (1-based), track (ID) or note (clip and note IDs)."
+            }
+            "compare" => "Start with name to compare loudness. Measurements only.",
+            "deconstruct" => {
+                "Start with asset hash. Owner permission. Local onsets, tempo and levels."
+            }
+            "compose" => {
+                "Native 4/4 major draft of editable tracks. Start with seed and 1-8 bars. tonic 0-11, at in ticks."
+            }
+            "generate" => "Start with seed and 1-8 bars. Native audio. Prompt only salts seed.",
+            _ => continue,
+        };
+        let schema = &tool["inputSchema"];
+        let required = schema["required"].as_array().unwrap();
+        let mut fields = vec![];
+        for (key, spec) in schema["properties"].as_object().unwrap() {
+            if key == "rights" {
+                continue;
+            }
+            let mut field = key.clone();
+            if !required.iter().any(|k| k == key) {
+                field.push('?');
+            }
+            if let Some(values) = spec["enum"].as_array() {
+                let choices = values
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|v| {
+                        !(read_only && key == "action" && alujo_cli::workflow_edit(name, v))
+                    })
+                    .collect::<Vec<_>>();
+                field.push('=');
+                field.push_str(&choices.join("|"));
+            }
+            fields.push(field);
+        }
+        out[name] = json!(format!("({}) {hint}", fields.join(",")));
+    }
+    out
+}
+
+// A spectrum repeats the same three labels in every band. Keep each
+// measurement next to its frequency, including nulls, without rounding.
+// An unfamiliar shape must never silently lose a new field.
+fn pack_spectrum(report: &mut Value) {
+    let Some(bands) = report["spectrum"].as_array() else {
+        return;
+    };
+    let keys = ["center_hz", "dbfs", "width"];
+    if bands.len() < 2
+        || !bands.iter().all(|band| {
+            band.as_object()
+                .is_some_and(|m| m.len() == keys.len() && keys.iter().all(|k| m.contains_key(*k)))
+        })
+    {
+        return;
+    }
+    let rows = bands
+        .iter()
+        .map(|band| keys.map(|k| &band[k]))
+        .collect::<Vec<_>>();
+    report["spectrum"] = json!({"columns":keys,"rows":rows});
+}
+
 fn fits(value: &Value) -> bool {
     value.to_string().len() <= LIMIT
 }
@@ -135,7 +221,10 @@ fn compact_report(tool: &str, value: &Value, mut out: Value) -> Value {
     if fits(&out) { out } else { summary(value) }
 }
 
-pub(super) fn observation(tool: &str, args: &Value, value: Value) -> Value {
+pub(super) fn observation(tool: &str, args: &Value, mut value: Value) -> Value {
+    if tool == "analyze" {
+        pack_spectrum(&mut value);
+    }
     if tool == "overview" {
         return song(value);
     }

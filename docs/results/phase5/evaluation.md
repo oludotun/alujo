@@ -4,7 +4,29 @@
 
 **Real local and cloud results are still open.** The framework runs the desktop assistant's actual provider adapter, [session loop](../../../desktop/src/assistant.rs), MCP catalogue, scoped grants, proposal review and journal. A terminal replaces panel input and an in-process endpoint replaces desktop IPC. All projects are synthetic. The evaluation never starts a playback device. Mix and comparison tasks render short fixtures offline.
 
-## What the controls showed
+## Request size and budget
+
+**All eight scripted controls now pass at 48,000 reserved units per task.** The mix task completed all five requests, including the final answer, with 4,967 units left. It retained both measurements, the rejected proposal, the accepted edit and the −3.000 dB peak change. This is a test of the assistant and its budget accounting. Scripted replies cannot assess whether a model understands the shorter context.
+
+The [desktop assistant](../../../desktop/src/assistant/context.rs) now derives short signatures from the MCP schema. It includes required and optional arguments, enum choices and only permitted actions. Independent review found that some fields shown as optional are mandatory for specific actions. The revised hints distinguish list filters, job identifiers, start arguments and edits. The table includes the extra instructions. The server catalogue and validation are unchanged. Spectrum bands use one column header and ordered rows for frequency, dBFS and width. This preserves every value and keeps unknown shapes on the existing path. The same size limits and partial-report handling apply. The project overview is still refreshed every turn. No changes were made to the spending limit, output allowance, user approvals or replay checks.
+
+The table compares **completed** 96,000-unit runs on both sides so the previously blocked fifth request counts. All figures are sums of reservations. Each request reserves one unit per serialized UTF-8 byte including JSON escaping, plus framing and output. No provider reported actual tokens or fees.
+
+| Task | Requests | Before | After | Reduction |
+|---|---:|---:|---:|---:|
+| Inspect | 2 | 18,705 | 15,805 | 15.5% |
+| Arrange | 2 | 16,233 | 12,393 | 23.7% |
+| Unlink | 5 | 40,563 | 30,963 | 23.7% |
+| Mix | 5 | 57,458 | 43,033 | 25.1% |
+| Compare | 2 | 14,140 | 11,240 | 20.5% |
+| Recover | 4 | 32,551 | 24,871 | 23.6% |
+| Stale | 1 | 7,339 | 5,419 | 26.2% |
+| Undo | 2 | 15,021 | 11,181 | 25.6% |
+| **Total** | **23** | **202,010** | **154,905** | **23.3%** |
+
+On Windows x64 based on `17e55bc`, the pre-change rerun matched all [original](evaluation-controls.jsonl) per-request reservations and outcomes at both caps. The [new scores](evaluation-compact.jsonl) include both caps. A second run reproduced all new reservations and outcomes. Before and after, project hashes, review decisions, revision counts, peak measurements and tool errors matched. Both revised runs passed replay and grant cleanup. These checks used isolated test binaries and cached dependencies, with the scripted provider only. Repeat with the same real model and settings when live evaluation is available.
+
+## Original controls before compaction
 
 On the Windows x64 working tree based on `953e60f`, scripted positive controls passed **7/8** with the default 48,000 reserved units. The mix exercise used 41,980 units across four transfers. A fifth request containing both analyses would have exceeded the remaining budget. The accepted edit survived replay and the measured peak fell from −14.103 to −17.103 dBFS. The assistant could not deliver its final answer. With a separate 96,000-unit cap the same task used 57,458 units and all eight controls passed. The product default is unchanged. These units are conservative reservations, not measured inference tokens.
 
@@ -21,7 +43,7 @@ On the Windows x64 working tree based on `953e60f`, scripted positive controls p
 
 [Scoring](../../../desktop/src/assistant/evaluation/cases.rs) compares the entire reopened project to an independently constructed expected state, including unchanged objects. It also checks revision counts, proposal decisions, tool evidence, termination and grant cleanup. Every case forces journal replay, compares the pre-close and reopened project hashes and verifies assets. The deliberately stale proposal must stop with a conflict. A clean stop caused by a refusal or unavailable provider is recorded as blocked. Unexpected changes, failed or missing evidence and budget exhaustion cannot pass. A matching numerical result cannot establish listening preference. The undo handoff does not exercise external rendering or receipt verification.
 
-## Independent review
+## Independent review of the original runner
 
 A separate reviewer checked the runner and all 16 control rows. The revised scorer records catalogue rejections even when they never reach the endpoint. It requires the display order in the inspection query, a Guide query between the stale ID failure and the corrected proposal at the same revision, and exactly the requested pan or gain change in both the operation and reviewed diff. A failed or cancelled comparison job counts as an error. A final batch receipt alone cannot pass as a completed answer.
 
@@ -50,4 +72,4 @@ The evaluation permits a subset of desktop operations. It excludes generation, e
 
 `scores.jsonl` is flushed after each case. It records build, platform, mode, model ID, budgets, elapsed time, transfers, reported usage when present, tool names, outcomes, revisions and state hashes. `summary.json` includes the requested and unrun cases. Raw provider replies, headers, grant tokens and prompt bodies are excluded from scores. Keep the working directory private because journals retain accepted operations and the terminal displays request and response text.
 
-For this check the launcher used a separately compiled test binary linked against cached dependencies instead of invoking a fresh Cargo build. Both profiles exercised the runner and summary writer, and attempts to reuse evidence directories were rejected. The checked-in evidence contains 16 scripted rows from the reviewed build. The revised runner rejected piped live input before creating a grant or contacting a provider. An earlier refusal control returned blocked before the first provider call, made no revision, revoked the grant and skipped the remaining tasks. No live server, model credential, cloud request or packaged UI session was used. The standard Cargo invocation and interactive provider paths still require validation.
+For this check the launcher used a separately compiled test binary linked against cached dependencies instead of invoking a fresh Cargo build. Both profiles exercised the runner and summary writer, and attempts to reuse evidence directories were rejected. The original evidence contains 16 scripted rows from the reviewed build. The separate compact-context evidence covers the later local changes. The revised runner rejected piped live input before creating a grant or contacting a provider. An earlier refusal control returned blocked before the first provider call, made no revision, revoked the grant and skipped the remaining tasks. No live server, model credential, cloud request or packaged UI session was used. The standard Cargo invocation and interactive provider paths still require validation.

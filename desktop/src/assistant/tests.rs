@@ -532,3 +532,124 @@ fn final_batch_receipts_do_not_claim_a_stale_head() {
         }
     }
 }
+
+#[test]
+fn provider_signatures_follow_catalogue_and_permissions() {
+    struct Catalogue;
+    impl mcp::Endpoint for Catalogue {
+        fn call(&mut self, _: &str, _: Value) -> Result<Value> {
+            panic!("listing tools should not dispatch")
+        }
+    }
+    let catalogue = mcp::Client::connect(Catalogue)
+        .unwrap()
+        .catalogue()
+        .unwrap();
+    let read = context::tools(&catalogue, true);
+    let suggest = context::tools(&catalogue, false);
+    assert_eq!(read.as_object().unwrap().len(), 12);
+    assert_eq!(suggest.as_object().unwrap().len(), 13);
+    assert!(read.get("apply").is_none());
+    let apply = suggest["apply"].as_str().unwrap();
+    assert!(apply.contains("ops") && !apply.contains("ops?"));
+    for tools in [&read, &suggest] {
+        assert!(tools.get("render").is_none());
+        assert!(!tools["deconstruct"].as_str().unwrap().contains("rights"));
+        let query = tools["query"].as_str().unwrap();
+        assert!(query.contains("format?=json|text"));
+        assert!(query.contains("select") && !query.contains("select?"));
+        for (name, required) in [
+            ("compose", "seed and 1-8 bars"),
+            ("generate", "seed and 1-8 bars"),
+            ("compare", "Start with name"),
+            ("deconstruct", "Start with asset"),
+        ] {
+            assert!(tools[name].as_str().unwrap().contains(required));
+        }
+        assert!(tools.to_string().len() < 2048);
+    }
+    for name in ["compose", "generate", "branch", "comments"] {
+        let actions = |tools: &Value| {
+            tools[name]
+                .as_str()
+                .unwrap()
+                .split("action=")
+                .nth(1)
+                .unwrap()
+                .split([',', ')'])
+                .next()
+                .unwrap()
+                .split('|')
+                .map(str::to_owned)
+                .collect::<Vec<_>>()
+        };
+        let all = actions(&suggest);
+        let allowed = actions(&read);
+        assert!(!allowed.is_empty() && allowed.len() < all.len());
+        assert_eq!(
+            allowed,
+            all.into_iter()
+                .filter(|v| !alujo_cli::workflow_edit(name, v))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn compact_spectrum_keeps_every_measurement_and_unknown_shapes() {
+    let bands: Vec<_> = (0..31)
+        .map(|i| json!({"center_hz":20+i,"dbfs":-12.3456789123456+i as f64,"width":0.0}))
+        .collect();
+    let mut source = json!({"spectrum":bands,"_alujo_data":"untrusted","peak_dbfs":-1.2});
+    source["spectrum"][0]["dbfs"] = Value::Null;
+    let mut result = context::observation("analyze", &Value::Null, source.clone());
+    // Charge the actual escaped request for each adapter, including framing.
+    for provider in [
+        Provider::Local,
+        Provider::OpenAi,
+        Provider::Anthropic,
+        Provider::Google,
+    ] {
+        let service = service(provider);
+        let cost = |report: &Value| {
+            let input = json!({"untrusted_data":{"steps":[{"tool":"analyze","result":report}]}});
+            reserve(&service, &Budget::default(), &input)
+                .unwrap()
+                .tokens
+        };
+        assert!(cost(&result) + 850 < cost(&source));
+    }
+    let table = &result["spectrum"];
+    let columns = table["columns"].as_array().unwrap();
+    let rows = table["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| {
+            let mut band = json!({});
+            for (i, col) in columns.iter().enumerate() {
+                band[col.as_str().unwrap()] = row[i].clone();
+            }
+            band
+        })
+        .collect::<Vec<_>>();
+    result["spectrum"] = json!(rows);
+    assert_eq!(result, source);
+    assert_eq!(
+        context::observation("query", &Value::Null, source.clone()),
+        source
+    );
+    source["spectrum"][17]["future"] = json!(7);
+    assert_eq!(
+        context::observation("analyze", &Value::Null, source.clone()),
+        source
+    );
+    source["spectrum"][17]
+        .as_object_mut()
+        .unwrap()
+        .remove("width");
+    assert_eq!(
+        context::observation("analyze", &Value::Null, source.clone()),
+        source
+    );
+}
