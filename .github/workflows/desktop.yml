@@ -2,9 +2,9 @@ name: Graphite desktop
 
 on:
   push:
-    paths: ['desktop/**', 'plugins/**', 'tools/*live_edits.py', 'crates/**', 'vendor/**', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'plugins/**', 'tools/*live_edits.py', 'tools/*playback_queue.py', 'crates/**', 'vendor/**', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
   pull_request:
-    paths: ['desktop/**', 'plugins/**', 'tools/*live_edits.py', 'crates/**', 'vendor/**', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
+    paths: ['desktop/**', 'plugins/**', 'tools/*live_edits.py', 'tools/*playback_queue.py', 'crates/**', 'vendor/**', 'Cargo.toml', 'rust-toolchain.toml', '.github/workflows/desktop.yml']
   workflow_dispatch:
 
 permissions:
@@ -41,6 +41,7 @@ jobs:
           sudo apt-get install --no-install-recommends -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev libx11-dev libx11-xcb-dev libxrandr-dev libxi-dev libxcb-shape0-dev libxcb-xfixes0-dev
       - run: cargo fmt --all --check
       - run: python ../tools/test_live_edits.py
+      - run: python ../tools/test_playback_queue.py
       - run: cargo clippy --locked --release --all-targets -- -D warnings
       - run: cargo test --locked --release --all-targets
       - run: cargo check --locked --release --features rt-audit --examples
