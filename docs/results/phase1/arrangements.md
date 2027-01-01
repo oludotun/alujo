@@ -56,7 +56,7 @@ These runs test continuous generation from a fixed revision. They do not cover l
 
 - [Durable edits](edit-speed.md) covers faders, clip moves, the MCP round trip and remaining outliers. All 1,000 fresh Windows forced exits retained acknowledged edits. Of 726 runs with one acknowledged edit, 326 recovered one and 400 recovered both. All 274 with both acknowledged recovered both.
 - [Rendering](render-speed.md) covers the 50-track workload, eight-worker comparison and shelf response. The 40 factory voices produced distinct single-note PCM hashes with a 2.528 LU span.
-- [Native formats](codecs.md) covers compressed import and FLAC export. A 180-second loader smoke test with MP3, Ogg/Vorbis and FLAC seeds completed 3,491,840 mutations including the standard corpus. The ongoing 24-hour run uses the earlier build and does not cover these native codecs.
+- [Native formats](codecs.md) covers compressed import and FLAC export. A 180-second loader smoke test with MP3, Ogg/Vorbis and FLAC seeds completed 3,491,840 mutations including the standard corpus. The [completed 24-hour runs](README.md) used earlier builds and did not exercise these native codecs.
 
 ## Reproduction
 

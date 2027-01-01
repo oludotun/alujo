@@ -119,8 +119,7 @@ See [the historical benchmark and version note](../phase1/render-speed.md).
 
 The 19 generated loudness comparisons ran again. The [official test set](https://tech.ebu.ch/publications/ebu_loudness_test_set)
 remains unavailable to the local downloader. The two previous loader soak
-processes and the 19:36 audio soak predate this build. A separate muted
-eight-hour run of the revised build is queued after the original. An eight-hour
+processes and the 19:36 audio soak predate this build. The [follow-up playback runs](playback-stability.md) have since completed. An eight-hour
 run on shared WASAPI cannot certify a 128-frame driver period here.
 Physical output timing, device removal, controller timing, monitor scaling,
 listening and [producer and accessibility sessions](sessions.md) remain open.

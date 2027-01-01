@@ -4,7 +4,7 @@
 
 **The [follow-up trials](arrangements.md) also passed 10/10** with linked phrases, insert effects, moving automation, return sends and master processing. See [edit timings](edit-speed.md), [offline throughput](render-speed.md), [native codecs](codecs.md) and [shared live playback](arrangements.md#playback-and-other-checks). The original results below describe the earlier build and its 55 operations. The updated catalogue includes `pattern.place` as operation 56.
 
-**The original song gate passed 10/10.** The threshold was nine. Two task checks remain open. P1-06 needs the official EBU test files and P1-19 needs a full day of loader testing. Three people have yet to give listening feedback for Phase 5. Listening is outside the numerical pass mark. The [ZBook is the current development test machine](../phase0/zbook.md). Pending prototype checks and the later reference comparison do not block Phase 2.
+**The original song gate passed 10/10.** The threshold was nine. P1-06 still needs the official EBU test files. Both earlier P1-19 loader builds completed a full day on 31 December. Three people have yet to give listening feedback for Phase 5. Listening is outside the numerical pass mark. The [ZBook is the current development test machine](../phase0/zbook.md). Pending prototype checks and the later reference comparison do not block Phase 2.
 
 ## What the two models made
 
@@ -43,7 +43,7 @@ See [full results and PCM hashes](trials.json) and [tool calls and token counts]
 | P1-15 | All four targets passed. The [macOS ARM64 runner](https://github.com/oludotun/alujo/actions/runs/52730688781/job/163199178688) regenerated the 44.1 kHz study and verified all 21 files against the [original Windows receipt](../../../tests/golden/phase1/windows.json), including the journal chain, settings, measurements and project hash. A corrupted stem fails verification locally. |
 | P1-16 | [MCP report](mcp.md) records seven checks across three applicable official scenarios, direct SDK coverage of all eight tools and 16 error paths, and a 639-token 30-track overview. |
 | P1-17, P1-18 | [Generated song checks](generated.md) cover 10,000 library items with 2.599 ms worst local lookup and 1,000 three-bar songs at each of 48 kHz and 8 kHz. Independent checks include form, timing, harmony, track gains and sample sums. Linux x64 CI reproduced the Windows aggregate PCM digest at 48 kHz. |
-| P1-19 | **In progress.** The first run passed 44,994,560 inputs in 1,440 seconds before this report. That executable predates the final edit validation and cache changes. A second 86,400-second run of the published build started at 11:33 local time on 30 December with extra AIFF, RF64 and MIDI seeds from the README study. Neither run has a full-day result yet. |
+| P1-19 | **Completed on two earlier builds.** The final `cases/progress.txt` records under `target/phase1-soak-20261230` and `target/phase1-soak-a9aaa2b` show 2,715,303,936 and 2,538,041,344 cases respectively in 86,400 seconds each. Both reached `complete` with empty stderr on 31 December. Separate exit codes were not retained. The second run included AIFF, RF64 and MIDI seeds from the study. Later native codec additions have only [short-run evidence](arrangements.md). |
 
 ## Reproduce
 

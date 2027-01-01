@@ -21,7 +21,7 @@ See the [cross-phase review and retest](../phase2/independent-review.md).
 | P3-12, P3-13 | Versioned spectral-flux onset cache keyed by PCM digest, source tempo, clip and pad slices, marker quantisation, groove notes, strip silence, peak and LUFS gain, batch names, fades and gain | Source analysis covers the underlying asset. A labelled real drum dataset is still needed for the F-score. |
 | P3-14, P3-15 | MIDI overdub, range replacement, step input, retrospective MIDI with tempo suggestions and rolling audio capture | Buffering starts explicitly. Audio is capped at 300 seconds and 1 GiB. MIDI is capped at 1,800 seconds and one million messages. Measure jitter against hardware. |
 | P3-16 | Collect, compact and template copies, digest-checked relink, verification on save | Copies start fresh histories. Unplaced recordings remain in the source folder. Test transfer to a second machine. |
-| P3-17, P3-18 | Repeatable paced recorder, editor and writer-interruption harness. Full run started at 09:04 local time on 31 December. | Pending completion. Three performer sessions and at least six interfaces still required. |
+| P3-17, P3-18 | Repeatable paced recorder, editor and writer-interruption harness. The full simulated test passed on 31 December. | Physical input and loopback remain open. Three performer sessions and at least six interfaces still required. |
 
 ## Recording and recovery
 
@@ -71,4 +71,4 @@ cargo test --locked --manifest-path desktop/Cargo.toml --lib recording::tests::e
 Get-Content (Join-Path $env:ALUJO_PHASE3_SOAK 'progress.jsonl') -Tail 2
 ```
 
-The progress counters restart for each channel configuration. Claim completion only after a successful process exit and a final record with `final=true` and `smoke=false`. The running test uses an isolated copy of the test executable taken before the later monitor, punch, Signalsmith and alignment changes.
+The progress counters restart for each channel configuration. Claim completion only after a successful process exit and a final record with `final=true` and `smoke=false`. The isolated run `20261231-090434` finished on 31 December. Its Rust test runner reported one pass in 43,202.15 s. The final record has `final=true`, `smoke=false` and revision 900. The 16-channel segment verified 172,800,000 frames with 240 edits and 24 interruptions. The single-channel segment verified 1,900,800,000 frames with 660 edits and 66 interruptions. This was simulated capture on a binary predating the later monitor, punch, Signalsmith and alignment changes.

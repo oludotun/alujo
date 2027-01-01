@@ -6,6 +6,8 @@ Alujo is an open-source digital audio workstation in development. The headless s
 
 **Phase 1 song trials passed 10/10.** Two models used the eight MCP tools to produce five songs each. Offline Linux replay verified every Windows master and stem. The [results and open acceptance checks](docs/results/phase1/README.md) cover the scope of that result. [Phase 0](docs/results/phase0/README.md) covers the earlier engine and hardware experiments.
 
+**1 January 2027.** Phase 5 feature work is paused after P5-08 while we investigate [playback stability](docs/results/phase2/playback-stability.md). The desktop remains a preview. Live performance, real-device recording and commercial plugin compatibility still need acceptance testing.
+
 ## Try the desktop editor
 
 Run `cargo run --release --locked --manifest-path desktop/Cargo.toml`. The first project opens with a 16-bar beat template. Click steps in the Channel rack, press Space and use **Alt+I** for the collapsible Inspector. The app remembers the Inspector’s width and visibility. [Phase 2 results and remaining checks](docs/results/phase2/README.md) · [Desktop guide](desktop/README.md) · [Audio tests](desktop/AUDIO.md) · [Connect MCP](desktop/IPC.md)

@@ -1,4 +1,8 @@
-# Phase 5A · Local model worker
+# Phase 5 progress
+
+**Feature work paused after P5-08 on 1 January 2027.** See the [playback stability investigation](../phase2/playback-stability.md). The assistant has been tested with scripted HTTP replies. The procedural generator uses the prompt digest to vary a seed. Live model inference, interpretation of musical requests and listener evaluation remain open.
+
+## Phase 5A · Local model worker
 
 [P5-08 music theory](theory.md) starts Phase 5B with the shared scale and chord library, voice leading, instrument ranges and score analysis.
 

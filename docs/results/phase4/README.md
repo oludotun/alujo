@@ -1,5 +1,7 @@
 # Phase 4 entry check · plugin host isolation
 
+**Compatibility remains open, 1 January 2027.** All 50 slots in the [commercial roster](gate.csv) are pending. The [supplemental retest](revalidation.md) had 22 of 86 entries pass both the stability probe and project check. These entries do not count towards the 45-of-50 target.
+
 See the [VST3 and timing retest](revalidation.md) for the follow-up to the first software hour.
 
 **Deferred pending hardware.** Repeat the [plugin crash exercise](../../spec/phase-04.md#gate-procedure) with an external output and independent loopback capture when connected. Verify the unaffected signal for gaps. Repeat the plugin-free transfer on a second computer when available. Development continues under the [project plan](../../02-implementation-plan.md#7-phases).

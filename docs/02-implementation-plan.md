@@ -278,7 +278,7 @@ An agent can make and export a simple, complete song with no UI.
 
 **Gate:** from a written brief, an agent produces a 2-minute song with at least 6 tracks through MCP alone. Replaying its log on another operating system, offline, gives the same PCM hash.
 
-**Implementation status, 30 December 2026.** The headless CLI and MCP server are available. The [original song gate](results/phase1/README.md) and the [stronger arrangement trials](results/phase1/arrangements.md) each passed 10 of 10 runs, including offline replay. Future trials require linked patterns, different section arrangements and measurable insert, send, automation and master contributions. Live output and offline export now share the project graph. Track [edit latency](results/phase1/edit-speed.md) and [render throughput](results/phase1/render-speed.md) on the ZBook now and repeat on the reference laptop later. Include concurrent load because some ZBook edits exceeded 20 ms. The official EBU file comparison and 24-hour loader run remain open for task acceptance. Three listener reports will inform Phase 5. [Reference testing and human prototype checks](#when-each-phase-0-check-is-due) are deferred as needed.
+**Implementation status, 30 December 2026.** The headless CLI and MCP server are available. The [original song gate](results/phase1/README.md) and the [stronger arrangement trials](results/phase1/arrangements.md) each passed 10 of 10 runs, including offline replay. Future trials require linked patterns, different section arrangements and measurable insert, send, automation and master contributions. Live output and offline export now share the project graph. Track [edit latency](results/phase1/edit-speed.md) and [render throughput](results/phase1/render-speed.md) on the ZBook now and repeat on the reference laptop later. Include concurrent load because some ZBook edits exceeded 20 ms. The official EBU comparison remains open. [Two earlier builds completed 24-hour loader runs](results/phase1/README.md) on 31 December. Three listener reports will inform Phase 5. [Reference testing and human prototype checks](#when-each-phase-0-check-is-due) are deferred as needed.
 
 ### Phase 2: First usable desktop app
 
@@ -299,6 +299,8 @@ An agent can make and export a simple, complete song with no UI.
 **Gate:** a published compatibility list of 50 popular plugins, at least 45 passing load, automate, save, restore and render. A verified export of a song with an unstable plugin reproduces from its frozen audio.
 
 ### Phase 5: AI producer and song split
+
+**Feature development paused on 1 January 2027 after P5-08.** The immediate priority is [playback stability and repeatable validation](results/phase2/playback-stability.md). Live-model and musician acceptance remain open.
 
 **Started 31 December 2026.** Phase 5A begins with [P5-01, the local worker queue and licence review](results/phase5/README.md). The initial release build uses a synthetic CPU worker. P5-02 covers permissions and approvals before connecting an assistant to project tools.
 

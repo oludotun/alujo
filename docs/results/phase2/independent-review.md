@@ -1,4 +1,4 @@
-# Phases 2 and 3 · independent review and retest
+# Phases 2 and 3 · implementation review and retest
 
 31 December 2026 · Windows x64 · HP ZBook Fury 16 G9 · baseline `b3b95b7` plus the changes documented here
 

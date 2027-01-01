@@ -20,7 +20,11 @@ The project graph renders 64 frames per block. Independent tracks can run on per
 
 Pointer motion in the app sends `prepare_edit` when the sustained reserve is active. That signal, selection, gestures, previews and project updates return to the interactive target. At matching rates, eligible mix and note edits restore the DSP state at the first available packet and replace unread audio. The callback keeps its current packet and can still read the original queue if rendering runs late. There is no need to move the pointer before editing. See the [muted edit timing results and limits](../docs/results/phase2/edit-latency.md).
 
-For WASAPI exclusive and ASIO, the queue targets four device periods during the first 250 ms and after starvation. Otherwise it targets two periods plus 64 frames. Alujo rounds this total up once to whole packets and limits the target to 3–24 packets. With 144 or 160 frames at 48 kHz, the steady target is three packets (8 ms). This is the software queue alone.
+During sustained shared playback, a full queue arms the refill check. If the deficit reaches two observed callback sizes or half the target, whichever is smaller, the feeder can use up to eight existing DSP threads including itself. It temporarily skips saving edit checkpoints until the queue recovers. The original PCM remains in order. An edit during recovery may have to wait for more queued audio to drain. `urgent_refills` counts these episodes and `urgent_packets` counts packets rendered in recovery. A new interaction or seek resets the check.
+
+WASAPI exclusive polls endpoint padding and transfers one aligned period only when there is room. It requests at least two periods and rounds 18 ms up to whole periods. The software queue targets the same duration, rounded up to 128-frame packets and limited to 3–24 packets. At 48 kHz with a 144-frame period, the endpoint target is 864 frames and the software target is 896. Compatible edits can replace unread software packets. An empty endpoint during active playback counts as a missed deadline. The reported block size is the aligned transfer size. It cannot certify the hardware interrupt cadence.
+
+For ASIO, the queue targets four device periods during the first 250 ms and after starvation. Otherwise it targets two periods plus 64 frames. Alujo rounds this total up once to whole packets and limits the target to 3–24 packets. With 144 or 160 frames at 48 kHz, the steady target is three packets (8 ms). This is the software queue alone.
 
 The Windows feeder, DSP workers and exclusive output thread request MMCSS **Pro Audio** registration for their thread lifetimes and try above-normal scheduling if registration fails. The priority flag describes feeder registration only. Each output callback wakes the feeder directly. Diagnostics and analysis threads build JSON and replenish half-second buffers separately. A bounded pair of snapshots lets rendering skip a late report.
 
@@ -58,6 +62,18 @@ Exit 0 requires zero dropouts, zero callback allocations, 48 kHz and a 128-frame
 
 Use `./desktop/monitor-audio.ps1` for the eight-hour application-muted run. Optional `-AfterProcessId 1234` waits for the named process to finish. `-Seconds 1800 -Scroll` requests a thirty-minute offscreen scrolling workload. The script builds a release fixture, copies it to a fresh timestamped directory in `desktop/target/soaks` and returns the folder and monitor process ID. The directory contains `process-id.txt`, ten-second records in `progress.jsonl`, `diagnostics.log` and the final `exit-code.txt`. Stop the process ID in the file if needed. If still waiting for an earlier job, stop the monitor process instead. A cancelled run has no passing result. The script does not alter sleep settings or schedule a restart.
 
+### Compare idle and controlled CPU load
+
+Build the instrumented soak example with `cargo build --manifest-path desktop/Cargo.toml --locked --release --features rt-audit --example soak`. On the Windows ASIO build machine use `python desktop/asio_build.py build --manifest-path desktop/Cargo.toml --locked --release --features asio,rt-audit --example soak`. Use a clean checkout and run the following command from the repository root in PowerShell 7.
+
+```powershell
+./desktop/monitor-playback-pair.ps1 -Executable ./desktop/target/release/examples/soak.exe
+```
+
+The monitor runs two consecutive 28,800-second shared trials using a single copied executable and checks its SHA-256 before each start. The first has no injected load. The second adds only `--contend`. Neither scrolls. The monitor requests that Windows stay awake during the pair and releases the request on exit. It leaves the display, volume and power plan alone. Keep the machine powered and the audio session signed in. Avoid extra builds during both trials.
+
+The printed folder contains the checkout ID and executable digest in `plan.json`, and a separate `idle` and `load` directory with progress, diagnostics, exit code and system CPU samples. The checkout ID identifies the launch checkout. Always verify the supplied executable came from it. `result.json` records each final counter set and separates continuity from the 128-frame requirement. A completed failure still advances to the second condition. An interrupted trial stops the pair. Confirm the driver and observed sizes before comparing. See [measured runs](../docs/results/phase2/playback-stability.md).
+
 ### Queue an exclusive comparison after an eight-hour run
 
 With the shared soak still running, supply its directory and the exact endpoint from `soak --outputs` without the WASAPI prefix. Use PowerShell 7 on Windows. This requires an awake, signed-in session. Other apps using that endpoint may prevent the test from starting.
@@ -68,7 +84,7 @@ With the shared soak still running, supply its directory and the exact endpoint 
 
 The worker snapshots the build and test projects, waits for the original process to exit and checks for a final record covering at least 28,800 seconds. A different negotiated period on that run does not block the comparison. It then requests 128 and 256 frames, adding 512 if neither passes. Each request covers 12 journalled edits on each of two projects (8 and 50 tracks), twice. The app verifies zero gain before playing. Read `result.json` for progress and `period-*.json` for observed periods, stream latency and per-project results.
 
-The test estimates time from server receipt through the journal, rendering, callback offset, graph and driver delay. Exclusive mode uses the larger of one device period and the reported WASAPI stream latency. If the latter is unavailable, the one-period estimate can miss additional delay. A passing request requires all 48 estimates strictly below 50 ms, no lost edits or queue resets, zero dropouts and missing frames, and zero measured callback and DSP allocations. This excludes UI input, acoustic latency and the scheduled onset of individual notes. It cannot certify the separate 128-frame endurance requirement.
+The test estimates time from server receipt through the journal, rendering, callback offset, graph and driver delay. Exclusive mode adds the queued endpoint frames to the larger of one transfer period and the reported stream latency. This conservative estimate may include overlapping delay. A passing request requires all 48 estimates strictly below 50 ms, no lost edits or queue resets, zero dropouts and missing frames, and zero measured callback and DSP allocations. This excludes UI input, acoustic latency and the scheduled onset of individual notes. It cannot certify the separate 128-frame endurance requirement.
 
 ## Shared playback investigation on the ZBook, 31 December 2026
 
