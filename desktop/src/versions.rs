@@ -358,6 +358,34 @@ impl Panel {
             self.remove(ui,root,"mixer.delete",&n)
         });
     }
+    /// Use the existing synchronized comparison transport for an exact,
+    /// unapproved batch. Never install its project as the live song.
+    pub fn proposal(&mut self, ui: &mut Ui, root: &Path, client: &mut shared::Client, id: &str) {
+        self.poll();
+        if self.job.is_some() {
+            ui.spinner();
+            return;
+        }
+        if !self.message.is_empty() {
+            ui.colored_label(RED, &self.message);
+        }
+        if self.pair["ready"] == true && self.data["proposal"] == id {
+            self.listen(ui, root, client);
+        } else if ui.button("Prepare before / after").clicked() {
+            self.data = json!({"revision":client.revision,"proposal":id});
+            self.labels = ["Before".into(), "After".into()];
+            self.request(
+                root,
+                json!({"action":"prepare","kind":"proposal","name":id,"blind":false}),
+            );
+        }
+    }
+    pub fn end_proposal(&mut self, root: &Path) {
+        self.poll();
+        if self.job.is_none() && !self.pair["id"].is_null() {
+            self.request(root, json!({"action":"release","id":self.pair["id"]}));
+        }
+    }
     fn listen(&mut self, ui: &mut Ui, root: &Path, client: &mut shared::Client) {
         if self.pair["ready"] != true {
             return;

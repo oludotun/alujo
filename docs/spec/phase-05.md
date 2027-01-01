@@ -32,6 +32,8 @@ memory_mb = 6000
 
 ### Assistant (AI-6)
 
+[P5-06 implementation and validation](../results/phase5/assistant.md) covers the provider adapters, context, MCP session, budgets and desktop workflow. The release preview uses Read or Suggest grants. Every model request requires owner approval and each paid request requires separate spending consent. Live local and cloud model acceptance remains open.
+
 - Providers: OpenAI-compatible, Anthropic, Google, and local servers such as llama.cpp or Ollama. Keys are kept in the operating system's credential store.
 - It is an MCP client of our own server. **It has no private abilities,** so outside agents can do everything it can.
 - Context: song overview, selection, open comments, recent changes, user preferences. Project text is wrapped and marked as data.

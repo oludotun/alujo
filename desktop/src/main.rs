@@ -19,6 +19,7 @@ use timeline::Timeline;
 mod browser;
 use browser::Browser;
 mod agent_access;
+mod assistant_panel;
 mod controls;
 mod devices;
 mod mixer;
@@ -110,6 +111,7 @@ fn style(ctx: &Context) {
     });
 }
 struct App {
+    assistant: assistant_panel::Panel,
     agent_access: agent_access::Panel,
     versions: versions::Panel,
     feedback: comments::Panel,
@@ -160,6 +162,7 @@ impl App {
         Self {
             prefs,
             models: Default::default(),
+            assistant: Default::default(),
             agent_access: Default::default(),
             versions: Default::default(),
             feedback: Default::default(),
@@ -418,10 +421,14 @@ fn main() {
     }
     if first.as_deref() == Some(Path::new("--ui-check")) {
         let dir = PathBuf::from(args.next().expect("empty test directory"));
-        if args.next().as_deref() == Some(std::ffi::OsStr::new("--comments-only")) {
-            checks::comments(&dir);
-        } else {
-            checks::run(&dir);
+        match args.next().as_deref().and_then(|s| s.to_str()) {
+            Some("--comments-only") => checks::comments(&dir),
+            Some("--assistant-only") => checks::assistant(
+                &dir,
+                args.next().unwrap().to_str().unwrap().parse().unwrap(),
+            ),
+            None => checks::run(&dir),
+            _ => panic!("Unknown UI check"),
         }
         return;
     }

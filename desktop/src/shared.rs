@@ -26,6 +26,31 @@ mod wire;
 pub fn version_request(root: &Path, params: Value) -> Result<Value> {
     Session::open(root)?.call("versions", params)
 }
+/// Per-task assistant connection. The project token is never installed in
+/// the process environment or put in a provider request.
+pub struct AssistantEndpoint {
+    session: Session,
+    token: String,
+}
+impl AssistantEndpoint {
+    pub fn open(root: &Path, token: String) -> Result<Self> {
+        Ok(Self {
+            session: Session::open(root)?,
+            token,
+        })
+    }
+}
+impl alujo_cli::mcp::Endpoint for AssistantEndpoint {
+    fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+        self.session.call(
+            "agent.mcp",
+            json!({"token":self.token,"name":name,"args":args}),
+        )
+    }
+}
+pub fn approve_proposal(root: &Path, id: &str) -> Result<Value> {
+    Session::open(root)?.call("review.approve", json!({"id":id}))
+}
 pub use client::Client;
 use wire::Session;
 fn error(msg: &str) -> Error {

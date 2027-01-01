@@ -252,6 +252,64 @@ enum Session {
     Ready,
 }
 
+/// In-process MCP client for the desktop. Use the same negotiation, schema
+/// checks, trust labels and dispatch as the external stdio transport.
+pub struct Client<E> {
+    connection: E,
+    state: Session,
+    sequence: u64,
+}
+impl<E: Endpoint> Client<E> {
+    pub fn connect(connection: E) -> Result<Self> {
+        let mut client = Self {
+            connection,
+            state: Session::New,
+            sequence: 0,
+        };
+        client.request(
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","capabilities":{},
+            "clientInfo":{"name":"alujo-assistant","version":env!("CARGO_PKG_VERSION")}}),
+        )?;
+        handle(
+            &mut client.connection,
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            &mut client.state,
+        );
+        Ok(client)
+    }
+    fn request(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.sequence += 1;
+        let mut reply = handle(
+            &mut self.connection,
+            json!({"jsonrpc":"2.0","method":method,
+            "id":self.sequence,"params":params}),
+            &mut self.state,
+        )
+        .unwrap_or_default();
+        if reply["id"] != self.sequence || reply.get("result").is_none() {
+            return Err(Error::new(
+                "E_PROTOCOL",
+                "assistant",
+                "MCP request rejected",
+            ));
+        }
+        Ok(reply["result"].take())
+    }
+    pub fn catalogue(&mut self) -> Result<Value> {
+        self.request("tools/list", json!({}))
+    }
+    pub fn call(&mut self, name: &str, args: Value) -> Result<Value> {
+        let reply = self.request("tools/call", json!({"name":name,"arguments":args}))?;
+        let value: Value =
+            serde_json::from_str(reply["content"][0]["text"].as_str().unwrap_or(""))?;
+        if reply["isError"] == true {
+            return Err(serde_json::from_value(value)?);
+        }
+        Ok(value)
+    }
+}
+
 fn handle(connection: &mut impl Endpoint, msg: Value, session: &mut Session) -> Option<Value> {
     let id = &msg["id"];
     if msg["jsonrpc"] != "2.0"

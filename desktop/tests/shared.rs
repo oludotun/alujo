@@ -555,3 +555,246 @@ fn comments_replicate_even_when_the_audio_hash_stays_the_same() {
     assert!(reopen(&root).project.pins["cmt_review"].resolved);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn assistant_consent_limits_revocation_and_stale_review() {
+    use alujo_desktop::assistant::*;
+    let root = fixture("assistant");
+    let mut client = join(&root);
+    let task = Task {
+        service: Service {
+            model: "fixture".into(),
+            provider: Provider::OpenAi,
+            host: "fixture.invalid".into(),
+            ..Default::default()
+        },
+        budget: Budget {
+            rate: 1_000_000,
+            micros: 200_000,
+            ..Default::default()
+        },
+        question: "Inspect levels".into(),
+        context: json!({}),
+        revision: 0,
+        read_only: false,
+    };
+    let launch = |t: Task| start(root.clone(), t).unwrap();
+    let next = |job: &Job| job.events.recv_timeout(Duration::from_secs(12)).unwrap();
+    let stop = |job: &Job, reason: &str| {
+        let Event::End(message) = next(job) else {
+            panic!("Unexpected dispatch")
+        };
+        assert!(message.to_lowercase().contains(reason), "{message}");
+        let list = manage(&root, "list", None).unwrap();
+        assert_eq!(list["grants"], json!([]));
+        assert_eq!(list["pending"], json!({}));
+    };
+    let mut low = task.clone();
+    low.budget.tokens = 12;
+    stop(&launch(low), "token budget");
+    let mut cheap = task.clone();
+    cheap.budget.micros = 1;
+    stop(&launch(cheap), "spending budget");
+    for (transfer, spend) in [(false, true), (true, false)] {
+        let job = launch(task.clone());
+        let Event::Request(offer) = next(&job) else {
+            panic!()
+        };
+        assert!(offer.micros > 0);
+        offer.reply.send(Consent { transfer, spend }).unwrap();
+        stop(&job, "declined");
+    }
+    let mut read = task.clone();
+    read.read_only = true;
+    let job = launch(read);
+    let Event::Request(offer) = next(&job) else {
+        panic!()
+    };
+    let body: Value = serde_json::from_str(&offer.body).unwrap();
+    let input: Value =
+        serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+    assert!(
+        input["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|t| t["name"] != "apply")
+    );
+    job.cancel();
+    stop(&job, "cancelled");
+    let job = launch(task.clone());
+    let Event::Request(offer) = next(&job) else {
+        panic!()
+    };
+    let list = manage(&root, "list", None).unwrap();
+    manage(&root, "revoke", list["grants"][0]["id"].as_str()).unwrap();
+    offer
+        .reply
+        .send(Consent {
+            transfer: true,
+            spend: true,
+        })
+        .unwrap();
+    stop(&job, "revoked");
+    let job = launch(task);
+    let Event::Request(offer) = next(&job) else {
+        panic!()
+    };
+    client.edit(vec![
+        json!({"op":"track.update","id":"trk_l","value":{"pan":0.4}}),
+    ]);
+    wait(&mut client, |c| c.revision == 1);
+    offer
+        .reply
+        .send(Consent {
+            transfer: true,
+            spend: true,
+        })
+        .unwrap();
+    stop(&job, "changed");
+    drop(client);
+    assert_eq!(reopen(&root).revision(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn proposal_comparison_is_read_only_and_bound_to_reviewed_revision() {
+    use alujo_desktop::shared::{AssistantEndpoint, approve_proposal, version_request};
+    let root = std::env::temp_dir().join(format!("alujo-compare-{}", getrandom::u64().unwrap()));
+    let song = alujo_studio::song::generate(84, 2, 1, 48000).unwrap();
+    let track = song.tracks.keys().next().unwrap().clone();
+    drop(Store::create(&root, song).unwrap());
+    let mut client = join(&root);
+    let grant = manage(&root, "issue", Some("suggest")).unwrap();
+    let endpoint =
+        AssistantEndpoint::open(&root, grant["token"].as_str().unwrap().to_owned()).unwrap();
+    let mut mcp = alujo_cli::mcp::Client::connect(endpoint).unwrap();
+    let pending = mcp
+        .call(
+            "apply",
+            json!({"ops":[{"op":"track.update","id":track,"value":{"pan":0.6}}]}),
+        )
+        .unwrap();
+    let pid = pending["proposal"].as_str().unwrap();
+    let prepare = |base| {
+        version_request(
+            &root,
+            json!({"action":"prepare","kind":"proposal","name":pid,"base":base}),
+        )
+    };
+    let pair = prepare(0).unwrap();
+    let start = Instant::now();
+    loop {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(40));
+        let info =
+            version_request(&root, json!({"action":"poll","id":pair["id"],"base":0})).unwrap();
+        if info["ready"] == true {
+            assert!(info["difference_lu"].as_f64().unwrap() <= 0.1);
+            break;
+        }
+    }
+    assert_eq!(mcp.call("overview", json!({})).unwrap()["revision"], 0);
+    client.edit(vec![
+        json!({"op":"track.update","id":track,"value":{"pan":-0.4}}),
+    ]);
+    wait(&mut client, |c| c.revision == 1);
+    assert!(prepare(1).is_err());
+    assert!(approve_proposal(&root, pid).is_err());
+    manage(&root, "revoke", grant["id"].as_str()).unwrap();
+    drop(mcp);
+    drop(client);
+    assert_eq!(reopen(&root).revision(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn local_tool_loop_enforces_batch_limit_read_only_and_denied_tools() {
+    use alujo_desktop::assistant::*;
+    use std::{io::Read, net::TcpListener};
+    let root = fixture("assistant-loop");
+    let client = join(&root);
+    for (tool, read_only, reason) in [
+        ("apply", false, "Batch budget"),
+        ("apply", true, "unavailable"),
+        ("review.approve", false, "unavailable"),
+        ("render", false, "unavailable"),
+    ] {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            let mut reader = BufReader::new(&socket);
+            let mut len = 0;
+            loop {
+                let mut header = String::new();
+                assert!(reader.read_line(&mut header).unwrap() > 0);
+                if header == "\r\n" {
+                    break;
+                }
+                if let Some(n) = header.to_lowercase().strip_prefix("content-length:") {
+                    len = n.trim().parse::<usize>().unwrap();
+                }
+            }
+            assert!((1..100000).contains(&len));
+            let mut buf = vec![0; len];
+            reader.read_exact(&mut buf).unwrap();
+            assert!(serde_json::from_slice::<Value>(&buf).is_ok());
+            let action = json!({"message":"Sample","tool":tool,"arguments":{"ops":[{"op":"track.update","id":"trk_l","value":{"pan":0.5}}]}});
+            let reply = json!({"choices":[{"message":{"content":action.to_string()}}]}).to_string();
+            write!(socket,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",reply.len(),reply).unwrap();
+        });
+        let task = Task {
+            service: Service {
+                model: "fixture".into(),
+                port,
+                ..Default::default()
+            },
+            question: "Inspect".into(),
+            context: json!({}),
+            revision: 0,
+            read_only,
+            budget: Budget {
+                batches: 1,
+                ..Default::default()
+            },
+        };
+        let job = start(root.clone(), task).unwrap();
+        let mut dispatched = false;
+        let mut reviewed = false;
+        loop {
+            match job.events.recv_timeout(Duration::from_secs(15)).unwrap() {
+                Event::Request(offer) => {
+                    assert!(!dispatched);
+                    dispatched = true;
+                    offer
+                        .reply
+                        .send(Consent {
+                            transfer: true,
+                            spend: false,
+                        })
+                        .unwrap();
+                }
+                Event::Review(card) => {
+                    assert!(!read_only && tool == "apply");
+                    reviewed = true;
+                    card.reply.send(Decision::Reject).unwrap();
+                }
+                Event::End(msg) => {
+                    assert!(msg.contains(reason), "{msg}");
+                    break;
+                }
+                _ => (),
+            }
+        }
+        assert_eq!(reviewed, tool == "apply" && !read_only);
+        assert!(dispatched);
+        server.join().unwrap();
+    }
+    drop(client);
+    assert_eq!(reopen(&root).revision(), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}

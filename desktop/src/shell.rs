@@ -76,6 +76,10 @@ impl App {
                     self.media.open = true;
                     ui.close();
                 }
+                if ui.button("AI assistant…").clicked() {
+                    self.assistant.open = true;
+                    ui.close();
+                }
                 if ui.button("Comments…").clicked() {
                     self.open_comments();
                     ui.close();
@@ -590,6 +594,7 @@ impl App {
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
         self.agent_access.show(ctx, &self.root, &mut self.client);
+        self.assistant_dialog(ctx);
         self.comment_dialog(ctx);
         self.versions.show(
             ctx,

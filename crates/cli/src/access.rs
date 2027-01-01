@@ -314,6 +314,34 @@ pub fn bridge(
     }
 }
 
+/// Audition the exact current Suggest proposal without consuming it or
+/// accepting replacement operations from a UI or model.
+pub fn proposal_pair(
+    main: &mut Store,
+    id: &str,
+) -> Result<(alujo_studio::model::Project, alujo_studio::model::Project)> {
+    check_project(&main.root)?;
+    let vault = Vault::open(&main.root)?;
+    let p = vault.pending(id, &main.entries[0].checksum)?;
+    if p.level != Level::Suggest
+        || p.revision != main.revision()
+        || p.head != main.entries.last().unwrap().checksum
+    {
+        return Err(denied("Proposal is stale or unavailable for comparison"));
+    }
+    let preview = main.apply(p.batch.clone(), true)?;
+    if preview["project_hash"] != p.expected || preview["diff"] != p.diff {
+        return Err(denied("The proposed change no longer matches"));
+    }
+    let mut doc = json!(main.project);
+    for change in serde_json::from_value::<Vec<alujo_studio::ops::Change>>(p.diff.clone())? {
+        change.apply(&mut doc)?;
+    }
+    let after: alujo_studio::model::Project = serde_json::from_value(doc)?;
+    after.validate()?;
+    Ok((main.project.clone(), after))
+}
+
 /// Trusted local control only. An approval takes an ID, never replacement operations.
 pub fn approve(main: &mut Store, id: &str) -> Result<Value> {
     let mut vault = Vault::open(&main.root)?;

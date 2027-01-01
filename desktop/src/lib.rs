@@ -1,4 +1,5 @@
 #![deny(unsafe_code)]
+pub mod assistant;
 pub mod gpu;
 pub mod live;
 pub mod piano;

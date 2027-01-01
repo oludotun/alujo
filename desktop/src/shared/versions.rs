@@ -51,7 +51,11 @@ impl SessionState {
                     "A comparison is still rendering",
                 ));
             }
-            let (a, b) = versions::pair(s, &args)?;
+            let (a, b) = if args["kind"] == "proposal" {
+                access::proposal_pair(s, args["name"].as_str().unwrap_or_default())?
+            } else {
+                versions::pair(s, &args)?
+            };
             let root = s.root.clone();
             self.blind = args["blind"] == true;
             self.swapped = self.blind

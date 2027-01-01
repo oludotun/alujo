@@ -28,7 +28,7 @@ const LEVELS: [(&str, &str); 4] = [
 ];
 
 /// JSON quotes control characters. Display directional overrides explicitly too.
-fn display(data: &Value) -> String {
+pub(super) fn display(data: &Value) -> String {
     let mut text = String::new();
     for ch in serde_json::to_string_pretty(data).unwrap().chars() {
         if matches!(ch,'\u{061c}'|'\u{200b}'..='\u{200f}'|'\u{2028}'..='\u{202e}'|'\u{2066}'..='\u{2069}')

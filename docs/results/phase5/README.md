@@ -1,5 +1,7 @@
 # Phase 5A · Local model worker
 
+[P5-06 AI assistant](assistant.md) covers provider setup, project context, per-request consent, edit review and budget limits.
+
 [P5-05 contextual comments](comments.md) covers pinning feedback, navigating to an edited target and recovering a detached comment.
 
 [P5-04 branches and mixer snapshots](versions.md) covers merging, blind A/B listening and selective mixer recall.

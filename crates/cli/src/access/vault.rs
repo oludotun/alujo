@@ -128,11 +128,11 @@ impl Vault {
         Ok(id)
     }
 
-    pub fn consume(&mut self, id: &str, genesis: &str) -> Result<Proposal> {
+    pub fn pending(&self, id: &str, genesis: &str) -> Result<&Proposal> {
         let p = self
             .records
             .pending
-            .remove(id)
+            .get(id)
             .ok_or_else(|| denied("Unknown or resolved proposal"))?;
         if !self
             .records
@@ -142,6 +142,12 @@ impl Vault {
         {
             return Err(denied("The grant is no longer valid"));
         }
+        Ok(p)
+    }
+
+    pub fn consume(&mut self, id: &str, genesis: &str) -> Result<Proposal> {
+        self.pending(id, genesis)?;
+        let p = self.records.pending.remove(id).unwrap();
         // An interrupted approval can be proposed again, never replayed blindly.
         self.save()?;
         Ok(p)

@@ -16,6 +16,8 @@ Select a clip and open **Project files → Trace selected clip** to inspect its 
 
 Open **Branches and mixer snapshots** in the project menu to fork a song, review a merge, compare two renders at matched loudness, or recall a subset of mixer controls. See [the P5-04 guide](../docs/results/phase5/versions.md).
 
+Open **AI assistant** from the project menu. Choose a local or cloud model and set a task budget. **Review request** shows the destination and outgoing context. **Send this request** permits one transfer. Suggested edits have a separate review card with synchronized before/after listening and accept, reject and undo controls. See [the P5-06 guide](../docs/results/phase5/assistant.md).
+
 Use **Comments** in the project menu or playlist to pin feedback to a bar, the selected track or a single piano-roll note. **Go to** finds its current location. **Detached** keeps feedback whose target was removed. See [the P5-05 guide](../docs/results/phase5/comments.md).
 
 ## Run from a checkout
