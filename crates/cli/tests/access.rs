@@ -497,3 +497,34 @@ fn project_text_cannot_delegate_approval_even_to_direct_clients() {
     assert_eq!(writer.edit("second request")["committed"], false);
     assert_eq!(direct.revision(), 1);
 }
+
+#[test]
+fn agent_handoff_creates_a_separate_reviewable_branch() {
+    let f = Fixture::new(Project::default());
+    let grant = f.issue("branch");
+    assert_eq!(f.start(&grant).edit("private")["revision"], 1);
+    let run = |args: &[&str]| {
+        let output = f
+            .cmd()
+            .arg("branch")
+            .arg(f.0.join("song"))
+            .args(args)
+            .arg("--json")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let state = run(&["adopt", "AI", "--agent", id(&grant)]);
+    assert_eq!(state["active"], "AI");
+    assert_eq!(state["branches"]["main"], 0);
+    run(&["switch", "main"]);
+    assert_eq!(run(&["review", "AI"])["unresolved"], 0);
+    run(&["merge", "AI"]);
+    let s = Store::open(&f.0.join("song"), true).unwrap();
+    assert_eq!(s.project.name, "private");
+}

@@ -9,5 +9,6 @@ pub mod credentials;
 pub mod export;
 pub mod inspect;
 pub mod production;
+pub mod versions;
 #[cfg(test)]
 mod workflows;

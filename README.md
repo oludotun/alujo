@@ -14,7 +14,7 @@ The [Phase 3 desktop preview](desktop/README.md#record-standalone-audio-phase-3-
 
 The [Phase 4 desktop preview](desktop/README.md#use-a-third-party-effect) hosts compatible CLAP and Windows VST3 effects and instruments in isolated processes. It supports automation, presets, channel routing, printing and verified export with frozen plugin audio. See the [offline checks and remaining gates](docs/results/phase4/printing.md).
 
-The [Phase 5A preview](docs/results/phase5/README.md) adds a local worker queue and a **Model manager** in the project menu. The built-in test worker uses synthetic inputs and runs offline. The project menu also includes [Agent access and approvals](docs/results/phase5/access.md) for project tokens, proposal review and revocation. [Audio provenance and C2PA](docs/results/phase5/provenance.md) covers tracing clips and signing audio exports.
+The [Phase 5A preview](docs/results/phase5/README.md) adds a local worker queue and a **Model manager** in the project menu. The built-in test worker uses synthetic inputs and runs offline. The project menu also includes [Agent access and approvals](docs/results/phase5/access.md) for project tokens, proposal review and revocation. [Audio provenance and C2PA](docs/results/phase5/provenance.md) covers tracing clips and signing audio exports. [Branches and mixer snapshots](docs/results/phase5/versions.md) lets you audition alternatives at matched loudness and merge selected changes.
 
 ## Compare the earlier UI prototypes
 

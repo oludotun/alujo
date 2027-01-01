@@ -453,6 +453,7 @@ fn bridge_cannot_self_approve_or_reuse_revoked_access() {
     let id = res["result"]["proposal"].as_str().unwrap();
     for method in [
         "review.approve",
+        "versions",
         "agent.mcp",
         "agent.bridge",
         "import",
@@ -476,5 +477,62 @@ fn bridge_cannot_self_approve_or_reuse_revoked_access() {
     assert!(agent.wait().unwrap().success());
     drop(ui);
     assert_eq!(reopen(&root).revision(), 1);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn version_session_prepares_blind_pair_without_opening_output() {
+    use alujo_desktop::shared::version_request;
+    let root = std::env::temp_dir().join(format!("alujo-p5-{}", getrandom::u64().unwrap()));
+    let project = alujo_studio::song::generate(84, 2, 1, 48000).unwrap();
+    let track = project.tracks.keys().next().unwrap().clone();
+    drop(Store::create(&root, project).unwrap());
+    let mut client = join(&root);
+    let request = |args| version_request(&root, args).unwrap();
+    let state = request(json!({"action":"branch.create","name":"First","base":0}));
+    assert_eq!(state["branches"]["First"], 0);
+    wait(&mut client, |c| c.revision == 1);
+    client.edit(vec![
+        json!({"op":"track.update","id":track,"value":{"gain_db":-6.}}),
+    ]);
+    wait(&mut client, |c| c.revision == 2 && c.pending == 0);
+    assert!(
+        version_request(
+            &root,
+            json!({"action":"branch.switch","name":"First","base":1})
+        )
+        .is_err()
+    );
+    let job =
+        request(json!({"action":"prepare","name":"First","kind":"branch","blind":true,"base":2}));
+    let id = &job["id"];
+    let start = Instant::now();
+    let info = loop {
+        assert!(start.elapsed() < Duration::from_secs(30));
+        thread::sleep(Duration::from_millis(50));
+        let poll = request(json!({"action":"poll","id":id,"base":2}));
+        if poll["ready"] == true {
+            break poll;
+        }
+    };
+    assert!(info["difference_lu"].as_f64().unwrap() <= 0.1);
+    assert!(info["swapped"].is_null() && info["measurement"].is_null());
+    let reveal = request(json!({"action":"reveal","id":id,"base":2}));
+    assert!(reveal["swapped"].is_boolean());
+    assert_eq!(reveal["measurement"]["rate"], 48000);
+    request(json!({"action":"release","id":id}));
+    request(json!({"action":"branch.switch","name":"First","base":2}));
+    wait(&mut client, |c| c.revision == 3);
+    assert_eq!(client.branch, "First");
+    assert_eq!(
+        client.project.hash(),
+        alujo_studio::song::generate(84, 2, 1, 48000)
+            .unwrap()
+            .hash()
+    );
+    drop(client);
+    let s = reopen(&root);
+    assert_eq!(alujo_studio::versions::list(&s).unwrap()["active"], "First");
+    drop(s);
     std::fs::remove_dir_all(root).unwrap();
 }

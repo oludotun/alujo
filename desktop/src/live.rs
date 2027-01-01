@@ -45,7 +45,9 @@ fn audit(f: impl FnOnce()) -> u64 {
     }
 }
 
+type Pair = Arc<alujo_studio::versions::Comparison>;
 enum Request {
+    Compare(Pair, bool),
     #[cfg(test)]
     Stall(Duration, mpsc::Sender<usize>),
     Project(Arc<Project>, PathBuf, Instant, usize),
@@ -88,6 +90,10 @@ impl Live {
         let _ = self
             .tx
             .send(Request::Project(p, root.into(), submitted, self.revision));
+        self.feeder.unpark();
+    }
+    pub(crate) fn compare(&mut self, pair: Pair, b: bool) {
+        let _ = self.tx.send(Request::Compare(pair, b));
         self.feeder.unpark();
     }
     pub fn command(&mut self, cmd: Value) {
@@ -327,6 +333,21 @@ impl Feeder {
                 self.dirty = self.playing;
                 return Ok(());
             }
+            Request::Compare(pair, b) => {
+                if self.playing {
+                    return Err("Stop song playback before comparing".into());
+                }
+                if let Some(voice) = &mut self.preview
+                    && voice.select(&pair, b)
+                {
+                    return Ok(());
+                }
+                self.auditions.cancel();
+                self.locate(self.tick);
+                self.open()?;
+                self.preview = Some(Preview::comparison(pair, self.rate(), b));
+                return Ok(());
+            }
             Request::Command(v) => v,
         };
         let tick = cmd["tick"].as_i64().unwrap_or(self.tick);
@@ -343,6 +364,9 @@ impl Feeder {
         match op {
             "prepare_edit" => (),
             "play" => {
+                if self.preview.as_ref().is_some_and(Preview::is_pair) {
+                    self.preview = None
+                }
                 self.playing = true;
                 self.count = true;
                 self.locate(tick)
@@ -399,7 +423,8 @@ impl Feeder {
                 }
                 self.devices = Arc::new(output::names(cmd["asio"] == true));
             }
-            "preview_stop" | "stop_preview" => {
+            "compare_stop" if !self.preview.as_ref().is_some_and(Preview::is_pair) => (),
+            "compare_stop" | "preview_stop" | "stop_preview" => {
                 self.preview = None;
                 self.auditions.cancel();
                 if !self.playing {

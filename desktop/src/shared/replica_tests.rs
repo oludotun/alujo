@@ -4,6 +4,7 @@ use alujo_studio::model::Track;
 fn batch(revision: u64, old: i64, new: i64, hash: Option<String>) -> Delta {
     Delta {
         history: History {
+            branch: None,
             revision,
             author: "agent".into(),
             title: "Track level".into(),

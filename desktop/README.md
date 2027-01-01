@@ -14,6 +14,8 @@ The built-in CPU test produces synthetic bytes. It reads no project audio, downl
 
 Select a clip and open **Project files → Trace selected clip** to inspect its sources. **Export song** writes an origin record next to each audio file. See [the P5-03 guide](../docs/results/phase5/provenance.md) for optional C2PA signing.
 
+Open **Branches and mixer snapshots** in the project menu to fork a song, review a merge, compare two renders at matched loudness, or recall a subset of mixer controls. See [the P5-04 guide](../docs/results/phase5/versions.md).
+
 ## Run from a checkout
 
 Use the repository's Rust toolchain. Linux needs ALSA, udev, Wayland and X11 development headers. The [desktop workflow](../.github/workflows/desktop.yml) lists the packages. The separate workspace keeps graphics and device libraries out of standalone builds.

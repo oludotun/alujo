@@ -278,15 +278,13 @@ impl Store {
         json!({"revision":self.revision(),"project_hash":self.project.hash(),"warnings":self.warnings})
     }
     pub fn check_assets(&self) -> Result<()> {
+        self.check_project_assets(&self.project)
+    }
+    pub fn check_project_assets(&self, project: &Project) -> Result<()> {
         // An audible later freeze can hide damaged earlier prints and state.
         // Verify the entire saved device library without loading any plugin.
         let mut seen = std::collections::BTreeSet::new();
-        for d in self
-            .project
-            .devices
-            .values()
-            .chain(self.project.presets.values())
-        {
+        for d in project.devices.values().chain(project.presets.values()) {
             for (kind, key, limit) in [
                 (
                     "plugin",
@@ -329,7 +327,7 @@ impl Store {
                 }
             }
         }
-        for (id, asset) in &self.project.assets {
+        for (id, asset) in &project.assets {
             let path = self.root.join("assets").join(format!("{id}.wav"));
             if !path.is_file() {
                 return Err(Error::new("E_ASSET_MISSING", "assets", id));
@@ -524,10 +522,83 @@ impl Store {
                 .push(format!("Committed, snapshot pending: {e}"));
         }
     }
+    /// Read a historical revision without publishing a checkpoint or moving the cursor.
+    pub fn project_at(&self, revision: u64) -> Result<Project> {
+        self.active()?;
+        if revision > self.revision() {
+            return Err(verification("revision", "Missing project revision"));
+        }
+        if revision == self.revision() {
+            return Ok(self.project.clone());
+        }
+        let mut doc = json!(self.project);
+        for e in self.entries[revision as usize + 1..].iter().rev() {
+            for change in e.changes.iter().rev() {
+                change.reverse().apply(&mut doc)?;
+            }
+        }
+        let p: Project = serde_json::from_value(doc)?;
+        p.validate()?;
+        if p.hash() != self.entries[revision as usize].hash {
+            return Err(verification("revision", "Project history mismatch"));
+        }
+        Ok(p)
+    }
+    /// Owner-only journal transition. These operations are never dispatched by apply.
+    pub fn commit_version(&mut self, base: u64, p: Project, op: Value) -> Result<Value> {
+        self.active()?;
+        if base != self.revision() {
+            return Err(Error::new(
+                "E_CONFLICT",
+                "base",
+                "The project changed. Refresh versions.",
+            ));
+        }
+        p.validate()?;
+        let changes = ops::diff(&json!(self.project), &json!(p));
+        self.finish(
+            p,
+            Entry {
+                revision: base + 1,
+                base,
+                author: "owner".into(),
+                ops: vec![op],
+                changes,
+                undo_of: None,
+                previous: String::new(),
+                checksum: String::new(),
+                hash: String::new(),
+            },
+            false,
+            false,
+            None,
+        )
+    }
+    // Navigation has a physical predecessor in the journal and a logical
+    // predecessor on the active branch. Only the latter is part of its undo stack.
+    fn lineage(&self, after: u64) -> impl Iterator<Item = &Entry> {
+        let mut cursor = self.revision();
+        std::iter::from_fn(move || {
+            while cursor > after {
+                let e = &self.entries[cursor as usize];
+                let op = e.ops.first().unwrap_or(&Value::Null);
+                cursor -= 1;
+                match op["op"].as_str() {
+                    Some("branch.adopt") => cursor = 0,
+                    Some("branch.switch") => {
+                        cursor = op["parent"].as_u64().unwrap_or(0).min(cursor)
+                    }
+                    Some("branch.create" | "branch.discard" | "mixer.save" | "mixer.delete") => (),
+                    _ => return Some(e),
+                }
+            }
+            None
+        })
+    }
     fn history(&self, op: &Value, author: &str) -> Result<(u64, Vec<Change>)> {
         let redo = op["op"] == "history.redo";
         let mut undone = std::collections::BTreeSet::new();
-        for e in self.entries.iter().rev().filter(|e| e.revision != 0) {
+        for e in self.lineage(0) {
             if undone.contains(&e.revision) {
                 continue;
             }
@@ -601,6 +672,18 @@ impl Store {
             .and_then(Value::as_str)
             .unwrap_or("local")
             .to_string();
+        if self.entries[base as usize + 1..].iter().any(|e| {
+            matches!(
+                e.ops.first().and_then(|o| o["op"].as_str()),
+                Some("branch.switch" | "branch.adopt")
+            )
+        }) {
+            return Err(Error::new(
+                "E_CONFLICT",
+                "base",
+                "The active branch changed. Refresh before editing.",
+            ));
+        }
         let mut undo_of = None;
         let mut since = base;
         let history = if ops.len() == 1
@@ -677,8 +760,8 @@ impl Store {
         // Canceled edit/undo pairs have no remaining write footprint. Keep an
         // undo of a pre-base edit visible and check its inverse normally.
         let mut canceled = std::collections::BTreeSet::new();
-        let later = &self.entries[since as usize + 1..];
-        for e in later.iter().rev() {
+        let later: Vec<_> = self.lineage(since).collect();
+        for e in &later {
             if !canceled.contains(&e.revision)
                 && let Some(id) = e.undo_of
                 && id > since
@@ -688,7 +771,11 @@ impl Store {
             }
         }
         let mut conflicts = vec![];
-        for e in later.iter().filter(|e| !canceled.contains(&e.revision)) {
+        for e in later
+            .iter()
+            .rev()
+            .filter(|e| !canceled.contains(&e.revision))
+        {
             for c in &e.changes {
                 if changes.iter().any(|k| k.overlaps(c))
                     || (undo_of.is_none() && ops.iter().any(|o| ops::reads(o, &c.path, &source)))

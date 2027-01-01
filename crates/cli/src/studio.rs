@@ -14,6 +14,10 @@ pub const USAGE: &str = "Alujo headless studio
   apply DIR BATCH.json|- [--dry-run]     overview DIR
   query DIR COLLECTION|JSON              history DIR
   undo|redo DIR [--batch REV] [--author NAME]
+  branch DIR list|create|switch|discard|review|merge NAME [--resolve ours|theirs|JSON] [--base REV]
+  branch DIR adopt NAME --agent GRANT_ID
+  snapshot DIR list|save|recall|delete NAME [--tracks IDS] [--fields CONTROLS] [--devices IDS]
+  compare DIR branch|merge|snapshot NAME [--resolve JSON]
   play DIR [--silent] [--check]
   render DIR [--range START:END] [--tracks ID,ID] [--quick] [-o FILE]
   export DIR [--master] [--stems] [--dry] [--through-master] [--verified]
@@ -74,8 +78,54 @@ fn flags(args: &[String], start: usize) -> Result<()> {
     }
     Ok(())
 }
+fn versions(args: &[String]) -> Result<Value> {
+    let mut store = Store::open(Path::new(required(args, 1)?), false)?;
+    let cmd = &args[0];
+    let sub = required(args, 2)?;
+    if sub == "list" && cmd != "compare" && args.len() == 3 {
+        return alujo_studio::versions::list(&store);
+    }
+    let prefix = if cmd == "snapshot" { "mixer" } else { "branch" };
+    let mut options = json!({"action":format!("{prefix}.{sub}"),"base":store.revision(),"name":required(args,3)?,"kind":sub});
+    let mut extra = args[4..].chunks_exact(2);
+    for pair in &mut extra {
+        let arg = &pair[1];
+        match pair[0].as_str() {
+            "--base" => {
+                options["base"] = json!(arg.parse::<u64>().map_err(|_| bad("Expected revision"))?)
+            }
+            "--agent" => options["agent"] = json!(arg),
+            "--resolve" => {
+                options["choices"] = match arg.as_str() {
+                    "ours" | "theirs" => json!({"*":arg}),
+                    _ => serde_json::from_str(arg)?,
+                }
+            }
+            "--tracks" | "--fields" | "--devices" if cmd == "snapshot" || sub == "snapshot" => {
+                options[&pair[0][2..]] = if arg == "none" && pair[0] == "--devices" && sub == "save"
+                {
+                    json!([])
+                } else {
+                    json!(arg.split(',').collect::<Vec<_>>())
+                };
+            }
+            _ => return Err(bad("Unknown version option")),
+        }
+    }
+    if !extra.remainder().is_empty() {
+        return Err(bad("Missing version option value"));
+    }
+    if cmd == "compare" {
+        let (a, b) = alujo_studio::versions::pair(&store, &options)?;
+        return Ok(alujo_studio::versions::compare(&store.root, &a, &b)?.report);
+    }
+    alujo_cli::access::owner_versions(&mut store, &options)
+}
 pub fn run(args: &[String]) -> Result<Value> {
     let cmd = required(args, 0)?;
+    if matches!(cmd, "branch" | "snapshot" | "compare") {
+        return versions(args);
+    }
     if cmd == "access" {
         return alujo_cli::access::command(&args[1..]);
     }

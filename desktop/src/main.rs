@@ -25,6 +25,7 @@ mod mixer;
 mod models;
 mod plugin_panel;
 mod shell;
+mod versions;
 use mixer::Mix;
 mod audio_edit;
 mod checks;
@@ -109,6 +110,7 @@ fn style(ctx: &Context) {
 }
 struct App {
     agent_access: agent_access::Panel,
+    versions: versions::Panel,
     models: models::Panel,
     plugins: plugin_panel::Panel,
     media: library::Media,
@@ -157,6 +159,7 @@ impl App {
             prefs,
             models: Default::default(),
             agent_access: Default::default(),
+            versions: Default::default(),
             plugins: plugin_panel::Panel::load(),
             media: Default::default(),
             audio_edit: Default::default(),

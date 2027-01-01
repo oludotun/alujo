@@ -296,6 +296,7 @@ fn worker(
 }
 
 pub struct Client {
+    pub branch: String,
     pub project: Arc<Project>,
     pub revision: u64,
     pub status: Value,
@@ -330,6 +331,7 @@ impl Client {
             meters,
             project: Arc::new(Project::default()),
             revision: 0,
+            branch: "main".into(),
             history: vec![],
             warnings: vec![],
             pid: 0,
@@ -354,6 +356,11 @@ impl Client {
                 } => {
                     self.project = project;
                     self.revision = revision;
+                    self.branch = history
+                        .iter()
+                        .rev()
+                        .find_map(|e| e.branch.clone())
+                        .unwrap_or_else(|| "main".into());
                     self.history = history;
                     self.warnings = warnings;
                     if self.pid != 0 && self.pid != pid {
@@ -370,6 +377,9 @@ impl Client {
                 } => {
                     self.project = project;
                     self.revision = revision;
+                    if let Some(n) = history.iter().rev().find_map(|e| e.branch.clone()) {
+                        self.branch = n;
+                    }
                     self.history.extend(history);
                 }
                 Event::Offline(e) => {

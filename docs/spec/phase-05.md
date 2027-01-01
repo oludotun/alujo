@@ -51,6 +51,8 @@ Always ask, at every level: deleting audio, downloading or installing, sending a
 
 ### Versions (AI-9, MX-10)
 
+[P5-04 implementation and validation](../results/phase5/versions.md) documents the journal, conflict choices, synchronized comparison and partial snapshot recall.
+
 - A branch is a named pointer into the log with its own continuation. Assets are shared.
 - **Merge** is three-way on entities and fields. Notes merge by ID, automation by time range. Conflicts are listed and can be heard either way.
 - **Comparison** plays both versions in sync, loudness-matched to within 0.1 LU, with a blind option.

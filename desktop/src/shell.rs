@@ -25,7 +25,25 @@ impl App {
                 .chars()
                 .take(if compact { 10 } else { 23 })
                 .collect::<String>();
+            let project = if self.client.branch == "main" {
+                project
+            } else {
+                let branch: String = self
+                    .client
+                    .branch
+                    .chars()
+                    .take(if compact { 8 } else { 14 })
+                    .collect();
+                format!(
+                    "{} · {branch}",
+                    project
+                        .chars()
+                        .take(if compact { 3 } else { 9 })
+                        .collect::<String>()
+                )
+            };
             ui.menu_button(format!("{project}   ⌄"), |ui| {
+                ui.weak(format!("Branch · {}", self.client.branch));
                 for id in [
                     "new",
                     "open",
@@ -56,6 +74,10 @@ impl App {
                 }
                 if ui.button("Project files…").clicked() {
                     self.media.open = true;
+                    ui.close();
+                }
+                if ui.button("Branches and mixer snapshots…").clicked() {
+                    self.versions.open = true;
                     ui.close();
                 }
                 if ui.button("Model manager…").clicked() {
@@ -564,6 +586,12 @@ impl App {
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
         self.agent_access.show(ctx, &self.root, &mut self.client);
+        self.versions.show(
+            ctx,
+            &self.root,
+            &mut self.client,
+            self.recorder.busy() || self.plugins.busy() || self.delivery.busy(),
+        );
         self.models.show(ctx, &self.client.status);
         self.delivery_dialogs(ctx);
         self.recording_dialog(ctx);

@@ -20,7 +20,12 @@ use std::{
 mod client;
 #[allow(unsafe_code)]
 mod levels;
+mod versions;
 mod wire;
+/// A separate owner connection keeps slow version queries off the UI thread.
+pub fn version_request(root: &Path, params: Value) -> Result<Value> {
+    Session::open(root)?.call("versions", params)
+}
 pub use client::Client;
 use wire::Session;
 fn error(msg: &str) -> Error {
@@ -29,6 +34,8 @@ fn error(msg: &str) -> Error {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct History {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     pub revision: u64,
     pub author: String,
     pub title: String,
@@ -44,6 +51,10 @@ impl From<&Entry> for History {
             title.push_str(&format!(" + {}", e.ops.len() - 1))
         }
         Self {
+            branch: match first["op"].as_str() {
+                Some("branch.switch" | "branch.adopt") => first["name"].as_str().map(str::to_owned),
+                _ => None,
+            },
             revision: e.revision,
             author: e.author.clone(),
             title,
@@ -182,6 +193,7 @@ pub fn serve(root: &Path) -> Result<()> {
     let listener = wire::listen(root)?;
     let mut levels = levels::Publisher::create(root);
     let mut live = crate::live::Live::new();
+    let mut versions = versions::SessionState::default();
     live.update(Arc::new(store.project.clone()), root);
     let (tx, rx) = mpsc::sync_channel::<wire::Request>(64);
     let peers = Arc::new(());
@@ -245,7 +257,9 @@ pub fn serve(root: &Path) -> Result<()> {
                 params.take()
             };
             let token = params["token"].as_str().unwrap_or_default();
-            let result = if name == "apply"
+            let result = if !bridge && name == "versions" {
+                versions.dispatch(&mut store, &mut live, args)
+            } else if name == "apply"
                 && last_update.elapsed() >= interval
                 && live.status()["playing"] == true
             {
@@ -293,6 +307,7 @@ pub fn serve(root: &Path) -> Result<()> {
                 )
             };
             if before != store.revision() {
+                versions.invalidate(&mut live);
                 received = r.received;
             }
             let _ = r.reply.send(result);

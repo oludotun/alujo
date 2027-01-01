@@ -74,6 +74,20 @@ fn check_project(root: &Path) -> Result<()> {
     Ok(())
 }
 
+/// Owner-only handoff. Never give the private journal the main writer lock.
+pub fn owner_versions(main: &mut Store, options: &Value) -> Result<Value> {
+    if options["action"] == "branch.adopt" {
+        let id = options["agent"]
+            .as_str()
+            .map(|s| s.strip_prefix("agent-").unwrap_or(s))
+            .filter(|s| s.len() == 24 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| denied("Expected a private branch grant ID"))?;
+        let fork = branch(main, id, false)?;
+        return alujo_studio::versions::adopt(main, options, &fork);
+    }
+    alujo_studio::versions::command(main, options)
+}
+
 fn branch(main: &Store, id: &str, create: bool) -> Result<Store> {
     let dir = main.root.join("branches");
     let path = dir.join(format!("agent-{id}"));

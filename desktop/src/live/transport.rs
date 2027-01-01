@@ -680,6 +680,9 @@ impl Auditions {
     }
 }
 pub struct Preview {
+    pair: Option<Pair>,
+    blend: f32,
+    target: f32,
     samples: Vec<Stereo>,
     position: f64,
     step: f64,
@@ -688,6 +691,9 @@ pub struct Preview {
 impl Preview {
     pub fn new(source: (u32, Vec<Stereo>), rate: u32, speed: f64) -> Self {
         Self {
+            pair: None,
+            blend: 0.,
+            target: 0.,
             samples: source.1,
             position: 0.,
             rate,
@@ -698,7 +704,50 @@ impl Preview {
         self.step *= self.rate as f64 / rate as f64;
         self.rate = rate;
     }
+    pub fn comparison(pair: Pair, rate: u32, b: bool) -> Self {
+        let target = if b { 1. } else { 0. };
+        Self {
+            blend: target,
+            target,
+            step: pair.rate as f64 / rate as f64,
+            rate,
+            position: 0.,
+            samples: vec![],
+            pair: Some(pair),
+        }
+    }
+    pub fn is_pair(&self) -> bool {
+        self.pair.is_some()
+    }
+    pub fn select(&mut self, pair: &Pair, b: bool) -> bool {
+        if !self.pair.as_ref().is_some_and(|old| Arc::ptr_eq(old, pair)) {
+            return false;
+        }
+        self.target = if b { 1. } else { 0. };
+        true
+    }
     pub fn overlay(&mut self, packet: &mut Packet) -> bool {
+        if let Some(pair) = &self.pair {
+            // One fractional clock drives both buffers, also when the driver
+            // resamples. A five millisecond ramp avoids a discontinuity.
+            let ramp = 200. / self.rate as f32;
+            for (i, dst) in packet.audio.iter_mut().enumerate() {
+                let j = self.position as usize;
+                if j >= pair.a.len() {
+                    return false;
+                }
+                let k = (j + 1).min(pair.a.len() - 1);
+                let f = self.position.fract() as f32;
+                self.blend += (self.target - self.blend).clamp(-ramp, ramp);
+                for (c, sample) in dst.iter_mut().enumerate() {
+                    let get = |v: &[Stereo]| v[j][c] + (v[k][c] - v[j][c]) * f;
+                    *sample += 0.5 * ((1. - self.blend) * get(&pair.a) + self.blend * get(&pair.b));
+                }
+                self.position += self.step;
+                packet.count = packet.count.max(i + 1);
+            }
+            return self.position < pair.a.len() as f64;
+        }
         for (i, dst) in packet.audio.iter_mut().enumerate() {
             let index = self.position as usize;
             let Some(a) = self.samples.get(index) else {
@@ -719,6 +768,38 @@ impl Preview {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn synchronized_comparison_changes_side_without_restarting_or_allocating() {
+        let samples: Vec<_> = (0..4096).map(|i| [i as f32 / 4096.; 2]).collect();
+        let pair = Arc::new(alujo_studio::versions::Comparison {
+            rate: 48000,
+            a: samples.clone(),
+            b: samples.iter().map(|x| [-x[0]; 2]).collect(),
+            report: Value::Null,
+        });
+        for rate in [48000, 96000] {
+            let mut voice = Preview::comparison(pair.clone(), rate, false);
+            let mut at = 0.;
+            for block in 0..9 {
+                if block == 2 {
+                    assert!(voice.select(&pair, true));
+                }
+                let mut packet = Packet::default();
+                assert_eq!(
+                    audit(|| {
+                        assert!(voice.overlay(&mut packet));
+                    }),
+                    0
+                );
+                for s in packet.audio {
+                    if block < 2 || block > 6 {
+                        assert_eq!(s[0], if block < 2 { at / 8192. } else { -at / 8192. });
+                    }
+                    at += 48000. / rate as f32;
+                }
+            }
+        }
+    }
     #[test]
     fn two_non_block_aligned_loops_chase_and_join_at_exact_sample() {
         let p = Arc::new(alujo_studio::song::generate(12, 2, 1, 48000).unwrap());

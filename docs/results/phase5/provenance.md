@@ -4,7 +4,7 @@
 
 Select a clip and open **Project files → Trace selected clip**. The list shows the source IDs, source types, declared models and original-recording status at the selected revision. For the full project graph, run `alujo provenance SONG --json` with the project directory in place of `SONG`.
 
-Alujo links clips to content and audio hashes. Splitting, unlinking, sampler reuse, freezing and printing retain those links. The `asset.derive` edit captures the parents of a bounce, resample, consolidation or audio merge before the source tracks are replaced. The history survives undo, redo and replay. Project branch merging is separate work in P5-04.
+Alujo links clips to content and audio hashes. Splitting, unlinking, sampler reuse, freezing and printing retain those links. The `asset.derive` edit captures the parents of a bounce, resample, consolidation or audio merge before the source tracks are replaced. The history survives undo, redo and replay. Project branch merging is covered in [P5-04](versions.md).
 
 An ordinary audio import counts as an original recording. To declare externally generated audio, the project owner can supply the model and licence at import time.
 
