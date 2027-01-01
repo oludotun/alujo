@@ -49,7 +49,7 @@ Omit `--resolve` when there are no conflicts. The values `ours` and `theirs` are
 - `branch SONG discard NAME` removes a named pointer. It preserves the journal and media. The current branch and `main` are protected.
 - `snapshot SONG list` lists pinned revisions. `snapshot SONG delete NAME` removes a pin.
 - `snapshot SONG save NAME --devices none` excludes devices. For recall, `--fields` accepts a comma-separated selection from `level`, `pan`, `mute`, `solo`, `sends`, `bypass`, `devices` and individual controls such as `param.attack`.
-- CLI comparisons report measurements without opening an audio device. Desktop comparison supports listening and blind labels. These owner actions are outside the agent tool set. The MCP expansion is scheduled for P5-07.
+- CLI comparisons report measurements without opening an audio device. Desktop comparison supports listening and blind labels. The [P5-07 tools](mcp.md) expose branch operations and read-only comparison reports. Mixer snapshot management and private branch adoption remain owner controls.
 
 ## How the checks work
 

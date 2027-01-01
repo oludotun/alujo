@@ -35,7 +35,18 @@ class Fixture(BaseHTTPRequestHandler):
         assert track.startswith("trk_")
         steps = data["steps"]
         assert len(steps) == self.server.turn
-        if not steps:
+        if self.server.workflow and len(steps) < 2:
+            names = {t["name"] for t in context["tools"]}
+            assert {"compare", "branch", "compose", "generate", "deconstruct", "comments"} <= names
+            if not steps:
+                result = {"message": "Prepare a short draft", "tool": "compose",
+                          "arguments": {"action": "start", "seed": 9, "bars": 1, "role": "keys"}}
+            else:
+                draft = steps[0]["result"]
+                assert draft["status"] == "complete" and draft["result"]["notes"] > 0
+                result = {"message": "Review the draft", "tool": "compose",
+                          "arguments": {"action": "submit", "job": draft["job"]}}
+        elif not steps:
             result = {"message": "Checking the selection", "plan": ["Check", "Propose"],
                       "tool": "query", "arguments": {"select": "tracks", "limit": 2}}
         elif len(steps) < 3:
@@ -62,13 +73,15 @@ def check(desktop, folder):
     env = dict(os.environ, ALUJO_HOME=str(folder / "settings"))
     env.pop("ALUJO_AGENT_TOKEN", None)
     with HTTPServer(("127.0.0.1", 0), Fixture) as server:
-        server.turn = 0
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
         try:
-            subprocess.run([desktop, "--ui-check", folder / "song", "--assistant-only",
-                            str(server.server_port)], check=True, cwd=desktop.parent, env=env, timeout=100)
-            assert server.turn == 4
+            for workflow in (False, True):
+                server.turn = 0
+                server.workflow = workflow
+                subprocess.run([desktop, "--ui-check", folder / f"song-{workflow}", "--assistant-only",
+                                str(server.server_port)], check=True, cwd=desktop.parent, env=env, timeout=100)
+                assert server.turn == 4
         finally:
             server.shutdown()
             thread.join()

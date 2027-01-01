@@ -394,7 +394,7 @@ impl alujo_cli::mcp::Endpoint for Session {
     }
 }
 
-/// The MCP surface stays restricted to the existing eight tools. Wire
+/// The MCP surface stays restricted to the shared tool catalogue. Wire
 /// methods such as file import and transport are never model-callable.
 pub fn mcp(root: &Path) -> Result<()> {
     alujo_cli::mcp::run_with(

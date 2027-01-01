@@ -73,6 +73,7 @@ fn tools() -> Value {
         json!({"search":{"type":"string"}}),
         &[],
     );
+    crate::workflows::catalogue(&mut tool);
     json!({"tools":list})
 }
 
@@ -511,7 +512,10 @@ mod tests {
         assert_eq!(responses[0]["error"]["code"], -32602);
         assert_eq!(responses[1]["result"]["protocolVersion"], "2025-11-25");
         assert_eq!(responses[2]["error"]["code"], -32002);
-        assert_eq!(responses[3]["result"]["tools"].as_array().unwrap().len(), 8);
+        assert_eq!(
+            responses[3]["result"]["tools"].as_array().unwrap().len(),
+            14
+        );
         assert_eq!(responses[4]["error"]["code"], -32600);
         assert_eq!(responses[5]["error"]["code"], -32601);
     }

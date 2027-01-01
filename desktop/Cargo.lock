@@ -208,6 +208,7 @@ name = "alujo-cli"
 version = "0.1.0"
 dependencies = [
  "alujo-ai",
+ "alujo-dsp",
  "alujo-kernel",
  "alujo-studio",
  "blake3",

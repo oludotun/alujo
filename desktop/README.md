@@ -18,6 +18,8 @@ Open **Branches and mixer snapshots** in the project menu to fork a song, review
 
 Open **AI assistant** from the project menu. Choose a local or cloud model and set a task budget. **Review request** shows the destination and outgoing context. **Send this request** permits one transfer. Suggested edits have a separate review card with synchronized before/after listening and accept, reject and undo controls. See [the P5-06 guide](../docs/results/phase5/assistant.md).
 
+The desktop engine and CLI expose the same [14 MCP tools](../docs/results/phase5/mcp.md). Agents can inspect branches and comments, request comparisons, draft notes or a rendered take, and analyze timing on authorized project audio.
+
 Use **Comments** in the project menu or playlist to pin feedback to a bar, the selected track or a single piano-roll note. **Go to** finds its current location. **Detached** keeps feedback whose target was removed. See [the P5-05 guide](../docs/results/phase5/comments.md).
 
 ## Run from a checkout

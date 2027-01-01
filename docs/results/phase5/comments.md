@@ -37,7 +37,7 @@ Save a batch like this as `feedback.json`, substitute IDs from the project and r
 ]
 ```
 
-See the [operation reference](../../spec/phase-01-ops-reference.md) for the other comment operations. Existing agent read and edit permissions apply. Comment text is untrusted project data. A suggestion still needs owner approval. A dedicated MCP comments tool is scheduled for P5-07.
+See the [operation reference](../../spec/phase-01-ops-reference.md) for the other comment operations. Existing agent read and edit permissions apply. Comment text is untrusted project data. A suggestion still needs owner approval. The [P5-07 comments tool](mcp.md) exposes pin listing and editing to authorized agents.
 
 ## Validation
 

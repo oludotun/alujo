@@ -221,6 +221,17 @@ pub fn command(s: &mut Store, options: &Value) -> Result<Value> {
     if action == "list" {
         return list(s);
     }
+    let (p, op) = prepare(s, options)?;
+    if action == "branch.review" {
+        return Ok(op);
+    }
+    commit(s, p, op)
+}
+
+/// Compute the exact journal operation and project without changing either
+/// branch. Agent review and owner commands share these checks.
+pub fn prepare(s: &Store, options: &Value) -> Result<(Project, Value)> {
+    let action = options["action"].as_str().unwrap_or_default();
     guard(s, options)?;
     let g = Graph::read(s)?;
     let n = name(&options["name"])?;
@@ -250,7 +261,7 @@ pub fn command(s: &mut Store, options: &Value) -> Result<Value> {
             let (merged, mut report) = g.merge(s, n, &options["choices"])?;
             if action == "branch.review" {
                 report["revision"] = json!(s.revision());
-                return Ok(report);
+                return Ok((p, report));
             }
             if report["unresolved"] != 0 {
                 return Err(conflict(&format!(
@@ -284,7 +295,9 @@ pub fn command(s: &mut Store, options: &Value) -> Result<Value> {
         }
         _ => return Err(bad("Unknown version operation")),
     }
-    commit(s, p, op)
+    validate(&p)?;
+    op["version"] = json!(1);
+    Ok((p, op))
 }
 
 pub fn pair(s: &Store, options: &Value) -> Result<(Project, Project)> {

@@ -51,6 +51,10 @@ memory_mb = 6000
 
 Always ask, at every level: deleting audio, downloading or installing, sending audio or project data to a network service, spending money, writing outside the project. Rules are enforced in the engine, not in the prompt. Tokens for outside MCP clients carry a level and can be revoked. P5-02 denies unavailable actions outright. Future provider, installation and spending tools must require separate explicit approval before dispatch.
 
+### MCP workflows (AI-9, AI-16)
+
+[P5-07 implementation and validation](../results/phase5/mcp.md) describes branch and comment operations, comparison reports, and the production job lifecycle. The initial native adapters support seeded editable drafts, rendered takes and local timing analysis. The later composition pipeline, generative models, separation and transcription retain their own acceptance checks.
+
 ### Versions (AI-9, MX-10)
 
 [P5-04 implementation and validation](../results/phase5/versions.md) documents the journal, conflict choices, synchronized comparison and partial snapshot recall.

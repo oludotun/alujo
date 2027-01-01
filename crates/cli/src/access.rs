@@ -1,4 +1,5 @@
 //! Agent-only dispatch. Local owner controls are deliberately absent from MCP.
+use crate::workflows::{self, Route};
 use alujo_studio::{
     Error, Result,
     store::{Store, atomic},
@@ -225,7 +226,12 @@ fn tool_inner(
     let mut vault = Vault::open(&main.root)?;
     let (grant, level) = vault.authenticate(token, &main.entries[0].checksum)?;
     crate::mcp::validate_tool(name, &args)?;
-    if matches!(name, "render" | "analyze") || level == Level::Branch {
+    let expanded = workflows::expanded(name);
+    let action = args["action"].as_str().unwrap_or_default();
+    if expanded && level == Level::Read && workflows::mutation(name, action) {
+        return Err(denied("Read access cannot submit edits"));
+    }
+    if expanded || matches!(name, "render" | "analyze") || level == Level::Branch {
         check_project(&main.root)?;
     }
     if name == "apply" && level == Level::Read {
@@ -237,6 +243,44 @@ fn tool_inner(
         &mut fork
     } else {
         main
+    };
+    let name = if expanded {
+        match workflows::route(s, &grant, name, args)? {
+            Route::Reply(mut result) => {
+                if level == Level::Branch {
+                    result["branch"] = json!(format!("agent-{grant}"))
+                }
+                return Ok(result);
+            }
+            Route::Edit(batch) => {
+                args = batch;
+                "apply"
+            }
+            Route::Review(batch) => {
+                let (project, op) = workflows::prepare(s, &batch)?;
+                if op["op"] == "branch.create" && level != Level::Suggest {
+                    return s.commit_as(s.revision(), project, op, &format!("agent:{grant}"));
+                }
+                let diff = json!(alujo_studio::ops::diff(&json!(s.project), &json!(project)));
+                let proposal = Proposal {
+                    grant,
+                    level,
+                    revision: s.revision(),
+                    head: s.entries.last().unwrap().checksum.clone(),
+                    reason: format!("Review {name} change"),
+                    batch: batch.clone(),
+                    diff: diff.clone(),
+                    expected: project.hash(),
+                };
+                let id = vault.propose(proposal)?;
+                return Ok(
+                    json!({"proposal":id,"status":"pending_approval","committed":false,
+                    "revision":s.revision(),"diff":diff,"batch":batch}),
+                );
+            }
+        }
+    } else {
+        name
     };
     if matches!(name, "apply" | "preview") {
         args["author"] = json!(format!("agent:{grant}"));
@@ -329,6 +373,10 @@ pub fn proposal_pair(
     {
         return Err(denied("Proposal is stale or unavailable for comparison"));
     }
+    if p.batch.get("workflow").is_some() {
+        let (after, _) = workflows::checked(main, &p.batch, &p.expected, &p.diff)?;
+        return Ok((main.project.clone(), after));
+    }
     let preview = main.apply(p.batch.clone(), true)?;
     if preview["project_hash"] != p.expected || preview["diff"] != p.diff {
         return Err(denied("The proposed change no longer matches"));
@@ -362,6 +410,11 @@ pub fn approve(main: &mut Store, id: &str) -> Result<Value> {
     };
     if s.revision() != p.revision || s.entries.last().unwrap().checksum != p.head {
         return Err(stale());
+    }
+    if p.batch.get("workflow").is_some() {
+        check_project(&s.root)?;
+        let (project, op) = workflows::checked(s, &p.batch, &p.expected, &p.diff)?;
+        return s.commit_as(p.revision, project, op, &format!("agent:{}", p.grant));
     }
     let preview = s.apply(p.batch.clone(), true)?;
     if preview["project_hash"] != p.expected || preview["diff"] != p.diff {

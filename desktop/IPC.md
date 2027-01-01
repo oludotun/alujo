@@ -16,12 +16,18 @@ directory and `--mcp`. For a paired CLI and desktop installation, running
 `alujo mcp DIR --connect` starts that same sibling executable. The CLI
 does not search the song folder for a program to run.
 
-The MCP session uses the existing eight tools and validates every tool
+The MCP session exposes [14 tools](../docs/results/phase5/mcp.md) and validates every tool
 call before dispatch. Preview and apply use the current journal owner
 and use the authenticated author `agent:<grant ID>`. Render and analysis
 occupy the engine request queue while running, so large jobs can delay
 other clients. After an engine restart the UI reconnects automatically.
 Start a new MCP session to reconnect an external agent.
+
+The four job tools compute on snapshots outside the request queue. Handles
+belong to the current engine process and grant. Reconnect with the same
+grant to retrieve a result while the engine remains alive. A restart drops
+outstanding jobs. Accepted edits and pending proposals survive through
+the journal and owner registry respectively.
 
 ## Direct scripting
 

@@ -565,6 +565,10 @@ impl Store {
     }
     /// Owner-only journal transition. These operations are never dispatched by apply.
     pub fn commit_version(&mut self, base: u64, p: Project, op: Value) -> Result<Value> {
+        self.commit_as(base, p, op, "owner")
+    }
+    /// Install an already validated version or reviewed production result.
+    pub fn commit_as(&mut self, base: u64, p: Project, op: Value, author: &str) -> Result<Value> {
         self.active()?;
         if base != self.revision() {
             return Err(Error::new(
@@ -580,7 +584,7 @@ impl Store {
             Entry {
                 revision: base + 1,
                 base,
-                author: "owner".into(),
+                author: author.into(),
                 ops: vec![op],
                 changes,
                 undo_of: None,

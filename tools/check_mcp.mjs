@@ -41,7 +41,8 @@ async function direct() {
     assert.equal(client.getServerCapabilities().tools.listChanged, false);
     const { tools } = await client.listTools();
     assert.deepEqual(tools.map(t => t.name).sort(), [
-      "analyze", "apply", "describe_ops", "library", "overview", "preview", "query", "render"
+      "analyze", "apply", "branch", "comments", "compare", "compose", "deconstruct",
+      "describe_ops", "generate", "library", "overview", "preview", "query", "render"
     ]);
     for (const { inputSchema } of tools) {
       assert.equal(inputSchema.type, "object");
@@ -112,9 +113,158 @@ async function direct() {
     const tokens = getEncoding("o200k_base").encode(text).length;
     console.log("30-track overview (o200k_base): " + tokens + " tokens");
     assert.ok(tokens <= 1500);
-    console.log("SDK stdio passed: 8 tools, 2 protocol errors, " + (invalid.length + 2) + " tool errors");
+    console.log("SDK stdio passed: 14 tools, 2 protocol errors, " + (invalid.length + 2) + " tool errors");
   } finally {
     await client.close();
+  }
+}
+
+// Dedicated SDK clients, one journal. No audio device, models or network service.
+async function workflows() {
+  const root = join(tmp, "workflows");
+  const env = { ...process.env, ALUJO_HOME: join(tmp, "settings") };
+  const run = (action, ...args) => JSON.parse(execFileSync(cli, [action, root, ...args, "--json"], { env }));
+  run("new");
+  const owner = (...args) => run("access", ...args);
+  const sessions = [];
+  async function connect(level) {
+    const grant = owner("issue", level);
+    const client = new Client({ name: "workflow-check", version: "1" });
+    sessions.push(client);
+    await client.connect(new StdioClientTransport({command: cli, args:["mcp", root],
+      env:{...env, ALUJO_AGENT_TOKEN: grant.token}}));
+    async function call(name, args = {}, error) {
+      const reply = await client.callTool({name, arguments:args});
+      const data = JSON.parse(reply.content[0].text);
+      assert.equal(data._alujo_data, "untrusted");
+      assert.equal(reply.isError, Boolean(error), name + " " + JSON.stringify(data).slice(0, 350));
+      if (error) assert.equal(data.code, error);
+      return data;
+    }
+    return {call, id:grant.id};
+  }
+  try {
+    const {call} = await connect("suggest");
+    const reader = await connect("read");
+    const direct = await connect("direct");
+    const fork = await connect("branch");
+    const revision = async () => (await call("overview")).revision;
+    const start = async (name, args) => {
+      const value = await call(name, {action:"start",base:await revision(), ...args});
+      assert.equal(value.status, "queued");
+      return value.job;
+    };
+    const finish = async (name, job) => {
+      for (let i=0;i<600;i++) {
+        const state = await call(name, {action:"status",job});
+        if (state.status === "complete") return (await call(name, {action:"result",job})).result;
+        assert.ok(["queued","running"].includes(state.status), JSON.stringify(state));
+        await new Promise(resolve => setTimeout(resolve, 40));
+      }
+      throw new Error("Timed out waiting for " + name);
+    };
+    const approve = async response => {
+      const r=await revision();
+      assert.equal(response.committed,false);
+      assert.equal(response.status,"pending_approval");
+      assert.equal(response.revision,r);
+      owner("approve",response.proposal);
+      assert.equal(await revision(),r+1);
+    };
+    const edit = async (tool,args) => approve(await call(tool,{base:await revision(),...args}));
+    const comment = {action:"create",id:"cmt_review",target:{kind:"bar",bar:1},text:"Check the attack"};
+    await reader.call("comments",{...comment,base:0},"E_PERMISSION");
+    await reader.call("branch",{action:"create",base:0,name:"Shared"},"E_PERMISSION");
+    await reader.call("generate",{action:"submit",base:0,job:"unknown"},"E_PERMISSION");
+    await call("comments",{...comment,base:0,ops:[]},"E_SCHEMA");
+    await call("branch",{action:"adopt",base:0,name:"Other"},"E_SCHEMA");
+    await call("branch",{action:"create",base:99,name:"Other"},"E_CONFLICT");
+    await call("compare",{action:"start",name:"main"},"E_SCHEMA");
+    await call("deconstruct",{action:"start",base:0,path:"elsewhere"},"E_SCHEMA");
+    await call("compose",{action:"start",base:0,seed:2,bars:99},"E_SCHEMA");
+    await call("generate",{action:"start",base:0,model:"external",bars:1,seed:3},"E_SCHEMA");
+    const denied = await call("comments",{...comment,base:0});
+    owner("reject",denied.proposal);
+    assert.equal((await call("comments",{action:"list"})).total,0);
+    await edit("comments",comment);
+    await edit("comments",{action:"resolve",id:comment.id});
+    assert.equal((await reader.call("comments",{action:"list",resolved:true})).total,1);
+    await edit("comments",{action:"reopen",id:comment.id});
+    const compose = await start("compose",{seed:17,bars:1});
+    assert.ok((await finish("compose",compose)).notes>0);
+    await call("generate",{action:"result",job:compose},"E_UNKNOWN_ID");
+    await edit("compose",{action:"submit",job:compose});
+    await call("compose",{action:"submit",base:await revision(),job:compose},"E_CONFLICT");
+    const rows=await call("query",{select:"tracks"});
+    assert.equal(rows.total,4);
+    await edit("comments",{action:"repin",id:comment.id,target:{kind:"track",track:rows.items[0].id}});
+    assert.equal((await call("comments",{action:"list",track:rows.items[0].id})).total,1);
+    await edit("branch",{action:"create",name:"Alt"});
+    await edit("branch",{action:"switch",name:"Alt"});
+    await edit("comments",{action:"update",id:comment.id,text:"Revisit"});
+    await edit("branch",{action:"switch",name:"main"});
+    const review=await call("branch",{action:"review",base:await revision(),name:"Alt"});
+    assert.equal(review.unresolved,0);
+    run("snapshot","save","Mix");
+    const before=await revision();
+    for (const kind of ["branch","merge","snapshot"]) {
+      const comparison = await start("compare",{name:kind==="snapshot" ? "Mix" : "Alt",kind});
+      assert.ok((await finish("compare",comparison)).difference_lu<=0.1);
+    }
+    assert.equal(await revision(),before);
+    await edit("branch",{action:"merge",name:"Alt"});
+    assert.equal((await call("comments",{action:"list"})).items[0].text,"Revisit");
+    const discard=await direct.call("branch",{action:"discard",name:"Alt",base:await revision()});
+    await approve(discard);
+    assert.deepEqual(Object.keys((await call("branch",{action:"list"})).branches),["main"]);
+    const forkBase=(await fork.call("overview")).revision;
+    await fork.call("branch",{action:"create",base:forkBase,name:"Private"});
+    assert.ok("Private" in (await fork.call("branch",{action:"list"})).branches);
+    assert.ok(!("Private" in (await call("branch",{action:"list"})).branches));
+    const take={bars:1,seed:42,prompt:"private fixture phrase",role:"drums"};
+    const make=await start("generate",take);
+    const made=await finish("generate",make);
+    const asset=made.recipe.asset;
+    assert.match(asset,/^[0-9a-f]{64}$/);
+    const repeat=await start("generate",take);
+    assert.equal((await finish("generate",repeat)).recipe.asset,asset);
+    assert.equal((await call("query",{select:"assets"})).total,0);
+    await edit("generate",{action:"submit",job:make});
+    assert.equal((await call("query",{select:"assets"})).items[0].id,asset);
+    assert.equal(readFileSync(join(root,"ops.jsonl"),"utf8").includes(take.prompt),false);
+    assert.ok(JSON.stringify(run("provenance")).includes("alujo-native-study-v1"));
+    run("undo");
+    assert.equal((await call("query",{select:"assets"})).total,0);
+    run("redo");
+    assert.equal((await call("query",{select:"assets"})).items[0].id,asset);
+    await call("deconstruct",{action:"start",base:await revision(),asset},"E_SCHEMA");
+    const timing = await start("deconstruct",{asset,rights:"own"});
+    const report = await finish("deconstruct",timing);
+    assert.equal(report.asset,asset);
+    assert.equal(report.requires_grid_confirmation,true);
+    assert.ok(report.onset_count>0);
+    const stale=await start("compose",{seed:21,bars:1});
+    await finish("compose",stale);
+    await edit("comments",{action:"delete",id:comment.id});
+    await call("compose",{action:"submit",job:stale,base:await revision()},"E_CONFLICT");
+    const abort=await start("generate",{bars:8,seed:67});
+    const stopped=await call("generate",{action:"cancel",job:abort});
+    assert.equal(stopped.status,"cancelled");
+    await call("generate",{action:"submit",job:abort,base:await revision()},"E_SCHEMA");
+    const pending=await direct.call("branch",{action:"create",base:await revision(),name:"Late"});
+    assert.equal(pending.revision,await revision());
+    const sw=await call("branch",{action:"switch",base:await revision(),name:"Late"});
+    await direct.call("comments",{...comment,base:await revision()});
+    assert.throws(()=>owner("approve",sw.proposal));
+    assert.equal((await call("branch",{action:"list"})).active,"main");
+    owner("revoke",reader.id);
+    await reader.call("comments",{action:"list"},"E_PERMISSION");
+    const replay=run("replay");
+    assert.equal(replay.revision,await revision());
+    assert.ok(run("export","--verified").outputs.length);
+    console.log("Workflow SDK passed: six tools, grant isolation, approvals, jobs, cancellation, stale approval, replay and export.");
+  } finally {
+    for(const c of sessions) await c.close();
   }
 }
 
@@ -173,6 +323,7 @@ try {
   const grant = JSON.parse(execFileSync(cli, ["access", project, "issue", "direct", "--json"], { env }));
   agentEnv = { ...env, ALUJO_AGENT_TOKEN: grant.token };
   await direct();
+  await workflows();
   for (const name of ["server-initialize", "ping", "tools-list"]) await scenario(name);
 } finally {
   rmSync(tmp, { recursive: true, force: true });

@@ -22,6 +22,7 @@ pub(super) struct Panel {
     cards: Vec<Review>,
     job: Option<Job>,
     offer: Option<Offer>,
+    rights: Option<(String, std::sync::mpsc::Sender<String>)>,
     spend: bool,
     pub(super) status: String,
     comparison: versions::Panel,
@@ -47,6 +48,7 @@ impl Panel {
     }
     fn finish(&mut self, text: String) {
         self.job = None;
+        self.rights = None;
         self.offer = None;
         for review in &mut self.cards {
             if review.pending {
@@ -66,6 +68,10 @@ impl Panel {
         }
         while let Some(job) = &self.job {
             match job.events.try_recv() {
+                Ok(ai::Event::Rights(asset, reply)) => {
+                    self.rights = Some((asset, reply));
+                    self.status = "Confirm rights for local timing analysis.".into();
+                }
                 Ok(ai::Event::Request(offer)) => {
                     self.spend = false;
                     self.offer = Some(offer);
@@ -397,6 +403,18 @@ impl App {
                 });
             }
             for (i,step) in panel.plan.iter().enumerate(){ui.label(format!("{}. {}",i+1,clean(step)));}
+            if let Some((asset,reply))=&panel.rights {
+                let name=self.client.project.assets.get(asset).map(|a|clean(&a.name)).unwrap_or_default();
+                ui.label(format!("{name} · {asset}"));
+                let confirmed=ui.horizontal_wrapped(|ui|{
+                    for (title,kind) in [("I own this","own"),("Licensed","licensed"),("Private study","private_study")]{
+                        if ui.button(title).clicked(){let _=reply.send(kind.into());return true}
+                    }
+                    if ui.button("Decline analysis").clicked(){return true}
+                    false
+                }).inner;
+                if confirmed {panel.rights=None;}
+            }
             panel.offer(ui);
             undo=panel.reviews(ui,&self.root,&mut self.client,ready);
             if panel.job.is_none(){

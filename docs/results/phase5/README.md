@@ -1,5 +1,7 @@
 # Phase 5A · Local model worker
 
+[P5-07 MCP workflows](mcp.md) covers the expanded tool catalogue, long jobs, approvals and the limits of the native production engines.
+
 [P5-06 AI assistant](assistant.md) covers provider setup, project context, per-request consent, edit review and budget limits.
 
 [P5-05 contextual comments](comments.md) covers pinning feedback, navigating to an edited target and recovering a detached comment.

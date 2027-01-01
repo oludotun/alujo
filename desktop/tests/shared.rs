@@ -335,7 +335,7 @@ fn connected_mcp_uses_the_desktop_journal_and_original_tool_validation() {
         .map(|line| serde_json::from_str(&line.unwrap()).unwrap())
         .collect();
     assert_eq!(replies.len(), 13);
-    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 8);
+    assert_eq!(replies[1]["result"]["tools"].as_array().unwrap().len(), 14);
     let body = |i: usize| {
         serde_json::from_str::<Value>(replies[i]["result"]["content"][0]["text"].as_str().unwrap())
             .unwrap()
@@ -796,5 +796,88 @@ fn local_tool_loop_enforces_batch_limit_read_only_and_denied_tools() {
     }
     drop(client);
     assert_eq!(reopen(&root).revision(), 0);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn production_jobs_are_private_and_approved_across_engine_connections() {
+    use alujo_cli::mcp::Client as Mcp;
+    use alujo_desktop::shared::{AssistantEndpoint, approve_proposal};
+    let root = fixture("mcp-production");
+    let mut ui = join(&root);
+    let issue = || manage(&root, "issue", Some("suggest")).unwrap();
+    let connect = |grant: &Value| {
+        Mcp::connect(
+            AssistantEndpoint::open(&root, grant["token"].as_str().unwrap().to_owned()).unwrap(),
+        )
+        .unwrap()
+    };
+    let grant = issue();
+    let other = issue();
+    let mut first = connect(&grant);
+    let mut second = connect(&other);
+    let start = first
+        .call(
+            "compose",
+            json!({"action":"start","base":0,"seed":11,"bars":1,"role":"keys"}),
+        )
+        .unwrap();
+    let job = &start["job"];
+    let result = json!({"action":"result","job":job});
+    assert_eq!(
+        second.call("compose", result.clone()).unwrap_err().code,
+        "E_UNKNOWN_ID"
+    );
+    drop(first);
+    let mut resumed = connect(&grant);
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let response = resumed.call("compose", result.clone()).unwrap();
+        if response["status"] == "complete" {
+            assert!(response["result"]["notes"].as_u64().unwrap() > 0);
+            break;
+        }
+        assert_ne!(response["status"], "failed", "{response}");
+        assert!(Instant::now() < until);
+        thread::sleep(Duration::from_millis(20));
+    }
+    let proposal = resumed
+        .call("compose", json!({"action":"submit","base":0,"job":job}))
+        .unwrap();
+    assert_eq!(proposal["committed"], false);
+    assert_eq!(ui.revision, 0);
+    let id = proposal["proposal"].as_str().unwrap();
+    approve_proposal(&root, id).unwrap();
+    assert!(approve_proposal(&root, id).is_err());
+    wait(&mut ui, |c| c.revision == 1);
+    assert_eq!(ui.project.tracks.len(), 3);
+    assert_eq!(
+        ui.history.last().unwrap().author,
+        format!("agent:{}", grant["id"].as_str().unwrap())
+    );
+    assert_eq!(ui.project.origins.len(), 1);
+    let branch = resumed
+        .call("branch", json!({"action":"create","name":"Check","base":1}))
+        .unwrap();
+    let id = branch["proposal"].as_str().unwrap();
+    manage(&root, "revoke", grant["id"].as_str()).unwrap();
+    assert!(approve_proposal(&root, id).is_err());
+    assert_eq!(
+        resumed.call("compose", result).unwrap_err().code,
+        "E_PERMISSION"
+    );
+    assert!(
+        second.call("branch", json!({"action":"list"})).unwrap()["branches"]["Check"].is_null()
+    );
+    let comment=second.call("comments",json!({"action":"create","base":1,"text":"Review","target":{"kind":"track","track":"trk_l"}})).unwrap();
+    approve_proposal(&root, comment["proposal"].as_str().unwrap()).unwrap();
+    wait(&mut ui, |c| c.revision == 2);
+    assert_eq!(ui.project.pins.len(), 1);
+    manage(&root, "revoke", other["id"].as_str()).unwrap();
+    drop((ui, resumed, second));
+    let s = reopen(&root);
+    assert_eq!(s.project.pins.len(), 1);
+    assert_eq!(s.project.tracks.len(), 3);
+    drop(s);
     std::fs::remove_dir_all(root).unwrap();
 }
