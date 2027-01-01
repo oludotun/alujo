@@ -195,6 +195,14 @@ async function workflows() {
     await call("generate",{action:"result",job:compose},"E_UNKNOWN_ID");
     await edit("compose",{action:"submit",job:compose});
     await call("compose",{action:"submit",base:await revision(),job:compose},"E_CONFLICT");
+    const acceptedRevision=await revision();
+    const score=await reader.call("analyze",{harmony:true});
+    assert.ok(score.notes.count>0);
+    assert.ok(score.harmony.key_candidates.length);
+    assert.ok(score.harmony.bars.length);
+    assert.equal(score.master,undefined);
+    await reader.call("analyze",{harmony:true,production:true},"E_SCHEMA");
+    assert.equal(await revision(),acceptedRevision);
     const rows=await call("query",{select:"tracks"});
     assert.equal(rows.total,4);
     await edit("comments",{action:"repin",id:comment.id,target:{kind:"track",track:rows.items[0].id}});

@@ -1,4 +1,5 @@
 use super::*;
+use eframe::egui;
 pub const NAMES: [&str; 12] = [
     "C", "C♯", "D", "D♯", "E", "F", "F♯", "G", "G♯", "A", "A♯", "B",
 ];
@@ -496,40 +497,48 @@ impl App {
                 ui.label("At playhead");
                 ui.menu_button("Key", |ui| {
                     for (n, name) in NAMES.iter().enumerate() {
-                        for scale in ["major", "minor"] {
-                            if ui.button(format!("{name} {scale}")).clicked() {
-                                let mut keys = p.keys.clone();
-                                keys.retain(|k| k.at != tick);
-                                keys.push(alujo_studio::model::Key {
-                                    at: tick,
-                                    tonic: n as u8,
-                                    scale: scale.into(),
-                                });
-                                keys.sort_by_key(|k| k.at);
-                                self.submit_command("song_map",vec![json!({"op":"key.write","value":keys})]);
-                                ui.close()
-                            }
-                        }
+                        ui.menu_button(*name, |ui| {
+                            egui::ScrollArea::vertical().max_height(330.).show(ui, |ui| {
+                                for &(scale, _) in alujo_studio::theory::SCALES {
+                                    if ui.button(format!("{name} {scale}")).clicked() {
+                                        let mut keys = p.keys.clone();
+                                        keys.retain(|k| k.at != tick);
+                                        keys.push(alujo_studio::model::Key {
+                                            at: tick,
+                                            tonic: n as u8,
+                                            scale: scale.into(),
+                                        });
+                                        keys.sort_by_key(|k| k.at);
+                                        self.submit_command("song_map",vec![json!({"op":"key.write","value":keys})]);
+                                        ui.close_kind(egui::UiKind::Menu)
+                                    }
+                                }
+                            });
+                        });
                     }
                 });
                 ui.menu_button("Chord", |ui| {
                     for (n, name) in NAMES.iter().enumerate() {
-                        for quality in ["major", "minor"] {
-                            if ui.button(format!("{name} {quality}")).clicked() {
-                                let mut list = p.chords.clone();
-                                list.retain(|c| c.at != tick);
-                                list.push(Chord {
-                                    at: tick,
-                                    root: n as u8,
-                                    length: bar,
-                                    quality: quality.into(),
-                                    ..Default::default()
-                                });
-                                list.sort_by_key(|c| c.at);
-                                self.submit_command("song_map",vec![json!({"op":"chord.write","value":list})]);
-                                ui.close()
-                            }
-                        }
+                        ui.menu_button(*name, |ui| {
+                            egui::ScrollArea::vertical().max_height(330.).show(ui, |ui| {
+                                for &(quality, _) in alujo_studio::theory::chords() {
+                                    if ui.button(format!("{name} {quality}")).clicked() {
+                                        let mut list = p.chords.clone();
+                                        list.retain(|c| c.at != tick);
+                                        list.push(Chord {
+                                            at: tick,
+                                            root: n as u8,
+                                            length: bar,
+                                            quality: quality.into(),
+                                            ..Default::default()
+                                        });
+                                        list.sort_by_key(|c| c.at);
+                                        self.submit_command("song_map",vec![json!({"op":"chord.write","value":list})]);
+                                        ui.close_kind(egui::UiKind::Menu)
+                                    }
+                                }
+                            });
+                        });
                     }
                 });
                 ui.menu_button("Meter", |ui| {

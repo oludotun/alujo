@@ -77,6 +77,46 @@ fn paint_drag_cancel_slice_glue_mute_resize() {
     assert_eq!(cleared.contents["cnt_a"].notes.len(), 4);
 }
 #[test]
+fn shared_theory_handles_extensions_transposition_unknowns_and_midi_ceiling() {
+    let mut p = song();
+    p.keys[0].scale = "Dorian".into();
+    let c = Clip {
+        transpose: 2,
+        ..p.clips["clp_a"].clone()
+    };
+    assert_eq!(snap(61, palette(&p, &c, 0, false)), 61); // sounding E-flat
+    p.keys[0].scale = "custom".into();
+    assert_eq!(palette(&p, &c, 0, false), 0xfff);
+    p.chords.push(Chord {
+        quality: "maj9".into(),
+        bass: Some(6),
+        extensions: vec![17],
+        ..Chord::default()
+    });
+    let mask = palette(&p, &c, 0, true);
+    for k in [58, 60, 62, 63, 64, 65, 69] {
+        assert_ne!(mask & (1 << (k % 12)), 0)
+    }
+    assert_eq!(mask.count_ones(), 7);
+    for (index, (_, tones)) in STAMPS.iter().enumerate() {
+        for inversion in 0..tones.len() {
+            let state = Piano {
+                stamp: index,
+                inversion,
+                ..Piano::default()
+            };
+            let notes = state.stamp(&p, &c, 0, 127);
+            assert_eq!(notes.len(), tones.len());
+            assert_eq!(notes[0].key % 12, (127 + tones[inversion]) % 12);
+            assert!(
+                notes
+                    .windows(2)
+                    .all(|n| n[0].key < n[1].key && n[1].key <= 127)
+            );
+        }
+    }
+}
+#[test]
 fn changes_follow_the_key_chord_inversion_and_clip_offset() {
     let mut p = song();
     p.keys.push(Key {

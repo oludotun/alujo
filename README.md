@@ -16,6 +16,8 @@ The [Phase 4 desktop preview](desktop/README.md#use-a-third-party-effect) hosts 
 
 The [Phase 5A preview](docs/results/phase5/README.md) adds a local worker queue and a **Model manager** in the project menu. The built-in test worker uses synthetic inputs and runs offline. The project menu also includes [Agent access and approvals](docs/results/phase5/access.md) for project tokens, proposal review and revocation. [Audio provenance and C2PA](docs/results/phase5/provenance.md) covers tracing clips and signing audio exports. [Branches and mixer snapshots](docs/results/phase5/versions.md) lets you audition alternatives at matched loudness and merge selected changes. [Contextual comments](docs/results/phase5/comments.md) keep feedback attached to bars, tracks and individual notes as you edit. [AI assistant](docs/results/phase5/assistant.md) adds local and cloud conversations, per-request approval, task budgets and reviewable edits. The [MCP workflow guide](docs/results/phase5/mcp.md) covers all 14 tools, background jobs, permissions and approval.
 
+[Phase 5B music theory](docs/results/phase5/theory.md) adds a shared scale and chord library, voice leading, instrument ranges and score analysis. Try `alujo theory list` or `alujo analyze DIR --harmony`.
+
 ## Compare the earlier UI prototypes
 
 On Windows, double-click [Check Alujo UI.cmd](Check%20Alujo%20UI.cmd) from a local checkout. The [walkthrough](lab/ui-checks.md) covers opening both prototypes, checking input and saving observations. The [ZBook report](docs/results/phase0/zbook.md) separates automated measurements from human checks.

@@ -199,4 +199,4 @@ pub fn library(p: &Project, search: &str) -> Value {
     json!(found)
 }
 
-pub use alujo_analysis::notes::notes;
+pub use alujo_analysis::notes::{notes, report as harmony};

@@ -63,8 +63,8 @@ fn tools() -> Value {
     );
     tool(
         "analyze",
-        "Measure the current unnormalised song and inspect notes, timing, clipping, key, stereo and masking findings. Set production true for a slower mix comparison with inserts, sends, automation and master disabled separately.",
-        json!({"production":{"type":"boolean"}}),
+        "Measure the current unnormalised song and inspect notes, timing, clipping, key, stereo and masking findings. Set harmony true for score-only key, chord, inversion and instrument range analysis without rendering audio. Set production true for a slower mix comparison with inserts, sends, automation and master disabled separately.",
+        json!({"production":{"type":"boolean"},"harmony":{"type":"boolean"}}),
         &[],
     );
     tool(
@@ -134,6 +134,16 @@ pub(crate) fn execute(s: &mut Store, name: &str, args: Value) -> Result<Value> {
             &s.project,
             args["search"].as_str().unwrap_or(""),
         )),
+        "analyze" if args["harmony"] == true => {
+            if args["production"] == true {
+                return Err(Error::new(
+                    "E_SCHEMA",
+                    "analyze",
+                    "Choose harmony or production",
+                ));
+            }
+            Ok(inspect::harmony(&s.project))
+        }
         "analyze" if args["production"] == true => {
             alujo_studio::production::audit(&s.project, &s.root)
         }

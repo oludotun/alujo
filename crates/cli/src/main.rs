@@ -2,6 +2,7 @@ use alujo_cli::mcp;
 #[cfg(any(windows, target_os = "macos", feature = "playback"))]
 mod playback;
 mod studio;
+mod theory;
 use alujo_kernel::{pcm_hash, probe};
 use serde_json::json;
 use std::process::ExitCode;

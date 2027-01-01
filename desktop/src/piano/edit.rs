@@ -95,19 +95,7 @@ pub(super) fn glue(c: &Clip, data: &Content, id: &str, n: &Note) -> Vec<Value> {
     vec![update(&c.content, id, &joined), remove(&c.content, other)]
 }
 
-pub(super) const STAMPS: [(&str, &[u8]); 11] = [
-    ("Single note", &[0]),
-    ("Major", &[0, 4, 7]),
-    ("Minor", &[0, 3, 7]),
-    ("Dominant 7", &[0, 4, 7, 10]),
-    ("Major 7", &[0, 4, 7, 11]),
-    ("Minor 7", &[0, 3, 7, 10]),
-    ("Sus2", &[0, 2, 7]),
-    ("Sus4", &[0, 5, 7]),
-    ("Diminished", &[0, 3, 6]),
-    ("Augmented", &[0, 4, 8]),
-    ("Power", &[0, 7]),
-];
+pub(super) use alujo_studio::theory::{STAMPS, snap};
 #[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
 pub(super) enum Lock {
     #[default]
@@ -117,69 +105,19 @@ pub(super) enum Lock {
 }
 pub(super) fn palette(p: &Project, c: &Clip, time: i64, chords: bool) -> u16 {
     let at = origin(c) + time;
-    let mut mask = 0_u16;
-    let mut allow = |root: u8, interval: u8| {
-        mask |= 1 << ((i32::from(root) + i32::from(interval) - c.transpose).rem_euclid(12));
-    };
-    if chords
+    use alujo_studio::theory::{chord_mask, key_mask, local_mask};
+    let mask = if chords
         && let Some(event) = p
             .chords
             .iter()
             .rev()
             .find(|ch| ch.at <= at && ch.at + ch.length > at)
     {
-        let chord = match event.quality.as_str() {
-            "m" | "min" | "minor" => 2,
-            "7" | "dominant7" => 3,
-            "maj7" | "major7" => 4,
-            "min7" | "m7" | "minor7" => 5,
-            "sus2" => 6,
-            "sus4" => 7,
-            "dim" | "diminished" => 8,
-            "aug" | "augmented" => 9,
-            _ => 1,
-        };
-        for &v in STAMPS[chord].1.iter().chain(&event.extensions) {
-            allow(event.root, v)
-        }
-        if let Some(bass) = event.bass {
-            allow(bass, 0)
-        }
-    } else if let Some(key) = p.keys.iter().rev().find(|k| k.at <= at) {
-        let steps: &[u8] = match key.scale.as_str() {
-            "minor" | "natural minor" | "aeolian" => &[0, 2, 3, 5, 7, 8, 10],
-            "dorian" => &[0, 2, 3, 5, 7, 9, 10],
-            "phrygian" => &[0, 1, 3, 5, 7, 8, 10],
-            "lydian" => &[0, 2, 4, 6, 7, 9, 11],
-            "mixolydian" => &[0, 2, 4, 5, 7, 9, 10],
-            "locrian" => &[0, 1, 3, 5, 6, 8, 10],
-            "harmonic minor" => &[0, 2, 3, 5, 7, 8, 11],
-            "melodic minor" => &[0, 2, 3, 5, 7, 9, 11],
-            "major pentatonic" => &[0, 2, 4, 7, 9],
-            "minor pentatonic" => &[0, 3, 5, 7, 10],
-            "chromatic" => return 0xfff,
-            _ => &[0, 2, 4, 5, 7, 9, 11],
-        };
-        for &v in steps {
-            allow(key.tonic, v)
-        }
+        chord_mask(event)
     } else {
-        return 0xfff;
-    }
-    mask
-}
-pub(super) fn snap(key: u8, mask: u16) -> u8 {
-    for d in 0..12 {
-        for k in [key.checked_sub(d), key.checked_add(d)]
-            .into_iter()
-            .flatten()
-        {
-            if k <= 127 && mask & (1 << (k % 12)) != 0 {
-                return k;
-            }
-        }
-    }
-    key
+        p.keys.iter().rev().find(|k| k.at <= at).and_then(key_mask)
+    };
+    local_mask(mask.unwrap_or(0xfff), c.transpose)
 }
 
 #[derive(Clone, Copy)]

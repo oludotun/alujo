@@ -1,5 +1,7 @@
 # Phase 5A · Local model worker
 
+[P5-08 music theory](theory.md) starts Phase 5B with the shared scale and chord library, voice leading, instrument ranges and score analysis.
+
 [P5-07 MCP workflows](mcp.md) covers the expanded tool catalogue, long jobs, approvals and the limits of the native production engines.
 
 [P5-06 AI assistant](assistant.md) covers provider setup, project context, per-request consent, edit review and budget limits.

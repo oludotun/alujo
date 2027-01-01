@@ -275,9 +275,19 @@ impl Piano {
         let root = self.locked(p, c, at, key);
         let tones = STAMPS[self.stamp].1;
         let mut notes = vec![];
-        for (i, &interval) in tones.iter().enumerate() {
-            let raw = root + interval + if i < self.inversion { 12 } else { 0 };
-            let k = self.locked(p, c, at, if raw > 127 { raw - 12 } else { raw });
+        // Keep compound extensions above the new bass. Shift the complete
+        // shape at the MIDI ceiling instead of wrapping individual pitches.
+        let mut shape = Vec::with_capacity(tones.len());
+        for &interval in tones.iter().cycle().skip(self.inversion).take(tones.len()) {
+            let mut pitch = root + interval;
+            while shape.last().is_some_and(|&last| last >= pitch) {
+                pitch += 12;
+            }
+            shape.push(pitch);
+        }
+        let down = shape.last().unwrap().saturating_sub(127).div_ceil(12) * 12;
+        for pitch in shape {
+            let k = self.locked(p, c, at, pitch - down);
             if !notes.iter().any(|n: &Note| n.key == k) {
                 notes.push(Note {
                     key: k,

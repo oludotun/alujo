@@ -2,6 +2,10 @@
 
 The Graphite workspace pairs a wide Playlist with a floating Channel rack. Press **Alt+I** to open or hide the Inspector. Drag its left edge, or use **F10** to enter the width. Visibility and width are saved in logical points as local preferences, independent of the song. The Inspector follows track and clip selections. Double-click its edge to return to 256 points.
 
+## Choose a scale or chord
+
+Open **Song structure**. Under **Key** or **Chord**, choose a root and a scale or chord quality at the playhead. In **Piano roll → Scale**, choose **Highlight** or **Snap** and enable **Follow chord track** to use active chords. **Stamp** and **Inversion** use the same chord library. See [the music theory guide](../docs/results/phase5/theory.md) for voice leading and score analysis.
+
 ## Give an agent project access
 
 Choose **Agent access and approvals** in the project menu. Start with **Suggest**. Issue a separate token for each client, copy it privately and dismiss the copy control. Review the destination, revision, operations and proposed changes before selecting **Approve once**. **Reject** discards a proposal. **Revoke** disables the token and removes its outstanding proposals. See [agent permissions](../docs/results/phase5/access.md) and [desktop connection setup](IPC.md).

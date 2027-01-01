@@ -1,5 +1,5 @@
 //! Public studio facade and production/export workflows.
-pub use alujo_analysis::audio;
+pub use alujo_analysis::{audio, theory};
 pub use alujo_formats::formats;
 pub use alujo_kernel::engine;
 pub use alujo_model::{Error, Result, model, rules, song};

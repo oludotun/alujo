@@ -79,6 +79,8 @@ Origin tracking stays enabled. Each audio export carries a per-output disclosure
 
 ### Composing (AI-7, AI-8, MI-6)
 
+[P5-08 implementation and validation](../results/phase5/theory.md) covers the shared theory library, score-only analysis, piano-roll integration, 600 worked scale and chord cases and 432 exhaustive voicing comparisons. P5-09 and P5-10 reuse this library.
+
 **Pipeline.** Each stage has an input and output schema, a prompt, a seeded no-model version, checks and a retry limit of 3. State is saved after each stage in `pipeline.json`, so a run can stop, be edited and continue.
 
 ```json

@@ -24,7 +24,9 @@ pub const USAGE: &str = "Alujo headless studio
   export DIR [--master] [--stems] [--dry] [--through-master] [--verified]
              [--lufs LU] [--tp DB] [--bits 16|24|32] [--format wav|aiff|rf64|flac|midi]
   import DIR FILE [--model ID --licence NAME [--seed N] [--prompt-hash HEX] [--parents IDS]]
-  provenance DIR                         analyze DIR|FILE [--production]
+  provenance DIR                         analyze DIR|FILE [--production|--harmony]
+  theory list | scale ROOT NAME | chord ROOT QUALITY | identify MIDI,MIDI,... | range NAME
+  theory voice ROOT QUALITY INSTRUMENT [--voices N] [--bass PITCH_CLASS] [--from MIDI,MIDI,...]
   verify-c2pa FILE                       export DIR --c2pa [--verified]
   collect DIR
   replay DIR                             verify DIR/receipt.json
@@ -65,6 +67,7 @@ fn flags(args: &[String], start: usize) -> Result<()> {
     let mut i = start;
     while i < args.len() {
         match args[i].as_str() {
+            "--harmony" if args[0] == "analyze" => (),
             "--c2pa" | "--production" | "--quick" | "--dry" | "--verified" | "--stems"
             | "--through-master" | "--master" | "--dry-run" | "--schema" => (),
             "--model" | "--licence" | "--prompt-hash" | "--parents" | "--bits" | "--format"
@@ -124,6 +127,9 @@ fn versions(args: &[String]) -> Result<Value> {
 }
 pub fn run(args: &[String]) -> Result<Value> {
     let cmd = required(args, 0)?;
+    if cmd == "theory" {
+        return crate::theory::run(&args[1..]);
+    }
     if matches!(cmd, "branch" | "snapshot" | "compare") {
         return versions(args);
     }
@@ -256,6 +262,12 @@ pub fn run(args: &[String]) -> Result<Value> {
     }
     if cmd == "verify" {
         return export::verify(root);
+    }
+    if cmd == "analyze" && has("--harmony") {
+        if root.is_file() || has("--production") {
+            return Err(bad("Use --harmony alone with a project directory"));
+        }
+        return Ok(inspect::harmony(&Store::open(root, false)?.project));
     }
     if cmd == "analyze" && root.is_file() {
         let (rate, pcm) = alujo_studio::audio::read(root)?;

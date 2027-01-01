@@ -19,6 +19,10 @@ The original eight tools are `overview`, `query`, `describe_ops`, `preview`, `ap
 
 Read grants can inspect and run jobs. They cannot edit or submit. Suggest routes every edit to the owner. Direct and Branch can create named branches and make ordinary comment edits within their own project. Branch grants operate in a private journal. Switching, merging, discarding and submitting production drafts always require approval. A pending proposal leaves the song unchanged. Only the owner can accept or reject it. The engine rechecks the journal head and exact change before committing. Refresh after a conflict.
 
+## Score analysis
+
+Read access includes the [P5-08 harmony report](theory.md). Call `analyze` with `{"harmony":true}` to inspect score data without rendering audio. Use a separate request for the production audit.
+
 ## Example client sequence
 
 Fetch `overview` and use its revision as `base`. For example, at revision 12 send these arguments to `comments`.
