@@ -620,13 +620,21 @@ fn assistant_consent_limits_revocation_and_stale_review() {
     let body: Value = serde_json::from_str(&offer.body).unwrap();
     let input: Value =
         serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
-    assert!(
-        input["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|t| t["name"] != "apply")
-    );
+    let tools = input["tools"].as_object().expect("assistant signatures");
+    assert_eq!(input["permission"], "read");
+    assert!(tools["query"].is_string());
+    assert!(!tools.contains_key("apply"));
+    assert!(!tools.contains_key("render"));
+    for (name, actions) in [
+        ("branch", "list|review"),
+        ("comments", "list"),
+        ("compose", "start|status|result|cancel"),
+        ("generate", "start|status|result|cancel"),
+    ] {
+        let signature = tools[name].as_str().unwrap();
+        let (_, choices) = signature.split_once("action=").unwrap();
+        assert_eq!(choices.split([',', ')']).next().unwrap(), actions, "{name}");
+    }
     job.cancel();
     stop(&job, "cancelled");
     let job = launch(task.clone());

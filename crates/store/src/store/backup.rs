@@ -292,3 +292,44 @@ fn check_take(dir: &Path) -> Result<Take> {
         stopped: result.error.is_some(),
     })
 }
+
+// Replace one recording by an independently valid take. Per-file checksums
+// cannot detect a session from a different input or a different project rate.
+#[test]
+fn raw_take_must_match_the_committed_session() {
+    let root = std::env::temp_dir().join(format!("alujo-raw-binding-{}", std::process::id()));
+    let mut store = Store::create(&root, Project::default()).unwrap();
+    let id = "take-0000000000000001";
+    let dir = root.join("recording").join(id);
+    fs::create_dir_all(&dir).unwrap();
+    let report = json!({"session":id,"frames":8,"inputs":[1]});
+    store.recorded(store.project.clone(), report).unwrap();
+    drop(store);
+    let timing = br#"{"period":128,"input_latency":0,"routes":[]}"#;
+    fs::write(dir.join("timing.json"), timing).unwrap();
+    for (rate, input, frames) in [(48000, 1, 8), (44100, 1, 8), (48000, 2, 8), (48000, 1, 9)] {
+        let session = json!({"version":2,"device":"test","rate":rate,"inputs":[input]}).to_string();
+        let pcm = vec![0; frames as usize * 4];
+        let mut file = Vec::new();
+        crate::audio::take_header(&mut file, rate, frames).unwrap();
+        file.extend(&pcm);
+        fs::write(dir.join(format!("input-{input:02}.wav")), file).unwrap();
+        fs::write(dir.join("session.json"), &session).unwrap();
+        let result = json!({"frames":frames,"session_blake3":blake3::hash(session.as_bytes()).to_string(),
+            "timing_blake3":blake3::hash(timing).to_string(),"pcm_blake3":[blake3::hash(&pcm).to_string()]});
+        fs::write(dir.join("result.json"), result.to_string()).unwrap();
+        check_take(&dir).unwrap();
+        let verified = Store::verify_backup(&root);
+        if (rate, input, frames) == (48000, 1, 8) {
+            assert_eq!(verified.unwrap()["raw_takes"], 1);
+        } else {
+            assert!(
+                verified
+                    .unwrap_err()
+                    .message
+                    .contains("differs from journal")
+            );
+        }
+    }
+    fs::remove_dir_all(root).unwrap();
+}
