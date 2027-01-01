@@ -143,6 +143,7 @@ fn main() {
             "shared_event_output":s["shared_event_output"],"disk_dropouts":s["disk_dropouts"],
             "observed_buffers":[min_buffer,max_buffer],"callbacks":s["callbacks"],"frames":frames,"peak_load_pct":peak,"mean_load_pct":momentum/reads as f64,
             "gap_frames":s["gap_frames"],"recent_gaps":s["recent_gaps"],"queue_target":s["queue_target"],"queue_ms":s["queue_ms"],
+            "urgent_refills":s["urgent_refills"],"urgent_packets":s["urgent_packets"],
             "peak_render_us":peak_us,"peak_callback_us":peak_cb,"dropouts":s["dropouts"],"incidents":s["incidents"],
             "dsp_allocations":s["dsp_allocations"],"callback_allocations":s["allocations"],"muted":s["volume"]==0.0,"final":done})
             );

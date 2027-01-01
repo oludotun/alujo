@@ -34,6 +34,8 @@ struct Snapshot {
     load: f64,
     priority: bool,
     render_overruns: usize,
+    urgent_refills: usize,
+    urgent_packets: usize,
     disk_dropouts: usize,
     allocations: u64,
     driver_failures: usize,
@@ -112,6 +114,8 @@ impl Reporter {
             load: 100. * f.work.as_secs_f64() * f.rate() as f64 / f.produced.max(1) as f64,
             priority: f.priority,
             render_overruns: f.render_overruns,
+            urgent_refills: f.refill.episodes,
+            urgent_packets: f.refill.packets,
             disk_dropouts: graph.map_or(0, |g| g.disk_dropouts()),
             allocations: f.taps.active.dsp_allocations,
             driver_failures: f.driver_failures,
@@ -235,6 +239,7 @@ impl History {
             "incidents":self.incidents,"allocations":AUDIT.then_some(bus.allocations.load(Relaxed)),"peak_us":peak,"callback_us":peak_cb
         });
         let mut extra = json!({
+            "urgent_refills":s.urgent_refills,"urgent_packets":s.urgent_packets,
             "requested_frames":s.requested_frames,"driver_open":s.active,"queue_target":s.queue_target,"sustained_reserve":s.sustained_reserve,
             "shared_event_output":bus.shared.load(Acquire),"stream_latency_us":bus.stream_us.load(Relaxed),"recent_gaps":self.gaps,
             "edit_swaps":s.edits,"fast_edits":s.fast,"state_transfers":s.transfers,"edit_us":s.swap_us,

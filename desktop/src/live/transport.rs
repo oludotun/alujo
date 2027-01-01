@@ -83,6 +83,8 @@ impl Click {
 }
 type Prepared = Result<(engine::Live, crate::plugins::Warnings), String>;
 pub struct Player {
+    #[cfg(feature = "rt-audit")]
+    fixed_workers: bool,
     pub warnings: crate::plugins::Warnings,
     project: Arc<Project>,
     root: PathBuf,
@@ -111,6 +113,15 @@ pub struct Player {
     pub latency: usize,
 }
 impl Player {
+    // The graph already owns its worker pool. Change only how many
+    // helpers to wake, without creating threads or changing mix order.
+    pub fn refill_priority(&mut self, urgent: bool) {
+        #[cfg(feature = "rt-audit")]
+        if self.fixed_workers {
+            return;
+        }
+        self.graph.set_workers(if urgent { 8 } else { 4 });
+    }
     pub fn disk_dropouts(&self) -> usize {
         self.graph.disk_dropouts()
     }
@@ -196,6 +207,8 @@ impl Player {
             None
         };
         Ok(Self {
+            #[cfg(feature = "rt-audit")]
+            fixed_workers: workers.is_some(),
             gestures: Default::default(),
             clicks: VecDeque::with_capacity(DEPTH),
             mix_changed: false,
@@ -792,7 +805,7 @@ mod tests {
                     0
                 );
                 for s in packet.audio {
-                    if block < 2 || block > 6 {
+                    if !(2..=6).contains(&block) {
                         assert_eq!(s[0], if block < 2 { at / 8192. } else { -at / 8192. });
                     }
                     at += 48000. / rate as f32;

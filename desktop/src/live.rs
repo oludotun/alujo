@@ -122,7 +122,37 @@ impl Live {
     }
 }
 
+// An ordinary callback consumes about four packets. Detect a second
+// period of debt before the queue empties. Initial priming and the
+// intentional drain for edits must not look like render pressure.
+#[derive(Default)]
+struct Refill {
+    armed: bool,
+    urgent: bool,
+    episodes: usize,
+    packets: usize,
+}
+impl Refill {
+    fn observe(&mut self, target: Option<usize>, queued: usize, period: usize) {
+        let Some(depth) = target else {
+            self.armed = false;
+            self.urgent = false;
+            return;
+        };
+        if queued >= depth {
+            self.armed = true;
+            self.urgent = false;
+        } else if self.armed
+            && !self.urgent
+            && depth - queued >= (2 * period).div_ceil(FRAMES).min(depth / 2).max(1)
+        {
+            self.urgent = true;
+            self.episodes += 1;
+        }
+    }
+}
 struct Feeder {
+    refill: Refill,
     project: Arc<Project>,
     root: PathBuf,
     settings: Transport,
@@ -197,6 +227,7 @@ impl Feeder {
             devices: Arc::new(output::names(false)),
             requested_frames: FRAMES as u32,
             baseline_starved: 0,
+            refill: Refill::default(),
             graph: None,
             preview: None,
             auditions: transport::Auditions::new(),
@@ -251,6 +282,11 @@ impl Feeder {
         let rate = self.rate() as usize;
         let delivered = self.bus.frames.load(Acquire);
         let played = delivered.saturating_sub(self.start_frames);
+        if output::is_exclusive(&self.choice) {
+            // Keep at least a full endpoint refill in editable packets.
+            let periods = output::exclusive_periods(rate, n);
+            return (periods * n).div_ceil(FRAMES).clamp(3, DEPTH);
+        }
         if output::is_dedicated(&self.choice) {
             // One period is already on the driver. Round only after
             // computing the complete reserve to avoid an extra packet per
@@ -291,6 +327,7 @@ impl Feeder {
         }
         self.graph = None;
         self.bus.clear();
+        self.refill.observe(None, 0, 0);
         self.rewriting = 0;
         self.start_frames = self.bus.frames.load(Acquire);
         self.finished = false;
@@ -474,7 +511,7 @@ impl Feeder {
             || !self.playing
             || self.finished
             || self.rate() != self.project.sample_rate
-            || output::is_dedicated(&self.choice)
+            || output::is_asio(&self.choice)
             || !g.compatible_mix(&self.root, &self.settings)
             || g.project().tempo != self.project.tempo
             || g.project().end_tick() != self.project.end_tick()
@@ -613,7 +650,13 @@ impl Feeder {
         if self.finished {
             return Ok(());
         }
-        if self.rewriting == 0 && self.bus.queue.len() >= self.prime_depth() {
+        let queued = self.bus.queue.len();
+        self.refill.observe(
+            self.sustained_reserve(),
+            queued,
+            self.bus.max_buffer.load(Relaxed),
+        );
+        if self.rewriting == 0 && queued >= self.prime_depth() {
             // The first hardware callback can shrink the target while
             // priming. Do not park forever with a full, stopped queue.
             self.bus.playing.store(true, Release);
@@ -631,9 +674,13 @@ impl Feeder {
         let rate = self.rate();
         if let Some(graph) = &mut self.graph {
             let now = Instant::now();
-            let record = self.fade.is_none()
+            let urgent = self.refill.urgent && self.rewriting == 0;
+            self.refill.packets += usize::from(urgent);
+            graph.refill_priority(urgent);
+            let record = !urgent
+                && self.fade.is_none()
                 && self.preview.is_none()
-                && !output::is_dedicated(&self.choice)
+                && !output::is_asio(&self.choice)
                 && rate == self.project.sample_rate;
             let allocations = audit(|| graph.remember(record));
             self.taps.active.dsp_allocations += allocations;
@@ -697,7 +744,13 @@ impl Feeder {
         self.bus.end_packet();
         // Start only when the full reserve is available, even if WASAPI
         // requests a larger period than its nominal 10 ms.
-        if self.finished || self.bus.queue.len() >= self.prime_depth() {
+        let queued = self.bus.queue.len();
+        if self.finished || queued >= self.prime_depth() {
+            self.refill.observe(
+                self.sustained_reserve(),
+                queued,
+                self.bus.max_buffer.load(Relaxed),
+            );
             self.bus.playing.store(true, Release)
         }
         Ok(())
@@ -793,6 +846,16 @@ fn dedicated_queue_handles_aligned_periods_and_underruns() {
     let mut f = Feeder::new();
     f.choice = "WASAPI exclusive · test".into();
     f.bus.buffer.store(144, Relaxed);
+    assert_eq!(f.prime_depth(), 7);
+    f.bus.frames.store(48000, Release);
+    assert_eq!(f.prime_depth(), 7);
+    f.bus.buffer.store(160, Relaxed);
+    assert_eq!(f.prime_depth(), 8);
+    f.bus.buffer.store(512, Relaxed);
+    assert_eq!(f.prime_depth(), 8);
+    f.choice = "ASIO · test".into();
+    f.bus.buffer.store(144, Relaxed);
+    f.bus.frames.store(0, Release);
     assert_eq!(f.prime_depth(), 5);
     f.bus.frames.store(48000, Release);
     assert_eq!(f.prime_depth(), 3);
@@ -868,6 +931,64 @@ fn shared_reserve_yields_to_edits_and_recovers_after_quiet_playback() {
 }
 
 #[test]
+fn refill_needs_a_primed_reserve_and_ends_on_recovery_or_edit() {
+    let mut refill = Refill::default();
+    for queued in 0..=24 {
+        refill.observe(Some(24), queued, 480);
+        assert!(!refill.urgent);
+    }
+    refill.observe(Some(24), 20, 480);
+    assert!(!refill.urgent);
+    for queued in [16, 13, 20, 23] {
+        refill.observe(Some(24), queued, 480);
+        assert!(refill.urgent);
+    }
+    refill.observe(Some(24), 24, 480);
+    assert!(!refill.urgent);
+    assert_eq!(refill.episodes, 1);
+    refill.observe(Some(24), 12, 480);
+    refill.observe(None, 10, 480);
+    refill.observe(Some(24), 8, 480);
+    assert!(!refill.urgent);
+    assert_eq!(refill.episodes, 2);
+}
+
+#[test]
+fn urgent_refill_preserves_pcm_and_restarts_edit_history() {
+    let p = Arc::new(plans::fifty::fixture(false));
+    let make = || {
+        Player::prepare(
+            p.clone(),
+            Path::new("."),
+            0,
+            &Transport::default(),
+            false,
+            None,
+        )
+        .unwrap()
+    };
+    let (mut player, mut reference) = (make(), make());
+    let mut taps = meters::Taps::new(&p, String::new());
+    for i in 0..32 {
+        let urgent = (5..21).contains(&i);
+        player.refill_priority(urgent);
+        assert_eq!(audit(|| player.remember(!urgent)), 0);
+        let (mut got, mut expected) = (Packet::default(), Packet::default());
+        player.fill(&mut got, 48000, false, &mut taps).unwrap();
+        reference
+            .fill(&mut expected, 48000, false, &mut taps)
+            .unwrap();
+        assert_eq!(got.audio, expected.audio);
+        assert_eq!(got.end_frame, expected.end_frame);
+        if urgent {
+            assert_eq!(player.history(), 0);
+        }
+    }
+    assert_eq!(player.history(), 11);
+    assert_eq!(taps.dsp_allocations, 0);
+}
+
+#[test]
 #[ignore = "opens the shared output muted, requires a 48 kHz device with 10 ms periods"]
 fn shared_output_tolerates_delayed_feeder() {
     let mut live = Live::new();
@@ -918,6 +1039,8 @@ fn shared_output_tolerates_delayed_feeder() {
     assert_eq!(s["volume"], 0.);
     assert_eq!(s["dropouts"], 0);
     assert_eq!(s["gap_frames"], 0);
+    assert!(s["urgent_refills"].as_u64().unwrap() > 0);
+    assert!(s["urgent_packets"].as_u64().unwrap() > 0);
     assert!(s["max_silence"].as_u64().unwrap() < 48);
     assert_eq!(s["allocations"], 0);
     assert_eq!(s["dsp_allocations"], 0);

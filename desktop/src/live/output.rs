@@ -411,7 +411,16 @@ fn label(host: &cpal::Host, device: &cpal::Device) -> String {
     )
 }
 pub fn is_dedicated(label: &str) -> bool {
-    label.starts_with("WASAPI exclusive · ") || label.starts_with("ASIO · ")
+    is_exclusive(label) || is_asio(label)
+}
+pub fn is_asio(label: &str) -> bool {
+    label.starts_with("ASIO · ")
+}
+pub fn is_exclusive(label: &str) -> bool {
+    label.starts_with("WASAPI exclusive · ")
+}
+pub fn exclusive_periods(rate: usize, frames: usize) -> usize {
+    (rate * 18).div_ceil(1000 * frames).max(2)
 }
 pub fn names(scan_asio: bool) -> Vec<String> {
     let mut out = vec![String::from("System default")];
@@ -805,7 +814,7 @@ mod tests {
         // methods. This guards application code, not foreign driver internals.
         let shared = include_str!("output.rs").split("fn label(").next().unwrap();
         let exclusive = include_str!("output/exclusive.rs")
-            .split("event.wait_for_event(500)?;")
+            .split("let padding = wait_for_space(")
             .nth(1)
             .unwrap();
         let events = include_str!("output/shared.rs")

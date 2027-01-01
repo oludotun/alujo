@@ -1,10 +1,50 @@
-//! Optional Windows event-driven output. Exclusive endpoints are never
+//! Optional Windows padding-driven output. Exclusive endpoints are never
 //! opened by automatic selection or by capability inspection.
 use super::*;
 use wasapi::{AudioClient, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat};
 
 pub const PREFIX: &str = "WASAPI exclusive · ";
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
+fn can_write(target: usize, padding: usize, period: usize) -> bool {
+    target.saturating_sub(padding) >= period
+}
+
+fn wait_for_space(
+    client: &AudioClient,
+    target: usize,
+    n: usize,
+    stop: &AtomicBool,
+) -> Res<Option<usize>> {
+    let start = Instant::now();
+    while !stop.load(Acquire) {
+        let padding = client.get_current_padding()? as usize;
+        if can_write(target, padding, n) {
+            return Ok(Some(padding));
+        }
+        if start.elapsed() > Duration::from_millis(500) {
+            return Err("Exclusive output stalled".into());
+        }
+        thread::sleep(Duration::from_micros(500));
+    }
+    Ok(None)
+}
+
+#[test]
+fn bursts_cannot_consume_more_than_the_endpoint_has_drained() {
+    let mut padding = 576usize;
+    let mut writes = 0;
+    for drained in [0, 16, 48, 80, 0, 0, 0, 0, 0, 0, 0, 0, 300, 0, 0] {
+        padding -= drained;
+        if can_write(576, padding, 144) {
+            writes += 1;
+            padding += 144;
+        }
+        assert!(padding <= 576);
+    }
+    assert_eq!(writes, 3);
+    assert_eq!(padding, 564);
+    assert!(!can_write(576, 600, 144));
+}
 fn negotiate(client: &AudioClient, rate: u32, frames: u32) -> Res<(WaveFormat, bool, i64)> {
     for (stored, valid, float) in [
         (32, 32, true),
@@ -99,26 +139,37 @@ fn run(
         .get_device_with_name(name)?;
     let mut client = device.get_iaudioclient()?;
     let (format, float, period_hns) = negotiate(&client, rate, frames)?;
+    if period_hns <= 0 || period_hns > 10_000_000 {
+        return Err("Invalid exclusive period".into());
+    }
+    // Event-mode drivers can issue a train of notifications only tens of
+    // microseconds apart. Use the endpoint's actual free space as the clock.
+    let n = ((period_hns * i64::from(rate) + 5_000_000) / 10_000_000) as usize;
+    if n == 0 || n > FRAMES * DEPTH {
+        return Err("Invalid output period".into());
+    }
+    let periods = exclusive_periods(rate as usize, n);
     client.initialize_client(
         &format,
         Direction::Render,
-        StreamMode::EventsExclusive { period_hns },
+        StreamMode::PollingExclusive {
+            period_hns,
+            buffer_duration_hns: periods as i64 * period_hns,
+        },
         None,
     )?;
-    let n = client.get_buffer_size()? as usize;
+    let capacity = client.get_buffer_size()? as usize;
     let width = format.get_blockalign() as usize / 2;
-    if !(2..=4).contains(&width) || (float && width != 4) || n == 0 || n > FRAMES * DEPTH {
+    if !(2..=4).contains(&width) || (float && width != 4) || capacity < 2 * n {
         return Err("Invalid output format".into());
     }
-    let event = client.set_get_eventhandle()?;
+    let target = capacity.min(periods * n);
     let render = client.get_audiorenderclient()?;
     let mut samples = vec![0f32; n * 2];
     let mut bytes = vec![0u8; n * width * 2];
     let mut reader = Reader::default();
     let _priority = super::super::priority::ProAudio::enter();
-    render.write_to_device(&bytes, None)?;
-    // GetStreamLatency reports a stream maximum in 100 ns units. Use
-    // at least one period for this event-driven double-buffered stream.
+    render.write_to_device(&vec![0u8; target * width * 2], None)?;
     let reported = (client.get_stream_latency().unwrap_or(0).max(0) as usize).div_ceil(10);
     let period = (n * 1_000_000).div_ceil(rate as usize);
     bus.stream_us.store(reported, Release);
@@ -127,7 +178,15 @@ fn run(
     client.start_stream()?;
     ready.send(Ok(()))?;
     while !stop.load(Acquire) {
-        event.wait_for_event(500)?;
+        let padding = wait_for_space(&client, target, n, stop)?;
+        let Some(padding) = padding else { break };
+        if padding == 0 && bus.playing.load(Acquire) && !bus.done.load(Acquire) {
+            bus.deadlines.fetch_add(1, Relaxed);
+        }
+        bus.latency.store(
+            reported.max(period) + (padding * 1_000_000).div_ceil(rate as usize),
+            Release,
+        );
         let now = Instant::now();
         let mut result = Ok(());
         let allocation = audit(|| {
