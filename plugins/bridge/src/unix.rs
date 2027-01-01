@@ -1,6 +1,13 @@
 //! POSIX shared memory with a private inherited Unix socket for signals.
 //! Unlink the shared name and close the descriptors before loading plugins.
 use crate::{invalid, wire::BYTES};
+// Darwin reports POSIX shared memory length rounded to pages. Request an
+// exact multiple of both 4 KiB and 16 KiB on Apple hosts so both peers
+// can keep the strict size check. The wire layout excludes the padding.
+#[cfg(target_vendor = "apple")]
+const OBJECT_BYTES: usize = BYTES.next_multiple_of(16 * 1024);
+#[cfg(not(target_vendor = "apple"))]
+const OBJECT_BYTES: usize = BYTES;
 use std::{
     ffi::CString,
     io::{self, Read, Write},
@@ -75,9 +82,9 @@ impl Channel {
             let file = std::fs::File::from_raw_fd(fd);
             let name = Name(id);
             if create {
-                file.set_len(BYTES as u64)?;
+                file.set_len(OBJECT_BYTES as u64)?;
             }
-            if file.metadata()?.len() != BYTES as u64 {
+            if file.metadata()?.len() != OBJECT_BYTES as u64 {
                 return Err(invalid("invalid mapping size"));
             }
             let base = libc::mmap(
