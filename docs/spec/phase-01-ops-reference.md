@@ -141,9 +141,39 @@ Remove the section label.
 {"id":"sec_a","op":"section.delete","version":1}
 ```
 
+## arrangement.move
+
+Move a whole section to a one-based final bar, including clips, automation, chords, markers, tempo and meter. Use alone. Set fixed_tempo to keep tempo and meter in place.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `bar` | integer | — | — | required | `2` |
+| `fixed_tempo` | boolean | — | — | false | `true` |
+| `id` | string | — | "^sec_[a-z0-9_]{1,24}$" | required | `"sec_a"` |
+| `op` | constant | — | "arrangement.move" | required | `"arrangement.move"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"bar":2,"fixed_tempo":true,"id":"sec_a","op":"arrangement.move","version":1}
+```
+
+## arrangement.duplicate
+
+Insert an independent copy of a whole section and its music immediately after it. Use alone.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^sec_[a-z0-9_]{1,24}$" | required | `"sec_a"` |
+| `op` | constant | — | "arrangement.duplicate" | required | `"arrangement.duplicate"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"sec_a","op":"arrangement.duplicate","version":1}
+```
+
 ## section.move
 
-Change the section start.
+Move the label only. Use arrangement.move for music.
 
 | Field | Type | Unit | Range | If omitted | Example |
 |---|---|---|---|---|---|
@@ -161,7 +191,7 @@ Change the section start.
 
 ## section.duplicate
 
-Copy after the section, then apply overrides.
+Copy only the label. Use arrangement.duplicate for music.
 
 | Field | Type | Unit | Range | If omitted | Example |
 |---|---|---|---|---|---|
@@ -487,6 +517,13 @@ Place existing content on a track.
 | `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
 | `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | required | `"cnt_a"` |
+| `value.elapsed_frames` | ["integer","null"] | frames | — | optional | `null` |
+| `value.envelope_frames` | ["object","null"] | — | — | optional | `null` |
+| `value.envelope_frames.end` | integer | frames | — | 0 | `0` |
+| `value.envelope_frames.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.line` | array | — | — | [] | `[]` |
+| `value.envelope_frames.start` | integer | frames | — | 0 | `0` |
 | `value.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
 | `value.gain_db` | number | dB | -144…48 | 0.0 | `0.0` |
@@ -525,6 +562,13 @@ Change clip settings.
 | `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
 | `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
+| `value.elapsed_frames` | ["integer","null"] | frames | — | unchanged | `null` |
+| `value.envelope_frames` | ["object","null"] | — | — | unchanged | `null` |
+| `value.envelope_frames.end` | integer | frames | — | 0 | `0` |
+| `value.envelope_frames.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.line` | array | — | — | [] | `[]` |
+| `value.envelope_frames.start` | integer | frames | — | 0 | `0` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.gain_db` | number | dB | -144…48 | unchanged | `0.0` |
@@ -577,6 +621,13 @@ Move a clip in time or between tracks.
 | `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
 | `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
+| `value.elapsed_frames` | ["integer","null"] | frames | — | unchanged | `null` |
+| `value.envelope_frames` | ["object","null"] | — | — | unchanged | `null` |
+| `value.envelope_frames.end` | integer | frames | — | 0 | `0` |
+| `value.envelope_frames.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.line` | array | — | — | [] | `[]` |
+| `value.envelope_frames.start` | integer | frames | — | 0 | `0` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.gain_db` | number | dB | -144…48 | unchanged | `0.0` |
@@ -615,6 +666,13 @@ Set the clip duration.
 | `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
 | `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
+| `value.elapsed_frames` | ["integer","null"] | frames | — | unchanged | `null` |
+| `value.envelope_frames` | ["object","null"] | — | — | unchanged | `null` |
+| `value.envelope_frames.end` | integer | frames | — | 0 | `0` |
+| `value.envelope_frames.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.line` | array | — | — | [] | `[]` |
+| `value.envelope_frames.start` | integer | frames | — | 0 | `0` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.gain_db` | number | dB | -144…48 | unchanged | `0.0` |
@@ -655,6 +713,13 @@ Cut strictly inside the clip. Overrides affect the second half.
 | `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
 | `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
+| `value.elapsed_frames` | ["integer","null"] | frames | — | unchanged | `null` |
+| `value.envelope_frames` | ["object","null"] | — | — | unchanged | `null` |
+| `value.envelope_frames.end` | integer | frames | — | 0 | `0` |
+| `value.envelope_frames.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.line` | array | — | — | [] | `[]` |
+| `value.envelope_frames.start` | integer | frames | — | 0 | `0` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.gain_db` | number | dB | -144…48 | unchanged | `0.0` |
@@ -694,6 +759,13 @@ Place a linked copy after the source, then apply overrides.
 | `value.audio.shape` | integer | — | 0…255 | 0 | `0` |
 | `value.audio.take` | integer | — | 0…∞ | 0 | `0` |
 | `value.content` | string | — | — | unchanged | `""` |
+| `value.elapsed_frames` | ["integer","null"] | frames | — | unchanged | `null` |
+| `value.envelope_frames` | ["object","null"] | — | — | unchanged | `null` |
+| `value.envelope_frames.end` | integer | frames | — | 0 | `0` |
+| `value.envelope_frames.fade_in` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.fade_out` | integer | ticks | 0…∞ | 0 | `0` |
+| `value.envelope_frames.line` | array | — | — | [] | `[]` |
+| `value.envelope_frames.start` | integer | frames | — | 0 | `0` |
 | `value.fade_in` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.fade_out` | integer | ticks | 0…∞ | unchanged | `0` |
 | `value.gain_db` | number | dB | -144…48 | unchanged | `0.0` |

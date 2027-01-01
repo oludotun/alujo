@@ -477,7 +477,8 @@ impl App {
                     ui.label("Move to bar");
                     ui.add(DragValue::new(&mut self.section_at).range(1..=10000));
                     if ui.button("Move section").clicked() {
-                        let ops = section(&p, &self.section_key, p.bar_tick((self.section_at-1) as f64), self.move_tempo);
+                        let dst = alujo_studio::ops::arrangement::destination(&p, s, self.section_at, self.move_tempo);
+                        let ops = section(&p, &self.section_key, dst, self.move_tempo);
                         if !ops.is_empty() {
                             self.submit_command("song_map",ops)
                         }

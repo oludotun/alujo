@@ -1,7 +1,10 @@
 //! The editor emits ordinary reversible project operations. Files remain immutable.
 use super::*;
-use alujo_studio::audio;
-use alujo_time::{Frame as SampleFrame, Tick};
+use alujo_studio::{
+    audio,
+    ops::arrangement::{independent as independent_copy, placement, val, value_at},
+};
+use alujo_time::{Frame as SampleFrame, TempoMap, Tick};
 
 fn create(c: &Clip) -> Value {
     json!({"op":"clip.create","id":fresh("clp"),"value":c})
@@ -12,8 +15,64 @@ fn update(id: &str, v: Value) -> Value {
 fn remove(id: &str) -> Value {
     json!({"op":"clip.delete","id":id})
 }
-fn part(c: &Clip, a: i64, b: i64) -> Clip {
-    c.section(a, b)
+// Keep both sides of a splice. Its ranges are half-open integer ticks.
+fn anchor(clock: &TempoMap, points: &mut BTreeMap<i64, f64>, lane: &Lane, src: i64, dst: i64) {
+    if (0..=2_000_000_000).contains(&dst) && src >= 0 {
+        points.insert(dst, value_at(clock, &lane.points, src));
+    }
+}
+fn curve(p: &Project, clock: &TempoMap, lane: &Lane, a: i64, b: i64) -> Vec<Point> {
+    let mut points: BTreeMap<_, _> = lane
+        .points
+        .iter()
+        .filter(|q| (a..b).contains(&q.at))
+        .map(|q| (q.at - a, q.value))
+        .collect();
+    for t in &p.tempo {
+        if (a..b).contains(&t.at) {
+            anchor(clock, &mut points, lane, t.at, t.at - a);
+        }
+    }
+    anchor(clock, &mut points, lane, a, 0);
+    anchor(clock, &mut points, lane, b - 1, b - 1 - a);
+    points
+        .into_iter()
+        .map(|(at, value)| Point { at, value })
+        .collect()
+}
+fn replace_curve(
+    p: &Project,
+    clock: &TempoMap,
+    old: Option<&Lane>,
+    at: i64,
+    length: i64,
+    cut: &Lane,
+) -> Lane {
+    let mut points = BTreeMap::new();
+    let end = at + length;
+    if let Some(old) = old {
+        points.extend(
+            old.points
+                .iter()
+                .filter(|q| !(at..end).contains(&q.at))
+                .map(|q| (q.at, q.value)),
+        );
+        anchor(clock, &mut points, old, at - 1, at - 1);
+        anchor(clock, &mut points, old, end, end);
+    }
+    for t in &p.tempo {
+        if (at..end).contains(&t.at) {
+            points.insert(t.at, val(&cut.points, t.at - at));
+        }
+    }
+    points.extend(cut.points.iter().map(|q| (q.at + at, q.value)));
+    Lane {
+        points: points
+            .into_iter()
+            .map(|(at, value)| Point { at, value })
+            .collect(),
+        ..cut.clone()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -26,6 +85,7 @@ enum Action {
 }
 #[derive(Default)]
 struct TimeClipboard {
+    length: i64,
     clips: Vec<Clip>,
     lanes: BTreeMap<String, Lane>,
 }
@@ -37,18 +97,11 @@ impl TimeClipboard {
             copy.at += at;
             ops.push(create(&copy));
         }
+        let clock = p.tempo_map().expect("validated tempo");
         for (id, cut) in &self.lanes {
-            let mut lane = cut.clone();
-            let mut points = BTreeMap::new();
-            if let Some(old) = p.lanes.get(id) {
-                points.extend(old.points.iter().map(|q| (q.at, q.value)));
-            }
-            points.extend(cut.points.iter().map(|q| (q.at + at, q.value)));
-            lane.points = points
-                .into_iter()
-                .map(|(at, value)| Point { at, value })
-                .collect();
-            ops.push(json!({"op":"param.automate","id":id,"value":lane}));
+            let old = p.lanes.get(id);
+            let lane = replace_curve(p, &clock, old, at, self.length, cut);
+            ops.extend(lane_ops(id, &lane, old));
         }
         ops
     }
@@ -78,6 +131,11 @@ fn range(
         return (ops, clipboard);
     }
     let length = b - a;
+    clipboard.length = length;
+    let Ok(clock) = p.tempo_map() else {
+        return (ops, clipboard);
+    };
+    let mut copies = BTreeMap::new();
     let insert = action == Action::Insert;
     let duplicate = action == Action::Duplicate;
     let edge = if duplicate { b } else { a };
@@ -96,10 +154,15 @@ fn range(
         let lo = c.at.max(a);
         let hi = end.min(b);
         if lo < hi && (action == Action::Cut || duplicate) {
-            let mut copy = part(c, lo, hi);
+            let mut copy = c.section_in(&clock, lo, hi);
+            let data = &p.contents[&c.content];
+            if data.frame_locked() {
+                copy.elapsed_frames = Some(c.elapsed(&clock, lo));
+            }
             copy.at -= a;
             if duplicate {
                 copy.at += b;
+                independent_copy(p, &mut copy, &mut copies, &mut ops, &mut fresh);
                 ops.push(create(&copy));
             } else {
                 clipboard.clips.push(copy);
@@ -110,9 +173,9 @@ fn range(
                 continue;
             }
             if c.at >= edge {
-                ops.push(update(id, json!({"at":c.at+shift})));
+                ops.push(update(id, placement(p, &clock, c, c.at, c.at + shift)));
             } else if end > edge {
-                ops.push(json!({"op":"clip.split","id":id,"at":edge,"new_id":fresh("clp"),"value":{"at":edge+shift}}));
+                ops.push(json!({"op":"clip.split","id":id,"at":edge,"new_id":fresh("clp"),"value":placement(p,&clock,c,edge,edge+shift)}));
             }
         } else if lo < hi {
             if action == Action::Split && lo == c.at && hi == end {
@@ -121,7 +184,7 @@ fn range(
             // Cut right to left. Each split transfers note pins to the
             // surviving piece before any material is removed.
             if hi < end {
-                ops.push(json!({"op":"clip.split","id":id,"at":hi,"new_id":fresh("clp"),"value":{"at":hi+shift}}));
+                ops.push(json!({"op":"clip.split","id":id,"at":hi,"new_id":fresh("clp"),"value":placement(p,&clock,c,hi,hi+shift)}));
             }
             let middle = if c.at < lo {
                 let part_id = fresh("clp");
@@ -134,7 +197,7 @@ fn range(
                 ops.push(remove(&middle))
             }
         } else if c.at >= b && shift != 0 {
-            ops.push(update(id, json!({"at":c.at+shift})));
+            ops.push(update(id, placement(p, &clock, c, c.at, c.at + shift)));
         }
     }
     // Move automation on the same tracks and their insert devices.
@@ -146,39 +209,71 @@ fn range(
                 continue;
             }
             if action == Action::Cut {
-                let mut saved = l.clone();
-                saved.points.retain(|q| (a..b).contains(&q.at));
-                if !saved.points.is_empty() {
-                    for q in &mut saved.points {
-                        q.at -= a;
-                    }
-                    clipboard.lanes.insert(id.clone(), saved);
-                }
+                clipboard.lanes.insert(
+                    id.clone(),
+                    Lane {
+                        points: curve(p, &clock, l, a, b),
+                        ..l.clone()
+                    },
+                );
             }
             let mut points = BTreeMap::new();
             for q in &l.points {
-                let inside = (a..b).contains(&q.at);
-                if inside && !insert && !duplicate {
+                if !insert && !duplicate && (a..b).contains(&q.at) {
                     continue;
                 }
                 let at = if q.at >= edge { q.at + shift } else { q.at };
                 points.insert(at, q.value);
             }
-            if duplicate {
-                for q in l.points.iter().filter(|q| (a..b).contains(&q.at)) {
-                    points.insert(q.at + length, q.value);
+            if duplicate && !ripple {
+                let copy = Lane {
+                    points: curve(p, &clock, l, a, b),
+                    ..l.clone()
+                };
+                ops.extend(lane_ops(
+                    id,
+                    &replace_curve(p, &clock, Some(l), b, length, &copy),
+                    Some(l),
+                ));
+                continue;
+            }
+            if ripple {
+                // Break at tempo changes in both the source and destination.
+                let start = if insert || duplicate { edge } else { b };
+                for t in &p.tempo {
+                    for src in [t.at, t.at - shift] {
+                        if src >= start {
+                            anchor(&clock, &mut points, l, src, src + shift);
+                        }
+                    }
+                    if duplicate && (b..b + length).contains(&t.at) {
+                        anchor(&clock, &mut points, l, t.at - length, t.at);
+                    }
                 }
             }
-            let out: Vec<_> = points
-                .into_iter()
-                .map(|(at, value)| Point { at, value })
-                .collect();
-            if out != l.points {
-                ops.push(if out.is_empty() {
-                    json!({"op":"automation.clear","id":id})
-                } else {
-                    json!({"op":"automation.splice","id":id,"index":0,"remove":l.points.len(),"points":out})
-                });
+            if insert || duplicate {
+                anchor(&clock, &mut points, l, edge - 1, edge - 1);
+                anchor(&clock, &mut points, l, edge, edge + shift);
+                if duplicate {
+                    points.extend(
+                        curve(p, &clock, l, a, b)
+                            .into_iter()
+                            .map(|q| (b + q.at, q.value)),
+                    );
+                }
+            } else if !points.is_empty() || ripple {
+                anchor(&clock, &mut points, l, a - 1, a - 1);
+                anchor(&clock, &mut points, l, b, if ripple { a } else { b });
+            }
+            let lane = Lane {
+                points: points
+                    .into_iter()
+                    .map(|(at, value)| Point { at, value })
+                    .collect(),
+                ..l.clone()
+            };
+            if lane != *l {
+                ops.extend(lane_ops(id, &lane, Some(l)));
             }
         }
     }
@@ -254,7 +349,8 @@ fn comp(p: &Project, group: &str, take: u32, a: i64, b: i64) -> Vec<Value> {
             continue;
         }
         sources.insert(c.track.clone());
-        let mut piece = part(c, left, right);
+        let mut piece = c.section_in(&map, left, right);
+        piece.envelope_frames = None;
         piece.mute = false;
         let audio = piece.audio.as_mut().unwrap();
         audio.lane = false;
@@ -296,15 +392,17 @@ fn comp(p: &Project, group: &str, take: u32, a: i64, b: i64) -> Vec<Value> {
         }
         ops.push(remove(id));
         if c.at < a {
-            let mut left = part(c, c.at, (a + width).min(end));
+            let mut left = c.section_in(&map, c.at, (a + width).min(end));
             left.audio.as_mut().unwrap().shape = 1;
+            left.envelope_frames = None;
             left.audio.as_mut().unwrap().fade_trim = None;
             left.fade_out = left.length.min(width);
             ops.push(create(&left));
         }
         if end > b {
-            let mut right = part(c, (b - width).max(c.at), end);
+            let mut right = c.section_in(&map, (b - width).max(c.at), end);
             right.audio.as_mut().unwrap().shape = 1;
+            right.envelope_frames = None;
             right.audio.as_mut().unwrap().fade_trim = None;
             right.fade_in = right.length.min(width);
             ops.push(create(&right));
@@ -441,7 +539,7 @@ fn slices(p: &Project, id: &str, c: &Clip, regions: &[[usize; 2]]) -> Vec<Value>
     let clip_start = map.frame_at(Tick(c.at)).0;
     let data = &p.contents[&c.content];
     let delay = c.audio.as_ref().map_or(0, |a| i64::from(a.delay));
-    let off = clip_start - map.frame_at(Tick(c.at - c.offset)).0 - delay;
+    let off = c.elapsed(&map, c.at) - delay;
     let start = clip_start + (-off).max(0);
     if start >= map.frame_at(Tick(c.at + c.length)).0 {
         return vec![];
@@ -480,6 +578,8 @@ fn slices(p: &Project, id: &str, c: &Clip, regions: &[[usize; 2]]) -> Vec<Value>
         let e = map.tick_at(SampleFrame(tail)).0;
         piece.length = (e + i64::from(map.frame_at(Tick(e)).0 < tail) - t).max(1);
         piece.offset = 0;
+        piece.elapsed_frames = None;
+        piece.envelope_frames = None;
         piece.loop_ticks = None;
         piece.fade_in = 0;
         piece.fade_out = 0;
@@ -568,6 +668,15 @@ fn envelope(ui: &mut Ui, c: &Clip, id: &str, ops: &mut Vec<Value>) {
 }
 
 impl EditorState {
+    pub(super) fn selection(&self, clip: &str) -> Option<Value> {
+        (self.open && self.clip == clip && self.a < self.b).then(|| {
+            json!({
+                "range":[self.a,self.b],
+                "ripple":(["off","selected","all"][self.scope])
+            })
+        })
+    }
+
     fn time(
         &mut self,
         ui: &mut Ui,
@@ -1180,6 +1289,9 @@ impl App {
 }
 
 #[cfg(test)]
+mod audit;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     fn fixture(count: usize) -> Project {
@@ -1281,7 +1393,12 @@ mod tests {
         store
             .apply(json!({"author":"desktop","ops":paste}), false)
             .unwrap();
-        assert_eq!(store.project.lanes["lan_x"].points[0].at, PPQ + 14);
+        assert!(
+            store.project.lanes["lan_x"]
+                .points
+                .iter()
+                .any(|pt| pt.at == PPQ + 14 && pt.value == -6.)
+        );
         assert_eq!(store.project.clips.values().next().unwrap().at, PPQ);
         drop(store);
         std::fs::remove_dir_all(dir).unwrap();

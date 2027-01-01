@@ -14,16 +14,7 @@ pub struct Location {
 }
 
 fn note_at(c: &Clip, n: &Note) -> Option<i64> {
-    let shift = |k: &str| {
-        n.expr
-            .get(k)
-            .and_then(|v| v.first())
-            .map_or(0, |v| (v.value as i64).clamp(-1_000_000, 1_000_000))
-    };
-    let at =
-        n.at.saturating_add(shift("timing"))
-            .saturating_add(shift("humanise"))
-            .max(0);
+    let at = n.attack();
     let local = if let Some(loop_ticks) = c.loop_ticks {
         if loop_ticks <= 0 || at >= loop_ticks {
             return None;

@@ -1,0 +1,108 @@
+{
+  "identical_runs": 2,
+  "observations": {
+    "automation": {
+      "cut": {
+        "affected_retained_ticks": 11519,
+        "clipboard_lanes": 0,
+        "max_error_db": 4.0
+      },
+      "delete": {
+        "affected_retained_ticks": 11519,
+        "max_error_db": 4.0
+      },
+      "duplicate": {
+        "affected_retained_ticks": 15359,
+        "copy_start_db": -14.4,
+        "distinct_content_ids": 1,
+        "max_error_db": 2.4000000000000004,
+        "source_start_db": -18.0
+      },
+      "insert": {
+        "affected_retained_ticks": 15359,
+        "max_error_db": 3.5999999999999996
+      },
+      "section": {
+        "affected_retained_ticks": 0,
+        "max_error_db": 3.552713678800501e-15
+      },
+      "split": {
+        "affected_retained_ticks": 0,
+        "max_error_db": 0.0
+      }
+    },
+    "links": {
+      "copy": {
+        "original_notes_after_editing_duplicate": 0
+      },
+      "link": {
+        "original_notes_after_editing_duplicate": 1
+      },
+      "range": {
+        "original_notes_after_editing_duplicate": 1
+      }
+    },
+    "meter": {
+      "actual_bar": 3,
+      "first_three_bars_quarters": [
+        3,
+        1,
+        4
+      ],
+      "marker_quarters": 3,
+      "moved_start_quarters": 4,
+      "requested_bar": 2
+    },
+    "samples": {
+      "down_octave": {
+        "different": 18000,
+        "first": 6000,
+        "frames": 24000,
+        "peak_abs": 0.2729179263114929
+      },
+      "move_flat": {
+        "different": 0,
+        "first": null,
+        "frames": 24000,
+        "peak_abs": 0.0
+      },
+      "move_tempo": {
+        "different": 6000,
+        "first": 18000,
+        "frames": 36000,
+        "peak_abs": 0.239013671875
+      },
+      "overlap": {
+        "different": 0,
+        "first": null,
+        "frames": 24000,
+        "peak_abs": 0.0
+      },
+      "plain": {
+        "different": 0,
+        "first": null,
+        "frames": 24000,
+        "peak_abs": 0.0
+      },
+      "reverse_envelope": {
+        "different": 0,
+        "first": null,
+        "frames": 24000,
+        "peak_abs": 0.0
+      },
+      "tempo_split": {
+        "different": 0,
+        "first": null,
+        "frames": 36000,
+        "peak_abs": 0.0
+      },
+      "up_octave": {
+        "different": 18000,
+        "first": 6000,
+        "frames": 24000,
+        "peak_abs": 0.2524864077568054
+      }
+    }
+  },
+  "production": "b88e535"
+}

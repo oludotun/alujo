@@ -46,15 +46,7 @@ impl Mix {
         self.cancelled = true
     }
 }
-pub(super) fn val(points: &[Point], at: i64) -> f64 {
-    let i = points.partition_point(|p| p.at <= at);
-    let a = &points[i.saturating_sub(1)];
-    if i == 0 || i == points.len() {
-        return a.value;
-    }
-    let b = &points[i];
-    a.value + (b.value - a.value) * (at - a.at) as f64 / (b.at - a.at) as f64
-}
+pub(super) use alujo_studio::ops::arrangement::val;
 fn shaped(a: &Point, b: &Point, curve: Curve) -> Vec<Point> {
     let n = (b.at - a.at).clamp(1, 64);
     let count = if curve == Curve::Linear { 1 } else { n };

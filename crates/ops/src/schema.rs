@@ -179,8 +179,10 @@ operations! {
     "section.create" => "Add a named time span." [fresh("sec"),object::<Section>(json!({"name":"Verse"})).optional("record defaults")],
     "section.update" => "Change section fields." [target("sec"),changes::<Section>(json!({"name":"Intro"}))],
     "section.delete" => "Remove the section label." [target("sec")],
-    "section.move" => "Change the section start." [target("sec"),changes::<Section>(json!({"at":15360}))],
-    "section.duplicate" => "Copy after the section, then apply overrides." [target("sec"),copy("sec"),changes::<Section>(json!({"name":"Verse 2"}))],
+    "arrangement.move" => "Move a whole section to a one-based final bar, including clips, automation, chords, markers, tempo and meter. Use alone. Set fixed_tempo to keep tempo and meter in place." [target("sec"),integer("bar",2),switch("fixed_tempo")],
+    "arrangement.duplicate" => "Insert an independent copy of a whole section and its music immediately after it. Use alone." [target("sec")],
+    "section.move" => "Move the label only. Use arrangement.move for music." [target("sec"),changes::<Section>(json!({"at":15360}))],
+    "section.duplicate" => "Copy only the label. Use arrangement.duplicate for music." [target("sec"),copy("sec"),changes::<Section>(json!({"name":"Verse 2"}))],
     "marker.create" => "Add a timeline marker." [fresh("mrk"),object::<Marker>(json!({"name":"Cue"})).optional("record defaults")],
     "marker.update" => "Change a marker." [target("mrk"),changes::<Marker>(json!({"at":15360}))],
     "marker.delete" => "Remove a marker." [target("mrk")],
@@ -253,9 +255,8 @@ fn annotate(key: &str, node: &mut Value, example: &Value, owner: &str) {
     let kind = node["title"].as_str().unwrap_or(owner).to_owned();
     let unit = match key {
         "at" | "offset" | "length" | "loop_ticks" | "fade_in" | "fade_out" | "shift" => "ticks",
-        "start" | "end" | "frames" | "start_frame" | "end_frame" | "loop_start" | "loop_end" => {
-            "frames"
-        }
+        "elapsed_frames" | "start" | "end" | "frames" | "start_frame" | "end_frame"
+        | "loop_start" | "loop_end" => "frames",
         "transpose" => "semitones",
         "detune_cents" | "tune" | "vel_tune" | "wheel_tune" => "cents",
         "cutoff" | "rate" => "Hz",

@@ -62,16 +62,6 @@ impl Expression {
         ]
     }
 }
-fn attack(n: &Note) -> i64 {
-    let shift = |kind: &str| {
-        n.expr
-            .get(kind)
-            .and_then(|v| v.first())
-            .map_or(0, |p| clamp(p.value, -1e6, 1e6) as i64)
-    };
-    (n.at + shift("timing") + shift("humanise")).max(0)
-}
-
 enum Kind {
     Synth(Arc<Device>, f64, Option<Box<Expression>>),
     Drum(Drum),
@@ -122,6 +112,7 @@ impl Fade {
 }
 
 struct Sample {
+    elapsed: usize,
     data: Arc<stream::Pcm>,
     line: Arc<Vec<(i64, f64)>>,
     start: usize,
@@ -276,6 +267,11 @@ impl Playing {
                 [y * 0.72; 2]
             }
             Kind::Sample(s) => {
+                // Absolute phase preserves the interpolation window and avoids
+                // accumulating different rounding errors on either side of a cut.
+                if s.env.is_none() {
+                    self.pos = s.start as f64 + (s.elapsed + age) as f64 * s.step;
+                }
                 let looped = s.looped.filter(|_| !(s.loop_sustain && released));
                 if let Some((lo, hi)) = looped
                     && self.pos >= hi as f64
@@ -419,6 +415,7 @@ impl Source {
                         (Kind::Synth(a, _, ex), Kind::Synth(b, _, ey)) => a == b && ex == ey,
                         (Kind::Sample(a), Kind::Sample(b)) => {
                             a.start == b.start
+                                && a.elapsed == b.elapsed
                                 && a.end == b.end
                                 && a.looped == b.looped
                                 && a.step == b.step
@@ -732,6 +729,16 @@ pub(super) fn compile(
                 fade_out: (absolute(end_tick) - absolute(end_tick - clip.fade_out.min(duration)))
                     .max(0) as usize,
             };
+            let envelope = clip
+                .envelope_frames
+                .as_ref()
+                .filter(|_| data.frame_locked());
+            if let Some(env) = envelope {
+                fade.start = absolute(clip.at) + env.start;
+                fade.end = (absolute(clip.at) + env.end).max(0) as usize;
+                fade.fade_in = env.fade_in as usize;
+                fade.fade_out = env.fade_out as usize;
+            }
             let step = clip.loop_ticks.unwrap_or(clip.length);
             let shift = clip.loop_ticks.map_or(clip.offset, |l| clip.offset % l);
             let mut base = clip.at - shift;
@@ -747,7 +754,14 @@ pub(super) fn compile(
                 clip.audio
                     .iter()
                     .flat_map(|a| &a.line)
-                    .map(|p| (absolute(clip.at + p.at) + delay as i64, db(p.value)))
+                    .enumerate()
+                    .map(|(i, p)| {
+                        let at = envelope.map_or_else(
+                            || absolute(clip.at + p.at),
+                            |env| absolute(clip.at) + env.line[i],
+                        );
+                        (at + delay as i64, db(p.value))
+                    })
                     .collect::<Vec<_>>(),
             );
             // Reject pathological loop and region products before expansion.
@@ -812,26 +826,17 @@ pub(super) fn compile(
                     } else {
                         pcm
                     };
-                    let offset =
-                        (map.frame_at(Tick(begin)).0 - map.frame_at(Tick(base)).0) as usize;
-                    let offset = offset.saturating_sub(delay);
+                    let elapsed = clip.elapsed_in(map, begin, data.frame_locked()) as usize;
+                    let offset = elapsed.saturating_sub(delay);
                     let dst = |f| warp.as_ref().map_or(f, |w| w.destination(f));
-                    let mut end_frame = data.end_frame.map_or(pcm.len(), dst).min(pcm.len());
-                    let mut start_frame = dst(data.start_frame);
-                    if data.reverse {
-                        end_frame = end_frame.saturating_sub(offset);
-                    } else {
-                        start_frame = start_frame.saturating_add(offset);
-                    }
-                    if start_frame < end_frame {
+                    let end_frame = data.end_frame.map_or(pcm.len(), dst).min(pcm.len());
+                    let start_frame = dst(data.start_frame);
+                    let step = exp2(clip.transpose as f64 / 12.);
+                    if start_frame as f64 + offset as f64 * step < end_frame as f64 {
                         output.entry(track_id.clone()).or_default().add(
                             &mut event_budget,
                             Event {
-                                start: frame(begin)
-                                    + delay.saturating_sub(
-                                        (map.frame_at(Tick(begin)).0 - map.frame_at(Tick(base)).0)
-                                            as usize,
-                                    ),
+                                start: frame(begin) + delay.saturating_sub(elapsed),
                                 off: frame(stop),
                                 velocity: gain,
                                 key: 0.,
@@ -844,7 +849,8 @@ pub(super) fn compile(
                                     line: line.clone(),
                                     start: start_frame,
                                     end: end_frame,
-                                    step: exp2(clip.transpose as f64 / 12.),
+                                    step,
+                                    elapsed: offset,
                                     looped: None,
                                     loop_sustain: false,
                                     reverse: data.reverse,
@@ -858,7 +864,7 @@ pub(super) fn compile(
                 }
                 if external || (!implicit_bypassed && !instrument.bypass) {
                     for (key, n) in &data.notes {
-                        let at = base + attack(n);
+                        let at = base + n.attack();
                         if n.mute || n.velocity == 0. || at >= stop || at + n.length <= begin {
                             continue;
                         }
@@ -988,6 +994,7 @@ pub(super) fn compile(
                         16.,
                     ));
                     let sample = Sample {
+                        elapsed: 0,
                         line: Arc::default(),
                         data,
                         start: r.start,
@@ -1033,12 +1040,22 @@ pub(super) fn compile(
                 && event.off > origin
                 && event.start <= origin + rate as usize / 2
             {
-                let shift = (origin.saturating_sub(event.start) as f64 * s.step) as usize;
+                let shift =
+                    ((s.elapsed + origin.saturating_sub(event.start)) as f64 * s.step) as usize;
                 let at = if s.reverse {
-                    s.end.saturating_sub(shift + 1)
+                    s.end.saturating_sub(shift.saturating_add(1))
                 } else {
                     s.start.saturating_add(shift)
                 };
+                // Sinc interpolation spans both sides of a page boundary.
+                if s.step != 1. {
+                    let guard = if s.reverse {
+                        at.saturating_add(8).min(s.data.len().saturating_sub(1))
+                    } else {
+                        at.saturating_sub(8)
+                    };
+                    cache.prime(&s.data, guard, s.reverse)?;
+                }
                 cache.prime(&s.data, at, s.reverse)?;
             }
         }
@@ -1168,7 +1185,7 @@ mod expression_tests {
             .insert("timing".into(), vec![Point { at: 0, value: 960. }]);
         n.expr
             .insert("humanise".into(), vec![Point { at: 0, value: -60. }]);
-        assert_eq!(attack(&n), PPQ + 900);
+        assert_eq!(n.attack(), PPQ + 900);
         assert_eq!(n.at, PPQ);
         // The clip was trimmed halfway through the note.
         let curves = Expression::compile(&n, -PPQ / 2, &map, &mut 2)

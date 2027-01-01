@@ -1,4 +1,5 @@
 //! Versioned edits. A batch gets a private JSON view until its final reference check.
+pub mod arrangement;
 mod pattern;
 use crate::{Error, Result, formats::parse_notes, model::*};
 use serde::{Deserialize, Serialize};
@@ -180,6 +181,27 @@ fn merge(node: &mut Value, patch: &Value) -> Result<()> {
         node[k] = v.clone();
     }
     Ok(())
+}
+// Derived frame coordinates no longer describe an explicitly re-trimmed
+// clip. Apply this rule equally to overrides on split and duplicate.
+fn merge_record(kind: &str, obj: &mut Value, patch: &Value) -> Result<()> {
+    if kind == "clip" {
+        let changed = |field: &str| patch.get(field).is_some_and(|v| v != &obj[field]);
+        let trim = changed("offset") || changed("loop_ticks");
+        let envelope = changed("fade_in")
+            || changed("fade_out")
+            || changed("length")
+            || patch.get("audio").is_some_and(|v| {
+                v["line"] != obj["audio"]["line"] || v["fade_trim"] != obj["audio"]["fade_trim"]
+            });
+        if trim {
+            obj.as_object_mut().unwrap().remove("elapsed_frames");
+        }
+        if envelope {
+            obj.as_object_mut().unwrap().remove("envelope_frames");
+        }
+    }
+    merge(obj, patch)
 }
 fn remove(doc: &mut Value, k: &str, id: &str) {
     if let Some(m) = doc[k].as_object_mut() {
@@ -428,6 +450,8 @@ fn apply_ops(project: &Project, mut doc: Value, ops: &mut [Value], revision: u64
     if ops.is_empty() || ops.len() > 10000 {
         return Err(bad("ops", "Use 1–10000 operations"));
     }
+    let standalone = ops.len() == 1;
+    let mut trim_clock = None;
     for (i, o) in ops.iter_mut().enumerate() {
         let res = (|| -> Result<()> {
             let name = text(o, "op")?.to_owned();
@@ -453,6 +477,34 @@ fn apply_ops(project: &Project, mut doc: Value, ops: &mut [Value], revision: u64
             }
             match name.as_str() {
                 _ if f == "comment" => crate::comments::apply(&mut doc, o)?,
+                "arrangement.move" | "arrangement.duplicate" => {
+                    if !standalone {
+                        return Err(bad("ops", "Use an arrangement operation by itself"));
+                    }
+                    let section = project
+                        .sections
+                        .get(k)
+                        .ok_or_else(|| Error::new("E_UNKNOWN_ID", "id", k))?;
+                    let tempo = o["fixed_tempo"] != true;
+                    let dst = if verb == "move" {
+                        let bar = o["bar"]
+                            .as_i64()
+                            .filter(|v| (1..=1_000_000).contains(v))
+                            .ok_or_else(|| bad("bar", "Use a one-based bar up to 1000000"))?;
+                        Some(arrangement::destination(project, section, bar, tempo))
+                    } else {
+                        None
+                    };
+                    let mut slot = 0;
+                    let mut edits = arrangement::section(project, k, dst, tempo, |pre| {
+                        slot += 1;
+                        new_id(pre, slot)
+                    });
+                    if edits.is_empty() {
+                        return Err(bad("bar", "Section already at this position"));
+                    }
+                    doc = apply_ops(project, doc.take(), &mut edits, revision)?;
+                }
                 "pattern.place" => pattern::place(&mut doc, o, new_id)?,
                 "project.set" => {
                     for field in v
@@ -472,6 +524,9 @@ fn apply_ops(project: &Project, mut doc: Value, ops: &mut [Value], revision: u64
                         "chord" => "chords",
                         x => x,
                     };
+                    if key == "tempo" {
+                        trim_clock = None;
+                    }
                     doc[key] = v;
                 }
                 "version.name" => doc["versions"][text(o, "name")?] = revision.into(),
@@ -626,13 +681,41 @@ fn apply_ops(project: &Project, mut doc: Value, ops: &mut [Value], revision: u64
                                 .filter(|&x| x > at && x < end)
                                 .ok_or_else(|| bad("at", "Split must be inside the clip"))?;
                             let original: Clip = serde_json::from_value(copy)?;
+                            if original.loop_ticks.is_some_and(|v| v <= 0)
+                                || !(0..=2_000_000_000).contains(&original.offset)
+                                || original
+                                    .elapsed_frames
+                                    .is_some_and(|v| !(0..=1_000_000_000_000).contains(&v))
+                                || !(0..=2_000_000_000).contains(&at)
+                                || !(1..=2_000_000_000).contains(&len)
+                            {
+                                return Err(bad("clip", "Invalid trim"));
+                            }
                             doc[map][k] = json!(original.section(at, cut));
-                            copy = json!(original.section(cut, end));
+                            let right = if original.elapsed_frames.is_some()
+                                || original.envelope_frames.is_some()
+                            {
+                                let clock = match &trim_clock {
+                                    Some(map) => map,
+                                    None => trim_clock.insert(
+                                        Project {
+                                            tempo: serde_json::from_value(doc["tempo"].clone())?,
+                                            sample_rate: project.sample_rate,
+                                            ..Default::default()
+                                        }
+                                        .tempo_map()?,
+                                    ),
+                                };
+                                original.section_in(clock, cut, end)
+                            } else {
+                                original.section(cut, end)
+                            };
+                            copy = json!(right);
                         } else {
                             copy["at"] = end.into();
                         }
                     }
-                    merge(&mut copy, &v)?;
+                    merge_record(f, &mut copy, &v)?;
                     doc[map][dest] = entity(f, &copy)?;
                 }
                 _ if f == "notes" => {
@@ -693,7 +776,7 @@ fn apply_ops(project: &Project, mut doc: Value, ops: &mut [Value], revision: u64
                 }
                 _ if matches!(verb, "update" | "move" | "resize" | "route") => {
                     let mut obj = existing(&doc, map, k)?.clone();
-                    merge(&mut obj, &v)?;
+                    merge_record(f, &mut obj, &v)?;
                     doc[map][k] = entity(f, &obj)?;
                 }
                 _ => return Err(bad("op", "History actions require their own batch")),
@@ -726,6 +809,9 @@ pub fn reads(op: &Value, path: &[String], doc: &Value) -> bool {
     let id = op["id"].as_str().unwrap_or("");
     let key = path.get(1).map_or("", String::as_str);
     let field = path.get(2).map_or("", String::as_str);
+    if kind == "arrangement" || name == "clip.split" && collection == "tempo" {
+        return true;
+    }
     if kind == "comment" {
         return collection == "pins" && (id == key || verb == "ripple")
             || matches!(verb, "create" | "repin" | "ripple")

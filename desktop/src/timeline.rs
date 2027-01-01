@@ -143,9 +143,10 @@ fn source_window(
         stop = stop.min(base + period);
     }
     let begin = base.max(c.at);
-    let shift = (frame(begin) - frame(base)) as usize;
+    let shift = c.elapsed_in(map, begin, d.frame_locked())
+        - c.audio.as_ref().map_or(0, |a| i64::from(a.delay));
     let rate = 2f64.powf(c.transpose as f64 / 12.);
-    let offset = |t| shift.saturating_add(((frame(t) - frame(begin)) as f64 * rate) as usize);
+    let offset = |t| ((shift + frame(t) - frame(begin)).max(0) as f64 * rate) as usize;
     let a = offset(tick);
     let b = offset(stop).max(a.saturating_add(1));
     let start = d.start_frame;
@@ -926,7 +927,7 @@ mod tests {
         assert_eq!(at(&c, &data, 2 * PPQ), 128 + beat * 2..128 + beat * 3);
         data.reverse = false;
         c.transpose = 12;
-        assert_eq!(at(&c, &data, PPQ), 128 + beat..128 + beat * 3);
+        assert_eq!(at(&c, &data, PPQ), 128 + beat * 2..128 + beat * 3);
     }
     #[test]
     fn streamed_peaks_match_all_layers_across_block_boundaries() {

@@ -178,13 +178,86 @@ impl Warp {
         b + (((frame - a) as u64 * (y - b) as u64 + (x - a) as u64 / 2) / (x - a) as u64) as usize
     }
 }
+// All positions are relative to the first frame of the clip (before delay).
+record!(EnvelopeFrames{
+    start:i64=0,end:i64=0,fade_in:i64=0,fade_out:i64=0,line:Vec<i64> =vec![]
+});
 record!(Clip{
+    #[serde(skip_serializing_if="Option::is_none")] envelope_frames:Option<EnvelopeFrames> =None,
+    // Elapsed output frames before this trim, including any placement delay.
+    // A relocated take must not reinterpret its source through the new tempo.
+    #[serde(skip_serializing_if="Option::is_none")] elapsed_frames:Option<i64> =None,
     #[serde(skip_serializing_if="Option::is_none")] audio:Option<AudioEdit> =None,
     track:String=String::new(), content:String=String::new(),at:i64=0,length:i64=PPQ*4,
     offset:i64=0,loop_ticks:Option<i64> =None, gain_db:f64=0.,transpose:i32=0,
     fade_in:i64=0,fade_out:i64=0,mute:bool=false,name:String=String::new()
 });
 impl Clip {
+    /// Freeze the original envelope timing before cutting through a changing
+    /// tempo map. The original tick controls remain editable.
+    pub fn pin_envelope(&mut self, map: &TempoMap) {
+        if self.envelope_frames.is_some()
+            || (self.fade_in == 0
+                && self.fade_out == 0
+                && self.audio.as_ref().is_none_or(|a| a.line.is_empty()))
+        {
+            return;
+        }
+        let [left, right] = self
+            .audio
+            .as_ref()
+            .and_then(|a| a.fade_trim)
+            .unwrap_or_default();
+        let start = self.at - left;
+        let end = self.at + self.length + right;
+        let frame = |t| map.frame_at(Tick(t)).0 - map.frame_at(Tick(self.at)).0;
+        self.envelope_frames = Some(EnvelopeFrames {
+            start: frame(start),
+            end: frame(end),
+            fade_in: frame(start + self.fade_in.min(end - start)) - frame(start),
+            fade_out: frame(end) - frame(end - self.fade_out.min(end - start)),
+            line: self
+                .audio
+                .iter()
+                .flat_map(|a| &a.line)
+                .map(|q| frame(self.at + q.at))
+                .collect(),
+        });
+    }
+    /// Frame offset in the current cycle, before delay and playback rate.
+    pub fn elapsed(&self, map: &TempoMap, tick: i64) -> i64 {
+        self.elapsed_in(map, tick, true)
+    }
+    pub fn elapsed_in(&self, map: &TempoMap, tick: i64, frame_locked: bool) -> i64 {
+        let start = self.at - self.loop_ticks.map_or(self.offset, |l| self.offset % l);
+        let base = self
+            .loop_ticks
+            .map_or(start, |l| start + (tick - start).div_euclid(l) * l);
+        let frame = |at| map.frame_at(Tick(at)).0;
+        if frame_locked
+            && base == start
+            && let Some(frames) = self.elapsed_frames
+        {
+            return frames + frame(tick) - frame(self.at);
+        }
+        frame(tick) - frame(base)
+    }
+    pub fn section_in(&self, map: &TempoMap, a: i64, b: i64) -> Self {
+        let mut piece = self.section(a, b);
+        if let Some(mut env) = self.envelope_frames.clone() {
+            let delta = map.frame_at(Tick(a)).0 - map.frame_at(Tick(self.at)).0;
+            env.start -= delta;
+            env.end -= delta;
+            for pt in &mut env.line {
+                *pt -= delta;
+            }
+            piece.envelope_frames = Some(env);
+        }
+        if self.elapsed_frames.is_some() {
+            piece.elapsed_frames = Some(self.elapsed(map, a));
+        }
+        piece
+    }
     /// Split without restarting the original fades or moving envelope anchors.
     pub fn section(&self, a: i64, b: i64) -> Self {
         let mut piece = self.clone();
@@ -192,6 +265,10 @@ impl Clip {
         let right = self.at + self.length - b;
         piece.at = a;
         piece.offset += left;
+        if left != 0 {
+            piece.elapsed_frames = None;
+            piece.envelope_frames = None;
+        }
         piece.length = b - a;
         if self.fade_in > 0 || self.fade_out > 0 {
             let audio = piece.audio.get_or_insert_default();
@@ -212,10 +289,30 @@ record!(Content{
     notes:Map<Note> =Map::new(),asset:Option<String> =None,reverse:bool=false,start_frame:usize=0,
     end_frame:Option<usize> =None,cc:Map<Vec<Point>> =Map::new()
 });
+impl Content {
+    pub fn frame_locked(&self) -> bool {
+        self.asset.is_some() && self.warp.as_ref().is_none_or(|w| w.ticks.is_empty())
+    }
+}
 record!(Note{
     at:i64=0,length:i64=PPQ,key:u8=60,detune_cents:f64=0.,velocity:f64=96./127.,
     release_velocity:f64=0.,chance:f64=1.,mute:bool=false,expr:Map<Vec<Point>> =Map::new()
 });
+impl Note {
+    /// Local onset used by playback, comments and timeline inspection.
+    pub fn attack(&self) -> i64 {
+        let shift = |k: &str| {
+            self.expr
+                .get(k)
+                .and_then(|v| v.first())
+                .map_or(0, |v| (v.value as i64).clamp(-1_000_000, 1_000_000))
+        };
+        self.at
+            .saturating_add(shift("timing"))
+            .saturating_add(shift("humanise"))
+            .max(0)
+    }
+}
 record!(Region{
     keytrack:f64=100.,loop_sustain:bool=false,vel_tune:f64=0.,
     vel_gain_db:f64=0., wheel_gain_db:f64=0., wheel_tune:f64=0.,

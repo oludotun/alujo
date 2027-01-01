@@ -186,6 +186,22 @@ impl Project {
             {
                 w.resolve(&warp_clock, c.at - c.offset)?;
             }
+            if let Some(env) = &c.envelope_frames {
+                let bounded = |v: i64| v.unsigned_abs() <= 1_000_000_000_000;
+                check(
+                    bounded(env.start)
+                        && bounded(env.end)
+                        && env.start <= 0
+                        && env.end >= 0
+                        && (0..=env.end - env.start).contains(&env.fade_in)
+                        && (0..=env.end - env.start).contains(&env.fade_out)
+                        && env.line.len() == c.audio.as_ref().map_or(0, |a| a.line.len())
+                        && env.line.iter().copied().all(bounded)
+                        && env.line.is_sorted(),
+                    id,
+                    "Invalid clip envelope frame positions",
+                )?;
+            }
             if let Some(a) = &c.audio {
                 check(
                     a.shape < 4
@@ -205,6 +221,8 @@ impl Project {
             }
             check(
                 (0..=2_000_000_000).contains(&c.offset)
+                    && c.elapsed_frames
+                        .is_none_or(|v| (0..=1_000_000_000_000).contains(&v))
                     && c.loop_ticks
                         .is_none_or(|t| t > 0 && t <= 2_000_000_000 && c.length / t <= 100_000)
                     && (-127..=127).contains(&c.transpose)
