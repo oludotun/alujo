@@ -50,9 +50,22 @@ pub fn overview(s: &Store) -> Value {
             )
         })
         .collect();
-    json!({"revision":s.revision(),"name":short(&p.name,64),"rate":p.sample_rate,"length_ticks":p.end_tick(),
+    let mut summary = json!({"revision":s.revision(),"name":short(&p.name,64),"rate":p.sample_rate,"length_ticks":p.end_tick(),
         "tempo":p.tempo.iter().take(8).collect::<Vec<_>>(),"key":p.keys.first(),"form":form,
-        "tracks":rows,"total_tracks":p.tracks.len(),"warnings":s.warnings})
+        "tracks":rows,"total_tracks":p.tracks.len(),"warnings":s.warnings});
+    if !p.pins.is_empty() {
+        let open = p.pins.iter().filter(|(_, pin)| !pin.resolved);
+        summary["open_comments"] = json!(open.clone().count());
+        summary["comments"] = json!(
+            open.take(6)
+                .map(|(id, pin)| {
+                    let location = crate::comments::locate(p, pin);
+                    json!({"id":id,"text":short(&pin.text,96),"location":location})
+                })
+                .collect::<Vec<_>>()
+        );
+    }
+    summary
 }
 
 pub fn query(p: &Project, args: &Value) -> Result<Value> {
@@ -65,7 +78,22 @@ pub fn query(p: &Project, args: &Value) -> Result<Value> {
     let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
     let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
     let mut rows = vec![];
-    if select == "notes" {
+    if matches!(select, "comments" | "pins") {
+        rows.extend(p.pins.iter().map(|(id, pin)| {
+            let mut row = crate::comments::row(p, id, pin);
+            row["at"] = row["location"]["tick"].clone();
+            row["track"] = row["location"]["track"].clone();
+            row["kind"] = row["target"]["kind"].clone();
+            row
+        }));
+        if select == "comments" {
+            rows.extend(
+                p.comments
+                    .iter()
+                    .map(|(id, text)| json!({"id":id,"value":text})),
+            );
+        }
+    } else if select == "notes" {
         for (id, content) in &p.contents {
             for (key, n) in &content.notes {
                 let mut row = json!(n);

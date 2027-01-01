@@ -112,26 +112,26 @@ fn range(
             if c.at >= edge {
                 ops.push(update(id, json!({"at":c.at+shift})));
             } else if end > edge {
-                let mut right = part(c, edge, end);
-                right.at += shift;
-                ops.push(update(id, json!(part(c, c.at, edge))));
-                ops.push(create(&right));
+                ops.push(json!({"op":"clip.split","id":id,"at":edge,"new_id":fresh("clp"),"value":{"at":edge+shift}}));
             }
         } else if lo < hi {
             if action == Action::Split && lo == c.at && hi == end {
                 continue;
             }
-            ops.push(remove(id));
-            if c.at < lo {
-                ops.push(create(&part(c, c.at, lo)));
-            }
-            if action == Action::Split {
-                ops.push(create(&part(c, lo, hi)));
-            }
+            // Cut right to left. Each split transfers note pins to the
+            // surviving piece before any material is removed.
             if hi < end {
-                let mut right = part(c, hi, end);
-                right.at += shift;
-                ops.push(create(&right));
+                ops.push(json!({"op":"clip.split","id":id,"at":hi,"new_id":fresh("clp"),"value":{"at":hi+shift}}));
+            }
+            let middle = if c.at < lo {
+                let part_id = fresh("clp");
+                ops.push(json!({"op":"clip.split","id":id,"at":lo,"new_id":part_id}));
+                part_id
+            } else {
+                id.clone()
+            };
+            if action != Action::Split {
+                ops.push(remove(&middle))
             }
         } else if c.at >= b && shift != 0 {
             ops.push(update(id, json!({"at":c.at+shift})));
@@ -636,6 +636,25 @@ impl EditorState {
                         self.clipboard = clipboard;
                     }
                     ops.extend(batch);
+                    if self.scope == 2
+                        && act != Action::Split
+                        && p.pins.values().any(|pin| {
+                            matches!(pin.target, Anchor::Bar { section: None, .. }) && !pin.detached
+                        })
+                    {
+                        let length = self.b - self.a;
+                        let delta = if matches!(act, Action::Duplicate | Action::Insert) {
+                            length
+                        } else {
+                            -length
+                        };
+                        let edge = if act == Action::Duplicate {
+                            self.b
+                        } else {
+                            self.a
+                        };
+                        ops.push(json!({"op":"comment.ripple","at":edge,"delta":delta}));
+                    }
                 }
             }
             self.clipboard.button(ui, p, self.a, ops);
@@ -1180,6 +1199,60 @@ mod tests {
             );
         }
         p
+    }
+    #[test]
+    fn note_pins_follow_razor_ripple_and_section_moves() {
+        use alujo_studio::{comments::locate, ops::edit};
+        let mut p = fixture(1);
+        p.clips.get_mut("clp_0").unwrap().length = BAR * 6;
+        p.contents.get_mut("cnt_x").unwrap().notes.insert(
+            "not_1".into(),
+            Note {
+                at: BAR * 2 + 240,
+                ..Default::default()
+            },
+        );
+        p.sections.insert(
+            "sec_one".into(),
+            Section {
+                at: BAR * 2,
+                length: BAR,
+                ..Default::default()
+            },
+        );
+        let p=edit(&p,&mut [
+            json!({"op":"comment.create","id":"cmt_x","target":{"kind":"note","clip":"clp_0","note":"not_1"},"text":"Fix this"}),
+            json!({"op":"comment.create","id":"cmt_y","target":{"kind":"bar","bar":3},"text":"Here"})
+        ],1).unwrap();
+        for (action, offset) in [
+            (Action::Split, 0),
+            (Action::Insert, BAR),
+            (Action::Delete, -BAR),
+            (Action::Duplicate, BAR),
+        ] {
+            let (mut ops, _) = range(
+                &p,
+                &BTreeSet::from(["trk_x".into()]),
+                BAR,
+                2 * BAR,
+                action,
+                true,
+            );
+            assert!(declared_edit("audio_edit", &ops));
+            let q = edit(&p, &mut ops, 2).unwrap();
+            assert_eq!(
+                locate(&q, &q.pins["cmt_x"]).unwrap().tick,
+                Some(BAR * 2 + 240 + offset)
+            );
+        }
+        let mut ops = crate::edit::section(&p, "sec_one", 4 * BAR, true);
+        assert!(declared_edit("song_map", &ops));
+        let q = edit(&p, &mut ops, 2).unwrap();
+        assert_eq!(
+            locate(&q, &q.pins["cmt_x"]).unwrap().tick,
+            Some(BAR * 4 + 240)
+        );
+        assert_eq!(locate(&q, &q.pins["cmt_y"]).unwrap().tick, Some(BAR * 4));
     }
     #[test]
     fn cut_paste_restores_deleted_automation_and_clips() {

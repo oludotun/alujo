@@ -276,6 +276,10 @@ impl App {
             if ui.button("Audio edits").clicked() {
                 self.audio_edit.open = true;
             }
+            let open = p.pins.values().filter(|pin| !pin.resolved).count();
+            if ui.button(format!("Comments · {open}")).clicked() {
+                self.open_comments()
+            }
             ui.separator();
             ui.selectable_value(&mut self.time.knife, false, "Select");
             ui.selectable_value(&mut self.time.knife, true, "Split");
@@ -416,6 +420,19 @@ impl App {
             n += 1;
             at += p.bar_at(at).2.max(1);
         }
+        let mut pinned = BTreeSet::new();
+        for pin in p.pins.values().filter(|v| !v.resolved) {
+            if let Some(location) = alujo_studio::comments::locate(&p, pin) {
+                if let Some(track) = location.track {
+                    pinned.insert(track);
+                }
+                if let Some(tick) = location.tick
+                    && !location.outside
+                {
+                    rp.circle_filled(pos2(to_x(tick) + 3., r.top() + 22.), 3., comments::AMBER);
+                }
+            }
+        }
         for m in p.markers.values() {
             rp.text(
                 pos2(to_x(m.at), r.bottom()),
@@ -469,6 +486,9 @@ impl App {
                         },
                     );
                     paint.rect_filled(Rect::from_min_size(hr.min, vec2(3., hr.height())), 0, col);
+                    if pinned.contains(id) {
+                        paint.circle_filled(hr.left_top() + vec2(6., 9.), 3., comments::AMBER);
+                    }
                     let name = hr.shrink2(vec2(9., 1.)).with_max_x(hr.right() - 62.);
                     let pen = paint.with_clip_rect(name.intersect(ui.clip_rect()));
                     pen.text(

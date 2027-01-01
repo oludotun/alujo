@@ -376,6 +376,7 @@ impl App {
             if key == Key::Escape {
                 self.agent_access.open = false;
                 self.versions.open = false;
+                self.feedback.open = false;
                 self.models.open = false;
                 self.palette = false;
                 self.settings = false;
@@ -405,6 +406,7 @@ impl App {
                 || self.settings
                 || self.agent_access.open
                 || self.versions.open
+                || self.feedback.open && ctx.egui_wants_keyboard_input()
                 || self.delivery.modal()
             {
                 continue;

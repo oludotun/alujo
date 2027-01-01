@@ -51,6 +51,56 @@ fn wait(app: &mut App) {
         std::thread::sleep(Duration::from_millis(4))
     }
 }
+/// A device-free UI run against an actual temporary desktop engine.
+pub fn comments(dir: &Path) {
+    assert!(!dir.exists(), "Use a fresh test folder.");
+    let mut song = blank();
+    let clip = song.clips.keys().next().unwrap().clone();
+    let content = song.clips[&clip].content.clone();
+    song.contents.get_mut(&content).unwrap().notes.insert(
+        "not_review".into(),
+        Note {
+            at: PPQ,
+            key: 64,
+            ..Default::default()
+        },
+    );
+    let mut store = Store::create(dir, song).unwrap();
+    store.apply(json!([{"op":"comment.create","id":"cmt_demo","text":"Check the note","target":{"kind":"note","clip":clip,"note":"not_review"}}]),false).unwrap();
+    drop(store);
+    let ctx = Context::default();
+    style(&ctx);
+    ctx.enable_accesskit();
+    let mut app = App::new(dir.to_owned(), Prefs::default());
+    wait(&mut app);
+    app.open_comments();
+    click_named(&mut app, &ctx, "Go to");
+    assert_eq!(app.clip, clip);
+    assert_eq!(app.piano.active_note(&clip), Some("not_review"));
+    click_named(&mut app, &ctx, "Resolve");
+    assert!(app.client.project.pins["cmt_demo"].resolved);
+    click_named(&mut app, &ctx, "Resolved");
+    click_named(&mut app, &ctx, "Reopen");
+    assert!(!app.client.project.pins["cmt_demo"].resolved);
+    click_named(&mut app, &ctx, "Open (1)");
+    click_named(&mut app, &ctx, "Selected track");
+    click_named(&mut app, &ctx, "Re-pin here");
+    assert!(matches!(
+        app.client.project.pins["cmt_demo"].target,
+        Anchor::Track { .. }
+    ));
+    click_named(&mut app, &ctx, "Selected note");
+    app.feedback.draft = "Shorten this note".into();
+    click_named(&mut app, &ctx, "Add comment");
+    frame(&mut app, &ctx, vec![]);
+    assert!(app.feedback.draft.is_empty());
+    assert!(app.client.project.pins.values().any(|pin| {
+        pin.text == "Shorten this note" && matches!(&pin.target, Anchor::Note{clip: c, note} if *c == clip && note == "not_review")
+    }));
+    println!(
+        "Comment creation, navigation, note focus, resolution, reopening and track re-pinning passed"
+    );
+}
 pub fn run(dir: &Path) {
     assert!(!dir.exists(), "Use a fresh test folder.");
     let root = dir.join("song");

@@ -274,6 +274,34 @@ record!(Point {
 });
 record!(Lane{target:String=String::new(),param:String=String::new(),points:Vec<Point> =vec![]});
 record!(Asset{ name:String=String::new(),frames:usize=0,rate:u32=48000,original:String=String::new(),licence:String="user supplied".into(),tags:Vec<String> =vec![] });
+/// One-based bar positions are absolute or counted from a named section.
+/// Note identity includes the clip instance, because patterns can be linked.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Anchor {
+    Bar {
+        bar: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        section: Option<String>,
+    },
+    Track {
+        track: String,
+    },
+    Note {
+        clip: String,
+        note: String,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Pin {
+    pub target: Anchor,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    pub text: String,
+    pub resolved: bool,
+    pub detached: bool,
+}
 record!(Project{
     id:String="prj_default".into(),name:String="Untitled".into(),seed:u64=0,sample_rate:u32=48000,
     #[serde(skip_serializing_if="legacy_law")] pan_law:String="legacy".into(),
@@ -283,6 +311,7 @@ record!(Project{
     clips:Map<Clip> =Map::new(),contents:Map<Content> =Map::new(),devices:Map<Device> =Map::new(),
     lanes:Map<Lane> =Map::new(),sends:Map<Send> =Map::new(),assets:Map<Asset> =Map::new(),
     presets:Map<Device> =Map::new(),master:Vec<String> =vec![],origins:Map<serde_json::Value> =Map::new(),
+    #[serde(default,skip_serializing_if="Map::is_empty")] pins:Map<Pin> =Map::new(),
     comments:Map<String> =Map::new(),versions:Map<u64> =Map::new()
 });
 pub fn tempo_at(points: &[Tempo], tick: i64) -> f64 {

@@ -76,6 +76,10 @@ impl App {
                     self.media.open = true;
                     ui.close();
                 }
+                if ui.button("Comments…").clicked() {
+                    self.open_comments();
+                    ui.close();
+                }
                 if ui.button("Branches and mixer snapshots…").clicked() {
                     self.versions.open = true;
                     ui.close();
@@ -586,6 +590,7 @@ impl App {
 impl App {
     pub fn dialogs(&mut self, ctx: &Context) {
         self.agent_access.show(ctx, &self.root, &mut self.client);
+        self.comment_dialog(ctx);
         self.versions.show(
             ctx,
             &self.root,

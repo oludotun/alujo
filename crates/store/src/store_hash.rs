@@ -86,7 +86,7 @@ impl OpenProject {
         let mut buf = &mut prefix;
         let mut first = true;
         for (name, field) in doc.as_object().unwrap() {
-            if name == "comments" {
+            if matches!(name.as_str(), "comments" | "pins") {
                 continue;
             }
             if !first {

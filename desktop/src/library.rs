@@ -20,6 +20,7 @@ fn snapshot(mut p: Project, kind: Kind) -> Project {
         p.lanes.clear();
         p.markers.clear();
         p.comments.clear();
+        p.pins.clear();
         p.length = 0;
         for track in p.tracks.values_mut() {
             track.armed = false;

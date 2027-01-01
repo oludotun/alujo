@@ -97,6 +97,24 @@ pub struct Store {
 fn verification(path: &str, msg: impl ToString) -> Error {
     Error::new("E_VERIFY", path, msg)
 }
+// Comments are deliberately outside the audio hash. Verify the pin data
+// against sealed journal changes before accepting a disposable checkpoint.
+fn pins_match(entries: &[Entry], project: &Project) -> bool {
+    let mut doc = json!({});
+    for entry in entries {
+        for change in &entry.changes {
+            if change.path.first().is_some_and(|key| key == "pins")
+                && change.apply(&mut doc).is_err()
+            {
+                return false;
+            }
+        }
+    }
+    doc.get("pins").map_or_else(
+        || project.pins.is_empty(),
+        |pins| *pins == json!(project.pins),
+    )
+}
 fn arrangement_changes(changes: &[Change]) -> bool {
     changes.iter().all(|c| {
         matches!(
@@ -254,6 +272,7 @@ impl Store {
                 && entry.checksum == snap.checksum
                 && let Ok((project, hash)) = OpenProject::prepare(snap.project)
                 && hash == entry.hash
+                && pins_match(&s.entries[..=snap.revision as usize], &project)
             {
                 s.project = project;
                 start = snap.revision as usize + 1;

@@ -98,7 +98,8 @@ struct Project {
     contents: Map<ContentId, Content>, devices: Map<DeviceId, Device>,
     lanes: Map<LaneId, AutomationLane>, sends: Map<SendId, Send>,
     assets: Map<AssetHash, AssetInfo>, origins: Map<OriginId, Origin>,
-    comments: Map<CommentId, Comment>,
+    comments: Map<String, String>,  // legacy free text
+    pins: Map<CommentId, Pin>,      // target, source, text, resolved, detached
 }
 
 struct Track {

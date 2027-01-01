@@ -338,7 +338,17 @@ pub fn editor_operations(id: &str) -> Option<&'static [&'static str]> {
     Some(match id {
         "track_properties" => &["track.update"],
         "clip_settings" => &["clip.update"],
+        "comments" => &[
+            "comment.create",
+            "comment.update",
+            "comment.resolve",
+            "comment.reopen",
+            "comment.repin",
+            "comment.delete",
+        ],
         "audio_edit" => &[
+            "clip.split",
+            "comment.ripple",
             "param.automate",
             "clip.create",
             "clip.delete",
@@ -390,6 +400,8 @@ pub fn editor_operations(id: &str) -> Option<&'static [&'static str]> {
             "track.update",
         ],
         "song_map" => &[
+            "clip.split",
+            "comment.repin",
             "section.create",
             "section.update",
             "section.delete",

@@ -536,3 +536,22 @@ fn version_session_prepares_blind_pair_without_opening_output() {
     drop(s);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn comments_replicate_even_when_the_audio_hash_stays_the_same() {
+    let root = fixture("comments");
+    let mut first = join(&root);
+    let mut second = join(&root);
+    let before = first.project.hash();
+    first.edit(vec![json!({"op":"comment.create","id":"cmt_review","target":{"kind":"track","track":"trk_l"},"text":"Lower this"})]);
+    wait(&mut second, |c| c.revision == 1);
+    assert_eq!(second.project.hash(), before);
+    assert_eq!(second.project.pins["cmt_review"].text, "Lower this");
+    second.edit(vec![json!({"op":"comment.resolve","id":"cmt_review"})]);
+    wait(&mut first, |c| c.revision == 2);
+    assert!(first.project.pins["cmt_review"].resolved);
+    drop(first);
+    drop(second);
+    assert!(reopen(&root).project.pins["cmt_review"].resolved);
+    std::fs::remove_dir_all(root).unwrap();
+}

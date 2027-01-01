@@ -1,5 +1,7 @@
 # Phase 5A · Local model worker
 
+[P5-05 contextual comments](comments.md) covers pinning feedback, navigating to an edited target and recovering a detached comment.
+
 [P5-04 branches and mixer snapshots](versions.md) covers merging, blind A/B listening and selective mixer recall.
 
 [P5-03 audio provenance and C2PA](provenance.md) covers clip tracing, export disclosures, optional signing and verification.

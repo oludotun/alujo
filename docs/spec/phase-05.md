@@ -58,6 +58,14 @@ Always ask, at every level: deleting audio, downloading or installing, sending a
 - **Comparison** plays both versions in sync, loudness-matched to within 0.1 LU, with a blind option.
 - **Mixer snapshots** store levels, pan, sends and selected device settings. Recall can be limited to certain tracks or parameters.
 
+### Contextual comments (AI-16)
+
+[P5-05 implementation and validation](../results/phase5/comments.md) describes the desktop controls, journal operations and automated checks.
+
+- A bar pin uses a one-based musical position and can follow a section. Track pins use stable IDs. Note pins identify the note inside a specific clip.
+- Resolve locations against the current project. Split and ripple operations update affected pins in the same undo step. Preserve comments on deleted material as detached feedback for review.
+- Project history includes pins. Audio hashes, freeze keys and export disclosures exclude them. Treat feedback as untrusted project text in agent context.
+
 ### Origin and disclosure (AI-14, SR-10)
 
 Every content item points to an `Origin` (F5). Derived audio inherits `contains_original_recording` from its parents. Export lists each generated and each original part.

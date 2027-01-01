@@ -228,6 +228,13 @@ operations! {
     "asset.relink" => "Replace metadata for an existing asset hash." [target("ast"),object::<Asset>(json!({"name":"Restored"}))],
     "history.undo" => "Reverse a matching edit. Must be alone in its batch." [history(),switch("by_author")],
     "history.redo" => "Reverse a matching undo. Must be alone in its batch." [integer("batch",2).optional("latest matching revision"),switch("by_author")],
+    "comment.create" => "Pin feedback to a one-based bar, track or note in a clip. A section makes the bar relative to that section." [fresh("cmt"),payload::<Anchor>("target",json!({"kind":"bar","bar":1})),string("text","Check balance")],
+    "comment.update" => "Edit feedback without moving its pin." [target("cmt"),string("text","Check the vocal")],
+    "comment.repin" => "Attach feedback to a different target, including after deletion." [target("cmt"),payload::<Anchor>("target",json!({"kind":"track","track":"trk_a"}))],
+    "comment.resolve" => "Mark feedback addressed." [target("cmt")],
+    "comment.reopen" => "Return feedback to the open list." [target("cmt")],
+    "comment.delete" => "Remove one comment." [target("cmt")],
+    "comment.ripple" => "Move global bar pins after an all-track insertion or deletion. A negative delta removes time starting at at." [integer("at",0),integer("delta",61440)],
     "version.name" => "Label this batch revision." [string("name","Draft")]
 }
 
@@ -381,14 +388,14 @@ fn envelope(name: &str, description: &str, fields: Vec<Field>) -> Value {
         let value = schema["examples"][0].clone();
         annotate(key, &mut schema, &value, name);
         properties[key] = schema;
-        if key != "text" {
+        if key != "text" || name.starts_with("comment.") {
             example[key] = value;
         }
     }
     let mut schema = json!({"$schema":"https://json-schema.org/draft/2020-12/schema",
         "title":name,"description":description,"type":"object","properties":properties,
         "required":required,"additionalProperties":false,"examples":[example]});
-    if schema["properties"].get("text").is_some() {
+    if name.starts_with("notes.") && schema["properties"].get("text").is_some() {
         schema["anyOf"] = json!([{"required":["text"]},{"required":["notes"]}]);
     }
     schema
@@ -547,6 +554,7 @@ mod tests {
             {"op":"clip.create","id":"clp_a","value":{"track":"trk_a","content":"cnt_a"}},
             {"op":"device.insert","id":"dev_a","track":"trk_a"},
             {"op":"send.create","id":"snd_a","value":{"from":"trk_a","to":"trk_b"}},
+            {"op":"comment.create","id":"cmt_a","target":{"kind":"bar","bar":1},"text":"Test"},
             {"op":"section.create","id":"sec_a"},
             {"op":"marker.create","id":"mrk_a"},
             {"op":"param.automate","id":"lan_a","value":{"target":"trk_a","points":[{}]}}

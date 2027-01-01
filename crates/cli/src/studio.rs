@@ -13,6 +13,7 @@ pub const USAGE: &str = "Alujo headless studio
   new DIR [--seed N] [--rate HZ] [--name NAME]
   apply DIR BATCH.json|- [--dry-run]     overview DIR
   query DIR COLLECTION|JSON              history DIR
+  comments DIR [--open]                  apply DIR BATCH.json  (comment.*)
   undo|redo DIR [--batch REV] [--author NAME]
   branch DIR list|create|switch|discard|review|merge NAME [--resolve ours|theirs|JSON] [--base REV]
   branch DIR adopt NAME --agent GRANT_ID
@@ -125,6 +126,19 @@ pub fn run(args: &[String]) -> Result<Value> {
     let cmd = required(args, 0)?;
     if matches!(cmd, "branch" | "snapshot" | "compare") {
         return versions(args);
+    }
+    if cmd == "comments" {
+        let root = Path::new(required(args, 1)?);
+        if args.len() > 3 || args.get(2).is_some_and(|a| a != "--open") {
+            return Err(bad("comments DIR [--open]"));
+        }
+        let store = Store::open(root, false)?;
+        let query = if args.len() == 3 {
+            json!({"select":"pins","where":{"resolved":false}})
+        } else {
+            json!({"select":"comments"})
+        };
+        return inspect::query(&store.project, &query);
     }
     if cmd == "access" {
         return alujo_cli::access::command(&args[1..]);

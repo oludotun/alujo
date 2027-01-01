@@ -39,6 +39,10 @@ impl Merge<'_> {
         if a == base {
             return b.cloned();
         }
+        // A note's source and detached flag travel with its target.
+        if path.starts_with("/pins/") && path.ends_with("/target") {
+            return self.choose(path, a, b);
+        }
         if let (Some(Value::Object(z)), Some(Value::Object(x)), Some(Value::Object(y))) =
             (base, a, b)
         {
@@ -148,14 +152,33 @@ pub fn three_way(
         conflicts: vec![],
         unresolved: 0,
     };
-    let doc = m
+    // Always merge pins by ID, even when one side removes the last pin.
+    // Text and resolution merge independently of the complete attachment.
+    let materialize = |project: &Project| {
+        let mut doc = json!(project);
+        doc["pins"] = json!({});
+        for (id, pin) in &project.pins {
+            doc["pins"][id] = json!({
+                "text":pin.text, "resolved":pin.resolved,
+                "target":{"target":pin.target,"source":pin.source,"detached":pin.detached}
+            });
+        }
+        doc
+    };
+    let mut doc = m
         .walk(
             "",
-            Some(&json!(base)),
-            Some(&json!(ours)),
-            Some(&json!(theirs)),
+            Some(&materialize(base)),
+            Some(&materialize(ours)),
+            Some(&materialize(theirs)),
         )
         .unwrap();
+    for pin in doc["pins"].as_object_mut().unwrap().values_mut() {
+        let mut attachment = pin["target"].take();
+        attachment["text"] = pin["text"].take();
+        attachment["resolved"] = pin["resolved"].take();
+        *pin = attachment;
+    }
     let mut p: Project = serde_json::from_value(doc)?;
     // E.g. deleting a track on one side and routing to it on the other.
     // Keep both complete alternatives available when a field merge is invalid.
@@ -172,6 +195,15 @@ pub fn three_way(
             ours.clone()
         };
     }
+    // A branch may add feedback while the other removes its target.
+    // Persist detachment so later reuse of an ID cannot revive the pin.
+    let mut pins = std::mem::take(&mut p.pins);
+    for pin in pins.values_mut() {
+        if crate::comments::locate(&p, pin).is_none() {
+            pin.detached = true;
+        }
+    }
+    p.pins = pins;
     validate(&p)?;
     Ok((
         p,

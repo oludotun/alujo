@@ -216,6 +216,21 @@ impl Piano {
     pub fn editing(&self) -> bool {
         self.drag.is_some() || self.midi.active()
     }
+    pub fn active_note(&self, clip: &str) -> Option<&str> {
+        (self.clip == clip && self.selection.contains(&self.selected))
+            .then_some(self.selected.as_str())
+    }
+    pub fn focus_note(&mut self, p: &Project, clip: &str, note: &str) {
+        if self.select_clip(p, clip)
+            && let Some(n) = p.contents[&p.clips[clip].content].notes.get(note)
+        {
+            self.choose(note);
+            self.cursor = n.at;
+            self.pitch = n.key;
+            self.top = (i32::from(n.key) + 3).min(127);
+            self.view_at = n.at;
+        }
+    }
     fn select_clip(&mut self, p: &Project, id: &str) -> bool {
         let Some(c) = p.clips.get(id) else {
             self.cancel();
@@ -724,6 +739,18 @@ impl Piano {
             ops.extend(self.finish(c, data));
         }
         v.draw(ui, self, p, c, color, (tick, response.has_focus()));
+        let grid = ui.painter_at(v.grid);
+        for pin in p.pins.values().filter(|pin| !pin.resolved && !pin.detached) {
+            if let alujo_studio::model::Anchor::Note { clip, note } = &pin.target
+                && clip == clip_id
+                && pin.source.as_ref() == Some(&c.content)
+                && let Some(n) = data.notes.get(note)
+            {
+                let at = v.note(n).left_top() + vec2(3., 2.);
+                grid.circle_filled(at, 4., Color32::BLACK);
+                grid.circle_filled(at, 3., Color32::from_rgb(255, 192, 94));
+            }
+        }
         ops
     }
 

@@ -90,6 +90,7 @@ impl Project {
     pub fn hash(&self) -> String {
         let mut v = serde_json::to_value(self).expect("project");
         v.as_object_mut().unwrap().remove("comments");
+        v.as_object_mut().unwrap().remove("pins");
         digest(v)
     }
     pub fn validate(&self) -> Result<()> {
@@ -99,6 +100,22 @@ impl Project {
             }
         )+}}
         ids!(tracks:"trk",clips:"clp",contents:"cnt",devices:"dev",sections:"sec",markers:"mrk",sends:"snd",lanes:"lan");
+        for (id, pin) in &self.pins {
+            check(
+                valid_id(id, "cmt") && !pin.text.trim().is_empty() && pin.text.len() <= 4096,
+                id,
+                "Expected a comment ID and 1–4096 bytes of text",
+            )?;
+            let ok = match &pin.target {
+                Anchor::Bar { bar, section } => {
+                    (1..=1_000_000).contains(bar)
+                        && section.as_ref().is_none_or(|s| valid_id(s, "sec"))
+                }
+                Anchor::Track { track } => valid_id(track, "trk"),
+                Anchor::Note { clip, note } => valid_id(clip, "clp") && valid_id(note, "not"),
+            };
+            check(ok, id, "Invalid comment target")?;
+        }
         check(valid_id(&self.id, "prj"), "id", "Invalid project ID")?;
         check(
             (8000..=192000).contains(&self.sample_rate),

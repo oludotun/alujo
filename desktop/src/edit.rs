@@ -244,22 +244,16 @@ pub fn section(p: &Project, id: &str, dst: i64, tempo: bool) -> Vec<Value> {
     };
     let mut ops = vec![];
     for (key, c) in &p.clips {
-        for (j, (start, length)) in pieces(c.at, c.length).into_iter().enumerate() {
-            if start == shift(start) && length == c.length {
-                continue;
-            }
-            let offset = c.offset + start - c.at;
-            let part = Clip {
-                at: shift(start),
-                offset,
-                length,
-                ..c.clone()
-            };
-            if j == 0 {
-                ops.push(json!({"op":"clip.update","id":key,"value":part}))
-            } else {
-                ops.push(json!({"op":"clip.create","value":part}))
-            }
+        // Cut from right to left so scoped note feedback stays with its part.
+        for &edge in edges
+            .iter()
+            .rev()
+            .filter(|&&e| c.at < e && e < c.at + c.length)
+        {
+            ops.push(json!({"op":"clip.split","id":key,"at":edge,"new_id":fresh("clp"),"value":{"at":shift(edge)}}))
+        }
+        if c.at != shift(c.at) {
+            ops.push(json!({"op":"clip.update","id":key,"value":{"at":shift(c.at)}}))
         }
     }
     for (key, m) in &p.markers {
@@ -359,6 +353,30 @@ pub fn section(p: &Project, id: &str, dst: i64, tempo: bool) -> Vec<Value> {
         ops.push(json!({"op":"tempo.write","value":map}));
 
         shift_map!(meter, "meter.write");
+    }
+    if !p.pins.is_empty() {
+        let meter = ops
+            .iter()
+            .find(|op| op["op"] == "meter.write")
+            .and_then(|op| serde_json::from_value(op["value"].clone()).ok())
+            .unwrap_or_else(|| p.meter.clone());
+        let grid = Project {
+            meter,
+            ..Default::default()
+        };
+        for (id, pin) in &p.pins {
+            if let Anchor::Bar { bar, section: None } = pin.target
+                && !pin.detached
+            {
+                let old = p.bar_tick(f64::from(bar - 1));
+                let new = grid.bar_at(shift(old)).0 + 1;
+                if new != i64::from(bar) {
+                    ops.push(
+                        json!({"op":"comment.repin","id":id,"target":{"kind":"bar","bar":new}}),
+                    )
+                }
+            }
+        }
     }
     ops
 }

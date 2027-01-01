@@ -1402,6 +1402,109 @@ Reverse a matching undo. Must be alone in its batch.
 {"batch":2,"by_author":true,"op":"history.redo","version":1}
 ```
 
+## comment.create
+
+Pin feedback to a one-based bar, track or note in a clip. A section makes the bar relative to that section.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^cmt_[a-z0-9_]{1,24}$" | allocate ID | `"cmt_new"` |
+| `op` | constant | — | "comment.create" | required | `"comment.create"` |
+| `target` | constant | — | — | required | `{"bar":1,"kind":"bar"}` |
+| `text` | string | — | nonempty | required | `"Check balance"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"cmt_new","op":"comment.create","target":{"bar":1,"kind":"bar"},"text":"Check balance","version":1}
+```
+
+## comment.update
+
+Edit feedback without moving its pin.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^cmt_[a-z0-9_]{1,24}$" | required | `"cmt_a"` |
+| `op` | constant | — | "comment.update" | required | `"comment.update"` |
+| `text` | string | — | nonempty | required | `"Check the vocal"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"cmt_a","op":"comment.update","text":"Check the vocal","version":1}
+```
+
+## comment.repin
+
+Attach feedback to a different target, including after deletion.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^cmt_[a-z0-9_]{1,24}$" | required | `"cmt_a"` |
+| `op` | constant | — | "comment.repin" | required | `"comment.repin"` |
+| `target` | constant | — | — | required | `{"kind":"track","track":"trk_a"}` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"cmt_a","op":"comment.repin","target":{"kind":"track","track":"trk_a"},"version":1}
+```
+
+## comment.resolve
+
+Mark feedback addressed.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^cmt_[a-z0-9_]{1,24}$" | required | `"cmt_a"` |
+| `op` | constant | — | "comment.resolve" | required | `"comment.resolve"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"cmt_a","op":"comment.resolve","version":1}
+```
+
+## comment.reopen
+
+Return feedback to the open list.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^cmt_[a-z0-9_]{1,24}$" | required | `"cmt_a"` |
+| `op` | constant | — | "comment.reopen" | required | `"comment.reopen"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"cmt_a","op":"comment.reopen","version":1}
+```
+
+## comment.delete
+
+Remove one comment.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `id` | string | — | "^cmt_[a-z0-9_]{1,24}$" | required | `"cmt_a"` |
+| `op` | constant | — | "comment.delete" | required | `"comment.delete"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"id":"cmt_a","op":"comment.delete","version":1}
+```
+
+## comment.ripple
+
+Move global bar pins after an all-track insertion or deletion. A negative delta removes time starting at at.
+
+| Field | Type | Unit | Range | If omitted | Example |
+|---|---|---|---|---|---|
+| `at` | integer | ticks | 0…2000000000 | required | `0` |
+| `delta` | integer | — | — | required | `61440` |
+| `op` | constant | — | "comment.ripple" | required | `"comment.ripple"` |
+| `version` | constant | — | 1 | 1 | `1` |
+
+```json
+{"at":0,"delta":61440,"op":"comment.ripple","version":1}
+```
+
 ## version.name
 
 Label this batch revision.

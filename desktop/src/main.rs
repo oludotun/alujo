@@ -30,6 +30,7 @@ use mixer::Mix;
 mod audio_edit;
 mod checks;
 mod commands;
+mod comments;
 mod delivery;
 mod inputs;
 mod library;
@@ -111,6 +112,7 @@ fn style(ctx: &Context) {
 struct App {
     agent_access: agent_access::Panel,
     versions: versions::Panel,
+    feedback: comments::Panel,
     models: models::Panel,
     plugins: plugin_panel::Panel,
     media: library::Media,
@@ -160,6 +162,7 @@ impl App {
             models: Default::default(),
             agent_access: Default::default(),
             versions: Default::default(),
+            feedback: Default::default(),
             plugins: plugin_panel::Panel::load(),
             media: Default::default(),
             audio_edit: Default::default(),
@@ -414,7 +417,12 @@ fn main() {
         return;
     }
     if first.as_deref() == Some(Path::new("--ui-check")) {
-        checks::run(&PathBuf::from(args.next().expect("empty test directory")));
+        let dir = PathBuf::from(args.next().expect("empty test directory"));
+        if args.next().as_deref() == Some(std::ffi::OsStr::new("--comments-only")) {
+            checks::comments(&dir);
+        } else {
+            checks::run(&dir);
+        }
         return;
     }
     if let Some(flag @ ("--engine" | "--connect")) = first.as_deref().and_then(|p| p.to_str()) {

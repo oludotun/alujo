@@ -16,6 +16,8 @@ Select a clip and open **Project files → Trace selected clip** to inspect its 
 
 Open **Branches and mixer snapshots** in the project menu to fork a song, review a merge, compare two renders at matched loudness, or recall a subset of mixer controls. See [the P5-04 guide](../docs/results/phase5/versions.md).
 
+Use **Comments** in the project menu or playlist to pin feedback to a bar, the selected track or a single piano-roll note. **Go to** finds its current location. **Detached** keeps feedback whose target was removed. See [the P5-05 guide](../docs/results/phase5/comments.md).
+
 ## Run from a checkout
 
 Use the repository's Rust toolchain. Linux needs ALSA, udev, Wayland and X11 development headers. The [desktop workflow](../.github/workflows/desktop.yml) lists the packages. The separate workspace keeps graphics and device libraries out of standalone builds.

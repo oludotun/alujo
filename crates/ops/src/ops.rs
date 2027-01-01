@@ -203,6 +203,7 @@ fn typed<T: serde::de::DeserializeOwned + Serialize>(v: &Value) -> Result<Value>
 }
 fn family(name: &str) -> Option<(&'static str, &'static str)> {
     Some(match name {
+        "comment" => ("pins", "cmt"),
         "section" => ("sections", "sec"),
         "track" => ("tracks", "trk"),
         "marker" => ("markers", "mrk"),
@@ -395,6 +396,7 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                 unique(&doc[map], k)?;
             }
             match name.as_str() {
+                _ if f == "comment" => crate::comments::apply(&mut doc, o)?,
                 "pattern.place" => pattern::place(&mut doc, o, new_id)?,
                 "project.set" => {
                     for field in v
@@ -640,6 +642,9 @@ pub fn edit(project: &Project, ops: &mut [Value], revision: u64) -> Result<Proje
                 }
                 _ => return Err(bad("op", "History actions require their own batch")),
             }
+            if doc.get("pins").is_some() && f != "comment" {
+                crate::comments::follow(&mut doc, o)?;
+            }
             Ok(())
         })();
         res.map_err(|mut e| {
@@ -667,6 +672,17 @@ pub fn reads(op: &Value, path: &[String], doc: &Value) -> bool {
     let id = op["id"].as_str().unwrap_or("");
     let key = path.get(1).map_or("", String::as_str);
     let field = path.get(2).map_or("", String::as_str);
+    if kind == "comment" {
+        return collection == "pins" && (id == key || verb == "ripple")
+            || matches!(verb, "create" | "repin" | "ripple")
+                && matches!(
+                    collection.as_str(),
+                    "meter" | "tracks" | "clips" | "contents" | "sections"
+                );
+    }
+    if collection == "pins" && crate::comments::affects_pins(op) {
+        return true;
+    }
     if name == "asset.derive" {
         return true;
     }
