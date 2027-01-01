@@ -68,6 +68,8 @@ pub fn overview(s: &Store) -> Value {
     summary
 }
 
+mod timeline;
+
 pub fn query(p: &Project, args: &Value) -> Result<Value> {
     let select = args
         .as_str()
@@ -77,6 +79,9 @@ pub fn query(p: &Project, args: &Value) -> Result<Value> {
     let fields = args["fields"].as_array();
     let cursor = args["cursor"].as_u64().unwrap_or(0) as usize;
     let limit = args["limit"].as_u64().unwrap_or(100).clamp(1, 1000) as usize;
+    if matches!(select, "timeline_notes" | "lane_points") {
+        return timeline::page(p, select, args, cursor, limit);
+    }
     let mut rows = vec![];
     if matches!(select, "comments" | "pins") {
         rows.extend(p.pins.iter().map(|(id, pin)| {

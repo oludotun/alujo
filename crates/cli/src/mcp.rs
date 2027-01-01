@@ -34,7 +34,7 @@ fn build_tools() -> Value {
     );
     tool(
         "query",
-        "Inspect tracks, contents, notes, clips, devices, tempo, sections, lanes and other project collections. Range in ticks. Use format json for editable note IDs.",
+        "Inspect project collections. timeline_notes uses song ticks and returns occurrences with clip, content, source note id and transposed key. notes uses content-local ticks. lane_points needs where.id and returns indexed points, neighboring points and edge values. Range is half-open in ticks. Use JSON for note IDs.",
         json!({
         "select":{"type":"string"},"where":{"type":"object"},"range":range,"fields":{"type":"array","items":{"type":"string"}},"limit":{"type":"integer","minimum":1,"maximum":1000},"cursor":{"type":"integer","minimum":0},"format":{"type":"string","enum":["json","text"]}}),
         &["select"],
@@ -53,7 +53,7 @@ fn build_tools() -> Value {
     );
     tool(
         "apply",
-        "Submit an atomic edit batch. pending_approval means nothing was committed. Only the local owner can approve. Use base from overview to detect conflicts. Ticks per quarter 15360, 4/4 bar 61440. Prefer pattern.place for compact linked loops after track.create and device.insert. Example {\"op\":\"pattern.place\",\"track\":\"trk_a\",\"patterns\":{\"A\":\"C4:q E4:q G4:h\"},\"sequence\":\"A*8 _*2 A+5*4@-3\"}.",
+        "Submit an atomic edit batch. pending_approval means nothing was committed. Only the local owner can approve. Use base from overview to detect conflicts. Ticks per quarter 15360, 4/4 bar 61440. Use arrangement.move or arrangement.duplicate alone for entire musical sections. section.move and section.duplicate affect labels only. Prefer pattern.place for compact linked loops after track.create and device.insert. Example {\"op\":\"pattern.place\",\"track\":\"trk_a\",\"patterns\":{\"A\":\"C4:q E4:q G4:h\"},\"sequence\":\"A*8 _*2 A+5*4@-3\"}.",
         edit,
         &["ops"],
     );

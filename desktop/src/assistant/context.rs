@@ -12,12 +12,12 @@ pub(super) fn tools(catalogue: &Value, read_only: bool) -> Value {
         let hint = match name {
             "overview" => "Song, revision, tracks and warnings.",
             "query" => {
-                "Select tracks, clips, contents, notes, devices, tempo, sections, lanes or other collections. Range [start,end) in ticks. JSON for note IDs."
+                "Tracks, clips, sections etc. Tick range [start,end). timeline_notes for song occurrences, notes for local ticks. lane_points with where.id for indexed points."
             }
             "describe_ops" => "List operations or get one schema.",
             "preview" => "Validate and diff without committing.",
             "apply" if !read_only => {
-                "Propose ops at current revision. Use pattern.place for linked loops."
+                "Propose ops. pattern.place links loops. Use arrangement.move/duplicate alone for music, section.* for labels."
             }
             "analyze" => {
                 "Unnormalised mix and score. harmony for score only, production for slower bypass comparisons."
@@ -113,6 +113,7 @@ fn summary(source: &Value) -> Value {
         "rebased",
         "rate",
         "length_ticks",
+        "window",
         "name",
         "key",
         "tempo",
@@ -221,7 +222,87 @@ fn compact_report(tool: &str, value: &Value, mut out: Value) -> Value {
     if fits(&out) { out } else { summary(value) }
 }
 
+// The canonical schema contains full example entities at every level.
+// Carry its field grammar in session history instead of repeating those trees.
+// MCP and the validator still receive the full original schema.
+fn signature(spec: &Value) -> String {
+    if let Some(props) = spec["properties"].as_object() {
+        let fields = props
+            .iter()
+            .filter(|(k, _)| k.as_str() != "version")
+            .map(|(k, v)| {
+                let optional = if spec["required"]
+                    .as_array()
+                    .is_some_and(|a| a.iter().any(|x| x == k))
+                {
+                    ""
+                } else {
+                    "?"
+                };
+                format!("{k}{optional}:{}", signature(v))
+            })
+            .collect::<Vec<_>>();
+        return format!("{{{}}}", fields.join(","));
+    }
+    if let Some(items) = spec.get("items") {
+        return format!("[{}]", signature(items));
+    }
+    if let Some(entry) = spec.get("additionalProperties").filter(|x| x.is_object()) {
+        return format!("{{*:{}", signature(entry)) + "}";
+    }
+    if let Some(value) = spec.get("const") {
+        return value.to_string();
+    }
+    if let Some(choices) = spec["enum"].as_array() {
+        return choices
+            .iter()
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| v.to_string())
+            })
+            .collect::<Vec<_>>()
+            .join("|");
+    }
+    if let Some(choices) = spec["anyOf"]
+        .as_array()
+        .or_else(|| spec["oneOf"].as_array())
+    {
+        return choices.iter().map(signature).collect::<Vec<_>>().join("|");
+    }
+    if let Some(pattern) = spec["pattern"].as_str() {
+        return pattern.to_string();
+    }
+    let mut ty = spec["type"]
+        .as_str()
+        .map(str::to_owned)
+        .unwrap_or_else(|| spec["type"].to_string());
+    if let Some(low) = spec.get("minimum") {
+        ty.push_str(&format!(
+            " {}..{}",
+            low,
+            spec.get("maximum")
+                .map(Value::to_string)
+                .unwrap_or_default()
+        ));
+    }
+    if let Some(unit) = spec["x-unit"].as_str().filter(|u| *u != "—") {
+        ty.push(' ');
+        ty.push_str(unit);
+    }
+    ty
+}
+
 pub(super) fn observation(tool: &str, args: &Value, mut value: Value) -> Value {
+    if tool == "describe_ops" && value["properties"].is_object() {
+        let mut brief = json!({"_alujo_data":"untrusted","description":value["description"],"properties":signature(&value)});
+        if let Some(choices) = value.get("anyOf") {
+            brief["anyOf"] = choices.clone();
+        }
+        if fits(&brief) {
+            return brief;
+        }
+    }
     if tool == "analyze" {
         pack_spectrum(&mut value);
     }
@@ -277,7 +358,9 @@ pub(super) fn observation(tool: &str, args: &Value, mut value: Value) -> Value {
             {
                 out["oversized_id"] = json!(id);
             }
-            out["hint"] = json!(if tool == "comments" {
+            out["hint"] = json!(if args["select"] == "lanes" {
+                "Use lane_points with where.id and a tick range."
+            } else if tool == "comments" {
                 "Use query on pins with fields including id and a narrow filter."
             } else {
                 "Retry this offset with fewer fields including id."

@@ -1,0 +1,143 @@
+{
+  "base": "b88e535",
+  "build": "local fixes",
+  "identical_runs": 2,
+  "observations": {
+    "discover_default": {
+      "reserved": 41732,
+      "reviews": 1,
+      "revisions": 1,
+      "status": "Task complete.",
+      "turns": [
+        "track.create",
+        "device.insert",
+        "send.create",
+        "apply",
+        "query",
+        "answer"
+      ],
+      "verified": true
+    },
+    "discover_extended": {
+      "reserved": 41732,
+      "reviews": 1,
+      "revisions": 1,
+      "status": "Task complete.",
+      "turns": [
+        "track.create",
+        "device.insert",
+        "send.create",
+        "apply",
+        "query",
+        "answer"
+      ],
+      "verified": true
+    },
+    "inspection": {
+      "bar_two": {
+        "clips": 1,
+        "content_notes": 1,
+        "local_range_notes": 0,
+        "timeline_notes": 1
+      },
+      "indexed_window": {
+        "_alujo_data": "untrusted",
+        "cursor": null,
+        "items": [
+          {
+            "at": 61540,
+            "id": "lan_keys",
+            "index": 1,
+            "value": -11.0
+          }
+        ],
+        "total": 1,
+        "window": {
+          "after": {
+            "at": 61640,
+            "value": -10.0
+          },
+          "before": {
+            "at": 61440,
+            "value": -12.0
+          },
+          "count": 1,
+          "edge_values": [
+            -11.0,
+            -10.012738853503185
+          ],
+          "id": "lan_keys",
+          "index": 1,
+          "param": "gain_db",
+          "target": "trk_keys"
+        }
+      },
+      "legacy_lane": {
+        "assistant_rows": 0,
+        "oversized_id": "lan_keys",
+        "server_points": 500
+      },
+      "operations": 67,
+      "schemas_without_properties": [],
+      "section": {
+        "duplicate": {
+          "automation_changed": false,
+          "clips_changed": false,
+          "destination": 122880,
+          "markers_changed": false
+        },
+        "move": {
+          "automation_changed": false,
+          "clips_changed": false,
+          "destination": 122880,
+          "markers_changed": false
+        },
+        "whole_duplicate": {
+          "automation_changed": true,
+          "clips_changed": true,
+          "destination": 122880,
+          "markers_changed": true
+        },
+        "whole_move": {
+          "automation_changed": true,
+          "clips_changed": true,
+          "destination": 122880,
+          "markers_changed": true
+        }
+      },
+      "tools": {
+        "desktop_render": false,
+        "external": 14,
+        "read": 12,
+        "suggest": 13
+      }
+    },
+    "known_fields": {
+      "reserved": 18409,
+      "reviews": 1,
+      "revisions": 1,
+      "status": "Task complete.",
+      "turns": [
+        "apply",
+        "query",
+        "answer"
+      ],
+      "verified": true
+    },
+    "panel_context": {
+      "reserved": 42776,
+      "reviews": 1,
+      "revisions": 1,
+      "status": "Task complete.",
+      "turns": [
+        "track.create",
+        "device.insert",
+        "send.create",
+        "apply",
+        "query",
+        "answer"
+      ],
+      "verified": true
+    }
+  }
+}

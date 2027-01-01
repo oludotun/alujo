@@ -1,0 +1,79 @@
+{
+  "identical_runs": 2,
+  "observations": {
+    "discover_default": {
+      "reserved": 31250,
+      "reviews": 0,
+      "revisions": 0,
+      "status": "Token budget reached.",
+      "turns": [
+        "track.create",
+        "device.insert",
+        "send.create"
+      ],
+      "verified": false
+    },
+    "discover_extended": {
+      "reserved": 87680,
+      "reviews": 1,
+      "revisions": 1,
+      "status": "Task complete.",
+      "turns": [
+        "track.create",
+        "device.insert",
+        "send.create",
+        "apply",
+        "query",
+        "answer"
+      ],
+      "verified": true
+    },
+    "inspection": {
+      "bar_two": {
+        "clips": 1,
+        "content_notes": 1,
+        "range_notes": 0
+      },
+      "one_point_window": {
+        "assistant_rows": 0,
+        "oversized_id": "lan_keys",
+        "server_points": 500
+      },
+      "operations": 65,
+      "schemas_without_properties": [],
+      "section": {
+        "duplicate": {
+          "automation_changed": false,
+          "clips_changed": false,
+          "destination": 122880,
+          "markers_changed": false
+        },
+        "move": {
+          "automation_changed": false,
+          "clips_changed": false,
+          "destination": 122880,
+          "markers_changed": false
+        }
+      },
+      "tools": {
+        "desktop_render": false,
+        "external": 14,
+        "read": 12,
+        "suggest": 13
+      }
+    },
+    "known_fields": {
+      "reserved": 18073,
+      "reviews": 1,
+      "revisions": 1,
+      "status": "Task complete.",
+      "turns": [
+        "apply",
+        "query",
+        "answer"
+      ],
+      "verified": true
+    }
+  },
+  "production": "b88e535"
+}

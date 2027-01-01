@@ -4,6 +4,42 @@ use agent_access::display;
 use alujo_desktop::assistant::{self as ai, Budget, Decision, Job, Offer, Provider, Service};
 use std::thread::JoinHandle;
 
+fn selection<'a>(
+    clips: impl Iterator<Item = &'a String>,
+    notes: impl Iterator<Item = impl AsRef<str>>,
+) -> Value {
+    const MAX: usize = 256;
+    let mut clips = clips;
+    let clip_ids: Vec<_> = clips.by_ref().take(MAX).collect();
+    let clip_count = clip_ids.len() + clips.count();
+    let mut ids = vec![];
+    let mut count = 0;
+    for note in notes {
+        if count < MAX {
+            ids.push(note.as_ref().to_owned());
+        }
+        count += 1;
+    }
+    json!({"clips":clip_ids,"clips_total":clip_count,
+        "clips_incomplete":clip_count>MAX,"notes":ids,"notes_total":count,"notes_incomplete":count>MAX})
+}
+
+#[test]
+fn selection_counts_are_explicit() {
+    let ids: BTreeSet<_> = (0..50).map(|i| format!("clp_{i:03}")).collect();
+    let full = selection(ids.iter(), ["not_a", "not_b"].into_iter());
+    assert_eq!(full["clips"][49], "clp_049");
+    assert_eq!(full["clips_incomplete"], false);
+    assert_eq!(full["notes_total"], 2);
+    let big: BTreeSet<_> = (0..300).map(|i| format!("clp_{i:03}")).collect();
+    let partial = selection(big.iter(), big.iter());
+    for key in ["clips", "notes"] {
+        assert_eq!(partial[format!("{key}_total")], 300);
+        assert_eq!(partial[format!("{key}_incomplete")], true);
+        assert_eq!(partial[key].as_array().unwrap().len(), 256);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Panel {
     pub open: bool,
@@ -384,54 +420,129 @@ impl App {
         let mut undo = None;
         let panel = &mut self.assistant;
         let mut open = true;
-        Window::new("AI assistant").open(&mut open).default_width(590.).default_height(710.).vscroll(true).show(ctx,|ui|{
-            if let Some(job)=&panel.job{
-                ctx.request_repaint_after(Duration::from_millis(100));
-                let b=panel.remaining;
-                ui.strong(format!("Remaining · {} tokens · {} batches · {} · {} s", b.tokens,b.batches,money(b.micros),
-                    job.until.saturating_duration_since(Instant::now()).as_secs()));
-                if ui.button("Stop task").clicked(){job.cancel()}
-            }else{
-                if panel.key_job.is_some(){ctx.request_repaint_after(Duration::from_millis(100));}
-                ui.add_enabled_ui(panel.key_job.is_none(),|ui|panel.configure(ui));
-            }
-            if !panel.status.is_empty(){ui.label(clean(&panel.status));}
-            ui.separator();
-            if !panel.log.is_empty(){
-                ScrollArea::vertical().id_salt("conversation").max_height(165.).stick_to_bottom(true).show(ui,|ui|{
-                    for (who,text) in &panel.log{ui.strong(who);ui.label(text);}
-                });
-            }
-            for (i,step) in panel.plan.iter().enumerate(){ui.label(format!("{}. {}",i+1,clean(step)));}
-            if let Some((asset,reply))=&panel.rights {
-                let name=self.client.project.assets.get(asset).map(|a|clean(&a.name)).unwrap_or_default();
-                ui.label(format!("{name} · {asset}"));
-                let confirmed=ui.horizontal_wrapped(|ui|{
-                    for (title,kind) in [("I own this","own"),("Licensed","licensed"),("Private study","private_study")]{
-                        if ui.button(title).clicked(){let _=reply.send(kind.into());return true}
+        Window::new("AI assistant")
+            .open(&mut open)
+            .default_width(590.)
+            .default_height(710.)
+            .vscroll(true)
+            .show(ctx, |ui| {
+                if let Some(job) = &panel.job {
+                    ctx.request_repaint_after(Duration::from_millis(100));
+                    let b = panel.remaining;
+                    ui.strong(format!(
+                        "Remaining · {} tokens · {} batches · {} · {} s",
+                        b.tokens,
+                        b.batches,
+                        money(b.micros),
+                        job.until
+                            .saturating_duration_since(Instant::now())
+                            .as_secs()
+                    ));
+                    if ui.button("Stop task").clicked() {
+                        job.cancel()
                     }
-                    if ui.button("Decline analysis").clicked(){return true}
-                    false
-                }).inner;
-                if confirmed {panel.rights=None;}
-            }
-            panel.offer(ui);
-            undo=panel.reviews(ui,&self.root,&mut self.client,ready);
-            if panel.job.is_none(){
-                ui.add(TextEdit::multiline(&mut panel.prompt).desired_rows(2).desired_width(f32::INFINITY)
-                    .hint_text("Ask about this song or suggest an edit…"));
-                ui.horizontal_wrapped(|ui|{
-                    if ui.add_enabled(ready && panel.key_job.is_none() && !panel.prompt.trim().is_empty(),Button::new("Review request")).clicked(){
-                        let selection=json!({"track":self.track,"clip":self.clip,"clips":self.selected.iter().take(32).collect::<Vec<_>>(),
-                            "note":self.piano.active_note(&self.clip),"tick":tick});
-                        panel.submit(&self.root,&self.client,selection)
+                } else {
+                    if panel.key_job.is_some() {
+                        ctx.request_repaint_after(Duration::from_millis(100));
                     }
-                    if ui.button("Clear conversation").clicked(){
-                        panel.log.clear();panel.plan.clear();panel.cards.clear();panel.status.clear();panel.prompt.clear();
+                    ui.add_enabled_ui(panel.key_job.is_none(), |ui| panel.configure(ui));
+                }
+                if !panel.status.is_empty() {
+                    ui.label(clean(&panel.status));
+                }
+                ui.separator();
+                if !panel.log.is_empty() {
+                    ScrollArea::vertical()
+                        .id_salt("conversation")
+                        .max_height(165.)
+                        .stick_to_bottom(true)
+                        .show(ui, |ui| {
+                            for (who, text) in &panel.log {
+                                ui.strong(who);
+                                ui.label(text);
+                            }
+                        });
+                }
+                for (i, step) in panel.plan.iter().enumerate() {
+                    ui.label(format!("{}. {}", i + 1, clean(step)));
+                }
+                if let Some((asset, reply)) = &panel.rights {
+                    let name = self
+                        .client
+                        .project
+                        .assets
+                        .get(asset)
+                        .map(|a| clean(&a.name))
+                        .unwrap_or_default();
+                    ui.label(format!("{name} · {asset}"));
+                    let confirmed = ui
+                        .horizontal_wrapped(|ui| {
+                            for (title, kind) in [
+                                ("I own this", "own"),
+                                ("Licensed", "licensed"),
+                                ("Private study", "private_study"),
+                            ] {
+                                if ui.button(title).clicked() {
+                                    let _ = reply.send(kind.into());
+                                    return true;
+                                }
+                            }
+                            if ui.button("Decline analysis").clicked() {
+                                return true;
+                            }
+                            false
+                        })
+                        .inner;
+                    if confirmed {
+                        panel.rights = None;
                     }
-                });
-            }
-        });
+                }
+                panel.offer(ui);
+                undo = panel.reviews(ui, &self.root, &mut self.client, ready);
+                if panel.job.is_none() {
+                    ui.add(
+                        TextEdit::multiline(&mut panel.prompt)
+                            .desired_rows(2)
+                            .desired_width(f32::INFINITY)
+                            .hint_text("Ask about this song or suggest an edit…"),
+                    );
+                    ui.horizontal_wrapped(|ui| {
+                        if ui
+                            .add_enabled(
+                                ready && panel.key_job.is_none() && !panel.prompt.trim().is_empty(),
+                                Button::new("Review request"),
+                            )
+                            .clicked()
+                        {
+                            let p = &self.client.project;
+                            let clip = p.clips.get(&self.clip);
+                            let valid_note = |k: &str| {
+                                clip.is_some_and(|c| p.contents[&c.content].notes.contains_key(k))
+                            };
+                            let mut selection = selection(
+                                self.selected.iter().filter(|k| p.clips.contains_key(*k)),
+                                self.piano
+                                    .selected_note_ids(&self.clip)
+                                    .filter(|k| valid_note(k)),
+                            );
+                            selection["track"] = json!(self.track);
+                            selection["clip"] = json!(self.clip);
+                            selection["note"] =
+                                json!(self.piano.active_note(&self.clip).filter(|k| valid_note(k)));
+                            selection["tick"] = json!(tick);
+                            selection["audio"] = json!(self.audio_edit.selection(&self.clip));
+                            panel.submit(&self.root, &self.client, selection)
+                        }
+                        if ui.button("Clear conversation").clicked() {
+                            panel.log.clear();
+                            panel.plan.clear();
+                            panel.cards.clear();
+                            panel.status.clear();
+                            panel.prompt.clear();
+                        }
+                    });
+                }
+            });
         panel.open = open;
         if !open {
             panel.key.clear();

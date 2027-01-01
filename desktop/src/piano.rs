@@ -216,6 +216,10 @@ impl Piano {
     pub fn editing(&self) -> bool {
         self.drag.is_some() || self.midi.active()
     }
+    pub fn selected_note_ids(&self, clip: &str) -> impl Iterator<Item = &String> {
+        let active = self.clip == clip;
+        self.selection.iter().filter(move |_| active)
+    }
     pub fn active_note(&self, clip: &str) -> Option<&str> {
         (self.clip == clip && self.selection.contains(&self.selected))
             .then_some(self.selected.as_str())
