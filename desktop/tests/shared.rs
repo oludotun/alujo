@@ -715,7 +715,8 @@ fn local_tool_loop_enforces_batch_limit_read_only_and_denied_tools() {
     let root = fixture("assistant-loop");
     let client = join(&root);
     for (tool, read_only, reason) in [
-        ("apply", false, "Batch budget"),
+        ("apply", false, "Proposal rejected."),
+        ("preview", false, "Preview complete for revision 0."),
         ("apply", true, "unavailable"),
         ("review.approve", false, "unavailable"),
         ("render", false, "unavailable"),
@@ -765,6 +766,7 @@ fn local_tool_loop_enforces_batch_limit_read_only_and_denied_tools() {
         let job = start(root.clone(), task).unwrap();
         let mut dispatched = false;
         let mut reviewed = false;
+        let mut remaining = None;
         loop {
             match job.events.recv_timeout(Duration::from_secs(15)).unwrap() {
                 Event::Request(offer) => {
@@ -778,6 +780,7 @@ fn local_tool_loop_enforces_batch_limit_read_only_and_denied_tools() {
                         })
                         .unwrap();
                 }
+                Event::Remaining(budget) => remaining = Some(budget.batches),
                 Event::Review(card) => {
                     assert!(!read_only && tool == "apply");
                     reviewed = true;
@@ -785,6 +788,12 @@ fn local_tool_loop_enforces_batch_limit_read_only_and_denied_tools() {
                 }
                 Event::End(msg) => {
                     assert!(msg.contains(reason), "{msg}");
+                    if !read_only && matches!(tool, "apply" | "preview") {
+                        assert_eq!(remaining, Some(0));
+                        assert!(msg.contains("No batches remaining."), "{msg}");
+                    } else {
+                        assert_eq!(remaining, Some(1));
+                    }
                     break;
                 }
                 _ => (),
