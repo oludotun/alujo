@@ -2,6 +2,8 @@
 
 **Feature work paused after P5-08 on 1 January 2027.** See the [playback stability investigation](../phase2/playback-stability.md). The assistant has been tested with scripted HTTP replies. The procedural generator uses the prompt digest to vary a seed. Live model inference, interpretation of musical requests and listener evaluation remain open.
 
+The [LLM workflow audit](workflow-audit.md) maps the 14 MCP tools to the desktop assistant, identifies handoffs and defines the first real-model evaluation. [Recovery and project context](workflow-audit.md#recovery-and-project-context) now have a scripted 50-track regression test using the actual approval gate. The desktop allows one bounded correction and keeps complete records on large result pages.
+
 ## Phase 5A · Local model worker
 
 [P5-08 music theory](theory.md) starts Phase 5B with the shared scale and chord library, voice leading, instrument ranges and score analysis.
