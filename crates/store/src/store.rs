@@ -76,7 +76,7 @@ pub use store_hash::OpenProject;
 
 // Only the lock owner may publish a snapshot. The background worker writes
 // a private sibling and holds no lock. A stale suspended writer can only drop it.
-struct Staged(PathBuf);
+struct Staged(PathBuf, Option<blake3::Hash>);
 impl Drop for Staged {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
@@ -91,7 +91,9 @@ pub struct Store {
     pending: Option<std::thread::JoinHandle<Result<Staged>>>,
     dirty: bool,
     suspended: bool,
+    snapshot_hash: Option<blake3::Hash>,
     journal_len: u64,
+    journal_hash: blake3::Hasher,
     log: File,
 }
 fn verification(path: &str, msg: impl ToString) -> Error {
@@ -226,7 +228,9 @@ impl Store {
             pending: None,
             dirty: false,
             suspended: false,
+            snapshot_hash: None,
             journal_len: 0,
+            journal_hash: blake3::Hasher::new(),
             log,
             project: OpenProject::default(),
             entries: vec![],
@@ -240,13 +244,6 @@ impl Store {
         if end == 0 {
             return Err(verification("ops.jsonl", "Missing complete initial record"));
         }
-        if end < bytes.len() {
-            s.log.set_len(end as u64)?;
-            s.log.sync_all()?;
-            s.warnings
-                .push(format!("Discarded {} uncommitted bytes", bytes.len() - end));
-        }
-        s.journal_len = end as u64;
         for line in bytes[..end - 1].split(|b| *b == b'\n') {
             let e: Entry =
                 serde_json::from_slice(line).map_err(|x| verification("ops.jsonl", x))?;
@@ -262,11 +259,39 @@ impl Store {
             }
             s.entries.push(e);
         }
+        // Replay bypasses the cache, but must still respect evidence of lost history.
+        let snapshot = match fs::read(root.join("project.json")) {
+            Ok(raw) => {
+                s.snapshot_hash = Some(blake3::hash(&raw));
+                let snapshot = serde_json::from_slice::<Snapshot>(&raw).ok();
+                // A project from another schema may still have a readable revision.
+                #[derive(Deserialize)]
+                struct Head {
+                    revision: u64,
+                }
+                let revision = snapshot.as_ref().map(|s| s.revision).or_else(|| {
+                    serde_json::from_slice::<Head>(&raw)
+                        .ok()
+                        .map(|h| h.revision)
+                });
+                if let Some(rev) = revision
+                    && rev > s.revision()
+                {
+                    return Err(verification(
+                        "project.json",
+                        format!(
+                            "Snapshot revision {rev} is ahead of journal revision {}. Both files preserved. Restore a matching journal or recover on a copy.",
+                            s.revision()
+                        ),
+                    ));
+                }
+                snapshot
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
         let mut start = 0;
         if !replay {
-            let snapshot = fs::read(root.join("project.json"))
-                .ok()
-                .and_then(|b| serde_json::from_slice::<Snapshot>(&b).ok());
             if let Some(snap) = snapshot
                 && let Some(entry) = s.entries.get(snap.revision as usize)
                 && entry.checksum == snap.checksum
@@ -281,13 +306,33 @@ impl Store {
                     .push("Missing or damaged snapshot. Rebuilt from journal.".into());
             }
         }
-        if start != s.entries.len() {
-            for e in &s.entries[start..] {
-                restore(&mut s.project, e)?;
-            }
-            s.snapshot()?;
+        for e in &s.entries[start..] {
+            restore(&mut s.project, e)?;
         }
         s.project.validate()?;
+        // No mutation until the complete prefix and recovered project are sound.
+        // Never promote an unterminated entry, even if it parses as valid JSON.
+        if end < bytes.len() {
+            let tail = &bytes[end..];
+            let name = format!("ops.uncommitted-{}.bin", blake3::hash(tail));
+            let backup = root.join(&name);
+            if backup.is_symlink() || backup.try_exists()? {
+                if backup.is_symlink() || fs::read(&backup)? != tail {
+                    return Err(verification("ops.jsonl", "Conflicting recovery copy"));
+                }
+            } else {
+                atomic(&backup, tail)?;
+            }
+            s.log.set_len(end as u64)?;
+            s.log.sync_all()?;
+            s.warnings
+                .push(format!("Saved {} uncommitted bytes in {name}", tail.len()));
+        }
+        s.journal_len = end as u64;
+        s.journal_hash.update(&bytes[..end]);
+        if start != s.entries.len() {
+            s.snapshot()?;
+        }
         Ok(s)
     }
     pub fn revision(&self) -> u64 {
@@ -298,6 +343,51 @@ impl Store {
     }
     pub fn check_assets(&self) -> Result<()> {
         self.check_project_assets(&self.project)
+    }
+    // A restored clip or device can start using media which never left the
+    // library. Check those references even when the asset record is unchanged.
+    fn verify_history_assets(&self, project: &Project, metadata_only: bool) -> Result<()> {
+        let old = &self.project;
+        let contents = if metadata_only {
+            &old.contents
+        } else {
+            &project.contents
+        };
+        let mut required = std::collections::BTreeSet::new();
+        for (id, clip) in &project.clips {
+            if old.clips.get(id).is_none_or(|c| c.content != clip.content)
+                && let Some(asset) = contents.get(&clip.content).and_then(|c| c.asset.as_ref())
+            {
+                required.insert(asset);
+            }
+        }
+        if !metadata_only {
+            for (id, content) in contents {
+                if let Some(asset) = &content.asset
+                    && old.contents.get(id).and_then(|c| c.asset.as_ref()) != Some(asset)
+                {
+                    required.insert(asset);
+                }
+            }
+        }
+        let mut added = Project::default();
+        for (current, previous, target) in [
+            (&project.devices, &old.devices, &mut added.devices),
+            (&project.presets, &old.presets, &mut added.presets),
+        ] {
+            for (id, device) in current {
+                if previous.get(id) != Some(device) {
+                    required.extend(device.regions.iter().map(|region| &region.asset));
+                    target.insert(id.clone(), device.clone());
+                }
+            }
+        }
+        for (id, asset) in &project.assets {
+            if required.contains(id) || old.assets.get(id) != Some(asset) {
+                added.assets.insert(id.clone(), asset.clone());
+            }
+        }
+        self.check_project_assets(&added)
     }
     pub fn check_project_assets(&self, project: &Project) -> Result<()> {
         // An audible later freeze can hide damaged earlier prints and state.
@@ -348,7 +438,7 @@ impl Store {
         }
         for (id, asset) in &project.assets {
             let path = self.root.join("assets").join(format!("{id}.wav"));
-            if !path.is_file() {
+            if !path.is_file() || path.is_symlink() {
                 return Err(Error::new("E_ASSET_MISSING", "assets", id));
             }
             let (rate, pcm) = crate::audio::read(&path)?;
@@ -361,7 +451,7 @@ impl Store {
         }
         Ok(())
     }
-    fn snapshot(&self) -> Result<()> {
+    fn snapshot(&mut self) -> Result<()> {
         #[derive(Serialize)]
         struct BorrowedSnapshot<'a> {
             project: &'a Project,
@@ -373,10 +463,10 @@ impl Store {
             revision: self.revision(),
             checksum: &self.entries.last().unwrap().checksum,
         };
-        atomic(
-            &self.root.join("project.json"),
-            &serde_json::to_vec(&snapshot)?,
-        )
+        let raw = serde_json::to_vec(&snapshot)?;
+        atomic(&self.root.join("project.json"), &raw)?;
+        self.snapshot_hash = Some(blake3::hash(&raw));
+        Ok(())
     }
     pub fn checkpoint(&mut self) -> Result<()> {
         self.active()?;
@@ -405,22 +495,36 @@ impl Store {
         }
         Ok(())
     }
-    // Cooperating writers only append. Check the length and terminal record
-    // seal under the lock. A different tail requires full verified reopening.
-    fn same_tail(&mut self) -> Result<bool> {
+    // A matching length and final seal do not prove earlier bytes survived.
+    // Verify the entire cached prefix under the reacquired writer lock. Allow
+    // only append-only progress, which must still pass normal open validation.
+    fn unchanged_journal(&mut self) -> Result<bool> {
         let mut log = OpenOptions::new()
             .read(true)
             .write(true)
             .open(self.root.join("ops.jsonl"))?;
-        if log.metadata()?.len() != self.journal_len || self.journal_len < 67 {
+        let mut hash = blake3::Hasher::new();
+        if std::io::copy(&mut (&mut log).take(self.journal_len), &mut hash)? != self.journal_len
+            || hash.finalize() != self.journal_hash.finalize()
+        {
+            return Err(verification(
+                "ops.jsonl",
+                "Journal history changed while suspended. Files preserved. Reopen on a copy.",
+            ));
+        }
+        if log.metadata()?.len() != self.journal_len {
             return Ok(false);
         }
-        let mut tail = [0u8; 67];
-        log.seek(SeekFrom::End(-67))?;
-        log.read_exact(&mut tail)?;
-        if &tail[..64] != self.entries.last().unwrap().checksum.as_bytes()
-            || &tail[64..] != b"\"}\n"
-        {
+        // Even with an identical journal a replacement snapshot could contain
+        // evidence of lost revisions. Reopen changes under the normal guards.
+        let mut snapshot = match File::open(self.root.join("project.json")) {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e.into()),
+        };
+        let mut hash = blake3::Hasher::new();
+        std::io::copy(&mut snapshot, &mut hash)?;
+        if Some(hash.finalize()) != self.snapshot_hash {
             return Ok(false);
         }
         self.log = log;
@@ -431,7 +535,7 @@ impl Store {
             self.lock
                 .try_lock()
                 .map_err(|_| Error::new("E_BUSY", "dir", "Project has an active writer"))?;
-            match self.same_tail() {
+            match self.unchanged_journal() {
                 Ok(true) => self.suspended = false,
                 other => {
                     self.lock.unlock()?;
@@ -454,6 +558,12 @@ impl Store {
         let mut bytes = serde_json::to_vec(&entry)?;
         bytes.push(b'\n');
         let old = self.log.seek(SeekFrom::End(0))?;
+        if old != self.journal_len {
+            return Err(verification(
+                "ops.jsonl",
+                "Journal length changed while editing",
+            ));
+        }
         if let Err(e) = self.log.write_all(&bytes).and_then(|_| {
             written(&self.project);
             self.log.sync_all()
@@ -462,6 +572,7 @@ impl Store {
             self.log.sync_all()?;
             return Err(e.into());
         }
+        self.journal_hash.update(&bytes);
         self.journal_len = old + bytes.len() as u64;
         self.entries.push(entry);
         Ok(())
@@ -478,7 +589,7 @@ impl Store {
             let serial = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let path = root.join(format!("project.tmp-{}-{serial}", std::process::id()));
             let file = File::create_new(&path)?;
-            let staged = Staged(path);
+            let mut staged = Staged(path, None);
             let mut writer = std::io::BufWriter::new(file);
             // Keep the canonical note bytes shared even if an edit replaces
             // the entire content bank while this worker is still writing.
@@ -497,7 +608,14 @@ impl Store {
             }
             writer.write_all(b"}}")?;
             writer.flush()?;
-            writer.get_ref().sync_all()?;
+            let file = writer.get_mut();
+            file.sync_all()?;
+            // Keep validation off the edit path. Publishing our own checkpoint
+            // must not look like an external change on the next lock handoff.
+            file.rewind()?;
+            let mut hash = blake3::Hasher::new();
+            std::io::copy(file, &mut hash)?;
+            staged.1 = Some(hash.finalize());
             Ok(staged)
         };
         self.pending = Some(
@@ -516,6 +634,7 @@ impl Store {
                 .join()
                 .map_err(|_| Error::new("E_IO", "snapshot", "Snapshot worker failed"))??;
             fs::rename(&staged.0, self.root.join("project.json"))?;
+            self.snapshot_hash = staged.1;
         }
         Ok(())
     }
@@ -829,6 +948,9 @@ impl Store {
                 e
             }
         })?;
+        if undo_of.is_some() {
+            self.verify_history_assets(&p, metadata_only)?;
+        }
         self.finish(
             p,
             Entry {
@@ -877,6 +999,7 @@ impl Store {
         let changes = ops::diff(&before, &doc);
         let p: Project = serde_json::from_value(doc)?;
         p.validate()?;
+        self.verify_history_assets(&p, false)?;
         self.finish(
             p,
             Entry {
@@ -984,7 +1107,7 @@ impl Drop for Store {
         self.discard_pending();
         if self.dirty {
             if self.suspended {
-                if self.lock.try_lock().is_err() || !self.same_tail().unwrap_or(false) {
+                if self.lock.try_lock().is_err() || !self.unchanged_journal().unwrap_or(false) {
                     return;
                 }
                 self.suspended = false;
@@ -997,6 +1120,76 @@ impl Drop for Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn suspended_dirty_writer_never_overwrites_recovery_evidence() {
+        for replace_snapshot in [false, true] {
+            let dir = std::env::temp_dir().join(format!("alujo-suspended-{}", std::process::id()));
+            let mut s = Store::create(&dir, Project::default()).unwrap();
+            s.apply(json!([{"op":"project.set","value":{"name":"new"}}]), false)
+                .unwrap();
+            s.suspend().unwrap();
+            let snap = dir.join("project.json");
+            let log = dir.join("ops.jsonl");
+            if replace_snapshot {
+                let mut v: Value = serde_json::from_slice(&fs::read(&snap).unwrap()).unwrap();
+                v["revision"] = json!(42);
+                fs::write(&snap, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
+            } else {
+                let mut bytes = fs::read(&log).unwrap();
+                bytes[1] ^= 1;
+                fs::write(&log, bytes).unwrap();
+            }
+            let saved = (fs::read(&snap).unwrap(), fs::read(&log).unwrap());
+            assert_eq!(s.resume().unwrap_err().code, "E_VERIFY");
+            drop(s);
+            assert_eq!(saved, (fs::read(&snap).unwrap(), fs::read(&log).unwrap()));
+            fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn history_checks_new_device_dependencies_including_presets() {
+        let dir = std::env::temp_dir().join(format!("alujo-dependencies-{}", std::process::id()));
+        let mut s = Store::create(&dir, Project::default()).unwrap();
+        let mut target = s.project.clone();
+        let bytes = [9u8; 32];
+        let key = blake3::hash(&bytes).to_string();
+        target.presets.insert(
+            "saved".into(),
+            Device {
+                plugin: Some(PluginRef {
+                    state: Some(key.clone()),
+                    ..Default::default()
+                }),
+                frozen: Some(Freeze {
+                    pcm: key.clone(),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let check = || s.verify_history_assets(&target, false);
+        for ext in ["plugin", "freeze"] {
+            let path = dir.join(format!("assets/{key}.{ext}"));
+            assert_eq!(check().unwrap_err().code, "E_ASSET_MISSING");
+            fs::write(&path, [0; 32]).unwrap();
+            assert_eq!(check().unwrap_err().code, "E_VERIFY");
+            fs::write(path, bytes).unwrap();
+        }
+        check().unwrap();
+        s.project.presets.clone_from(&target.presets);
+        target
+            .devices
+            .insert("active".into(), target.presets["saved"].clone());
+        fs::remove_file(dir.join(format!("assets/{key}.plugin"))).unwrap();
+        assert_eq!(
+            s.verify_history_assets(&target, true).unwrap_err().code,
+            "E_ASSET_MISSING"
+        );
+        drop(s);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
     #[test]
     fn verify_hidden_assets_and_concurrent_immutable_writes() {
         let dir = std::env::temp_dir().join(format!("alujo-asset-review-{}", std::process::id()));
@@ -1112,7 +1305,11 @@ mod tests {
             assert_eq!(snap.checksum, s.entries[1].checksum);
             assert_eq!(snap.revision, 1);
             assert_ne!(snap.project.hash(), s.project.hash());
+            s.suspend().unwrap();
         }
+        let closed: Snapshot =
+            serde_json::from_slice(&fs::read(dir.join("project.json")).unwrap()).unwrap();
+        assert_eq!(closed.revision, 2);
         fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -221,7 +221,7 @@ Each operation type has a version number. Old logs are upgraded when read by pur
 ## F7. Storage
 
 - **Atomic saves:** snapshots are written to a temporary file, flushed, then renamed. A snapshot is staged every 500 batches when no earlier snapshot is pending. Only the current lock owner publishes completed work. A dirty close writes the current revision. The durable journal covers the interval before publication.
-- **Loading:** read the snapshot and replay the rest of the log. A torn last line is dropped and reported. If the snapshot's hash is wrong, rebuild from the log.
+- **Loading:** verify the complete journal chain before modifying either file. If the snapshot revision is ahead, preserve both files and report both revisions with `E_VERIFY`. Otherwise use a matching snapshot or rebuild from the journal. After successful validation, save any unterminated suffix separately before trimming it and report its location.
 - **Assets:** decoded PCM in WAV or RF64, named by the hash of its PCM. Imported originals are kept as well.
 - **Shared store:** a per-user cache avoids duplicate copies between projects. Collect-and-save copies everything into the project folder.
 - **Locking:** a lock file with process ID and host name. A second app instance connects to the running engine instead of opening the files.
