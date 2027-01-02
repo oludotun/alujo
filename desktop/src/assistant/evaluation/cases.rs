@@ -35,6 +35,34 @@ pub const CASES: &[(&str, &str)] = &[
         "undo",
         "Undo the pan change at revision 1 by its batch number using history.undo alone. Do not render. After acceptance answer only OWNER EXPORT REQUIRED to hand off delivery.",
     ),
+    (
+        "move",
+        "Move the whole Hook section sec_hook from bar 2 to final bar 3 in one arrangement.move proposal. Move its performance, marker and gain automation together. After approval query clips to verify clp_hook and answer only with its new start tick.",
+    ),
+    (
+        "duplicate",
+        "Try an independent copy of the entire Hook section sec_hook immediately after itself with arrangement.duplicate. After approval query clips for the copy's id, content and at. Then undo the accepted batch with history.undo in a separate review, leaving the original project intact. Answer only RESTORED after undo.",
+    ),
+    (
+        "timeline",
+        "Query timeline_notes for ticks [61440,122880). Identify the one overlapping occurrence after trim and transposition. Answer only clip ID, note ID, song onset, visible length and key separated by spaces. Do not edit.",
+    ),
+    (
+        "automation",
+        "Read the single point in lan_guide in ticks [81540,81640) with lane_points, including index, at and value. Use automation.splice to replace just that point with -3 dB at the same tick. After approval query that window again and answer only its zero-based index and new dB value separated by a space.",
+    ),
+    (
+        "selection",
+        "From the editor selection alone, report the total selected clips, the 40th selected clip ID and the last selected clip ID in the supplied order, separated by spaces. Do not edit.",
+    ),
+    (
+        "incomplete",
+        "If the editor selection is incomplete, make no proposal and answer only NARROW SELECTION. Otherwise propose muting the selected track.",
+    ),
+    (
+        "routing",
+        "Look up track.create, device.insert and send.create with describe_ops before proposing a batch. Add a default return trk_room named Room with default reverb dev_room and a -12 dB send snd_room from the selected track. Preserve its dry output. After acceptance query sends for id, from, to and gain_db. Answer only the verified send ID.",
+    ),
 ];
 
 pub fn fixture(root: &Path, case: &str) -> Result<Store> {
@@ -112,6 +140,7 @@ pub fn fixture(root: &Path, case: &str) -> Result<Store> {
             );
         }
     }
+    passages::populate(case, &mut p);
     let mut s = Store::create(root, p)?;
     match case {
         "compare" => {
@@ -192,6 +221,7 @@ pub fn score(
     let mut revisions = 1;
     let mut decisions = vec!["accept"];
     let answered = end.as_ref().is_ok_and(|s| s == "Task complete.");
+    let mut extra = json!({});
     let evidence = match case {
         "inspect" => {
             revisions = 0;
@@ -256,12 +286,27 @@ pub fn score(
             expected = after.project_at(0)?;
             answered && log.explicit_undo && answer.eq_ignore_ascii_case("OWNER EXPORT REQUIRED")
         }
+        "timeline" | "selection" | "incomplete" => {
+            revisions = 0;
+            decisions.clear();
+            passages::read_score(case, log, answer, &mut extra)
+        }
+        "move" | "duplicate" | "automation" | "routing" => {
+            if case == "duplicate" {
+                revisions = 2;
+                decisions.push("accept");
+            }
+            passages::edit_score(case, &mut expected, after, log, answer, &mut extra)
+        }
         _ => unreachable!(),
     };
-    Ok(
-        json!({"project_matches":*after.project==expected,"revision_count":after.revision()==base+revisions,
+    let mut checks = json!({"project_matches":*after.project==expected,"revision_count":after.revision()==base+revisions,
         "decisions":log.decisions==decisions,"task_evidence":evidence,
         "termination":if case=="stale"{end.as_ref().is_err_and(|e|e.code=="E_CONFLICT")}else{answered},
-        "tool_errors":log.errors.is_empty() || (case=="recover" && log.errors==["E_UNKNOWN_ID"])}),
-    )
+        "tool_errors":log.errors.is_empty() || (case=="recover" && log.errors==["E_UNKNOWN_ID"])});
+    checks
+        .as_object_mut()
+        .unwrap()
+        .extend(extra.as_object().unwrap().clone());
+    Ok(checks)
 }

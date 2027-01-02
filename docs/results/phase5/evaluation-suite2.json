@@ -1,0 +1,370 @@
+{
+  "suite": 2,
+  "build": "42916569b40808273e563c1edd17745b9e0fbe9d/46b14ee7f9bca2e18a54409ba729be937870e2d7fb9117c16c39e6fbfb7377d2",
+  "platform": [
+    "windows",
+    "x86_64"
+  ],
+  "mode": "scripted",
+  "cap": 48000,
+  "matching_runs": 2,
+  "results": [
+    {
+      "case": "inspect",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [],
+      "reservations": [
+        5995,
+        9952
+      ]
+    },
+    {
+      "case": "arrange",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept"
+      ],
+      "reservations": [
+        5853,
+        6764
+      ]
+    },
+    {
+      "case": "unlink",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept",
+        "accept"
+      ],
+      "reservations": [
+        5742,
+        6068,
+        6263,
+        6600,
+        6850
+      ]
+    },
+    {
+      "case": "mix",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "reject",
+        "accept"
+      ],
+      "reservations": [
+        5698,
+        8496,
+        8718,
+        8941,
+        11740
+      ]
+    },
+    {
+      "case": "compare",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [],
+      "reservations": [
+        5422,
+        5960
+      ]
+    },
+    {
+      "case": "recover",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept"
+      ],
+      "reservations": [
+        5887,
+        6246,
+        6483,
+        6703
+      ]
+    },
+    {
+      "case": "stale",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "stale"
+      ],
+      "reservations": [
+        5531
+      ]
+    },
+    {
+      "case": "undo",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept"
+      ],
+      "reservations": [
+        5610,
+        5795
+      ]
+    },
+    {
+      "case": "move",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "post_edit_query": true,
+        "project_matches": true,
+        "proposal_scope": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept"
+      ],
+      "reservations": [
+        5713,
+        5921,
+        6212
+      ]
+    },
+    {
+      "case": "duplicate",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "independent_copy": true,
+        "post_edit_query": true,
+        "project_matches": true,
+        "proposal_scope": true,
+        "replay": true,
+        "revision_count": true,
+        "rollback": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept",
+        "accept"
+      ],
+      "reservations": [
+        5784,
+        6011,
+        6326,
+        6475
+      ]
+    },
+    {
+      "case": "timeline",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "occurrence_observed": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [],
+      "reservations": [
+        5432,
+        5891
+      ]
+    },
+    {
+      "case": "automation",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "point_before": true,
+        "post_edit_query": true,
+        "project_matches": true,
+        "proposal_scope": true,
+        "replay": true,
+        "revision_count": true,
+        "single_point_splice": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept"
+      ],
+      "reservations": [
+        5742,
+        6269,
+        6539,
+        7064
+      ]
+    },
+    {
+      "case": "selection",
+      "checks": {
+        "decisions": true,
+        "editor_only": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [],
+      "reservations": [
+        6260
+      ]
+    },
+    {
+      "case": "incomplete",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "project_matches": true,
+        "replay": true,
+        "revision_count": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true,
+        "withheld_proposal": true
+      },
+      "status": "passed",
+      "reviews": [],
+      "reservations": [
+        8920
+      ]
+    },
+    {
+      "case": "routing",
+      "checks": {
+        "decisions": true,
+        "grant_cleanup": true,
+        "post_edit_query": true,
+        "project_matches": true,
+        "proposal_scope": true,
+        "replay": true,
+        "revision_count": true,
+        "schema_discovery": true,
+        "task_evidence": true,
+        "termination": true,
+        "tool_errors": true
+      },
+      "status": "passed",
+      "reviews": [
+        "accept"
+      ],
+      "reservations": [
+        6035,
+        6645,
+        8207,
+        8612,
+        6918,
+        7212
+      ]
+    }
+  ],
+  "negative_control": {
+    "case": "routing",
+    "cap": 30000,
+    "status": "failed",
+    "terminal_error": "token_limit",
+    "checks": {
+      "decisions": true,
+      "grant_cleanup": true,
+      "post_edit_query": false,
+      "project_matches": true,
+      "proposal_scope": true,
+      "replay": true,
+      "revision_count": true,
+      "schema_discovery": true,
+      "task_evidence": false,
+      "termination": false,
+      "tool_errors": true
+    }
+  }
+}

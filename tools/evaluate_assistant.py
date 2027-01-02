@@ -9,7 +9,8 @@ import sys
 from datetime import datetime, timezone
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = ("inspect", "arrange", "unlink", "mix", "compare", "recover", "stale", "undo")
+CASES = ("inspect", "arrange", "unlink", "mix", "compare", "recover", "stale", "undo",
+         "move", "duplicate", "timeline", "automation", "selection", "incomplete", "routing")
 
 
 def main():

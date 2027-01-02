@@ -9,10 +9,12 @@ use std::{
     io::{self, IsTerminal, Write},
 };
 mod cases;
+mod passages;
 mod script;
 
 #[derive(Default)]
 struct Trace {
+    workflow: passages::Evidence,
     answer: String,
     calls: Vec<Value>,
     transfers: Vec<Value>,
@@ -37,6 +39,7 @@ struct Endpoint<'a> {
     store: &'a RefCell<Store>,
     token: &'a str,
     log: &'a RefCell<Trace>,
+    case: &'a str,
 }
 
 impl mcp::Endpoint for Endpoint<'_> {
@@ -55,7 +58,14 @@ impl mcp::Endpoint for Endpoint<'_> {
                         | "clip.create" | "clip.link" | "clip.unlink" | "notes.update"
                         | "notes.add" | "pattern.place" | "history.undo",
                     ) => true,
-                    Some("device.insert") => op["value"]["kind"] == "synth",
+                    Some("device.insert") => {
+                        op["value"]["kind"] == "synth"
+                            || (self.case == "routing" && op["value"]["kind"] == "reverb")
+                    }
+                    Some("send.create") => self.case == "routing",
+                    Some("arrangement.move") => self.case == "move",
+                    Some("arrangement.duplicate") => self.case == "duplicate",
+                    Some("automation.splice") => self.case == "automation",
                     _ => false,
                 })
             }),
@@ -88,8 +98,13 @@ impl mcp::Endpoint for Endpoint<'_> {
             {
                 log.wrong_target = Some(revision);
             }
+            Ok(v) if name == "describe_ops" && revision == 0 => {
+                let visible = context::observation(name, &args, v.clone());
+                log.workflow.schema(&args, &visible);
+            }
             Ok(v) if name == "query" => {
                 let page = context::observation(name, &args, v.clone());
+                log.workflow.query(revision, &args, &page);
                 if let Some(rows) = page["items"].as_array() {
                     for row in rows {
                         if args["select"] == "tracks" {
@@ -200,6 +215,7 @@ fn event(case: &str, live: bool, log: &RefCell<Trace>, event: Event) -> Result<(
             r.reply.send(consent).map_err(|_| fail("Request closed"))?;
         }
         Event::Review(card) => {
+            t.workflow.offer(&card);
             let pan = guide_change(&card, "pan") == Some(0.25);
             t.stale_target = pan;
             t.corrected = pan && t.discovered == Some(card.base) && t.decisions.is_empty();
@@ -261,7 +277,7 @@ fn evaluate(root: &Path, case: &str, service: Option<Service>, budget: Budget) -
         .ok_or_else(|| fail("Unknown case"))?
         .1;
     let live = service.is_some();
-    let read_only = matches!(case, "inspect" | "compare");
+    let read_only = matches!(case, "inspect" | "compare" | "timeline" | "selection");
     let level = if read_only { "read" } else { "suggest" };
     let mut s = cases::fixture(root, case)?;
     let before = (*s.project).clone();
@@ -275,7 +291,7 @@ fn evaluate(root: &Path, case: &str, service: Option<Service>, budget: Budget) -
         }),
         budget,
         question: question.into(),
-        context: json!({"selection":{},"playhead":0}),
+        context: passages::editor(case, &before),
         revision: base,
         read_only,
     };
@@ -296,6 +312,7 @@ fn evaluate(root: &Path, case: &str, service: Option<Service>, budget: Budget) -
     let trace = RefCell::new(Trace::default());
     let client = mcp::Client::connect(Endpoint {
         store: &store,
+        case,
         token: grant["token"].as_str().unwrap(),
         log: &trace,
     })?;
@@ -306,7 +323,7 @@ fn evaluate(root: &Path, case: &str, service: Option<Service>, budget: Budget) -
         let reply = if live {
             provider::post(service, body, c).inspect_err(|_| log.blocked = true)?
         } else {
-            script::reply(case, turn, &store.borrow())?
+            script::reply(case, turn, &store.borrow(), body)?
         };
         log.transfers[turn]["reported_tokens"] = json!(service.parse(&reply)?.1);
         Ok(reply)
@@ -460,7 +477,7 @@ fn run_suite() {
                 json!({"case":id,"mode":mode,"status":"blocked","setup_or_replay_error":e.code})
             }
         };
-        row["suite"] = json!(1);
+        row["suite"] = json!(2);
         row["build"] = json!(std::env::var("ALUJO_EVAL_BUILD").unwrap());
         row["platform"] = json!([std::env::consts::OS, std::env::consts::ARCH]);
         writeln!(file, "{row}").unwrap();
