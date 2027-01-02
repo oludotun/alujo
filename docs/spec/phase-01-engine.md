@@ -2,6 +2,16 @@
 
 Call `engine::render(project, root, true)` for the master, post-fader stems and dry inputs to each track's insert chain. Pass `false` for master only. Rendering stops at the maximum end tick of the project, clips and sections. Extend the project length to include effect tails.
 
+## Selected exports
+
+For CLI or MCP export with `tracks`, use the returned output paths. Project-managed selections use `exports/selection-<digest>/` derived from the project hash and export settings. Full exports keep `exports/`. Older files are preserved. Deliver only the listed audio files and their sidecars. A dry stem captures the requested strip before its own inserts, mute and fader, including any routed inputs at that tap. Selecting a group or return includes its feeds in the sound. Only named tracks receive separate stem files.
+
+The renderer respects project mutes and solo routing on the audible path. A selected return keeps the send without the source's parallel main output. Sidechain inputs remain available for detection. A through-master stem further restricts the selection to the stem's path. A frozen plugin print must match the saved project and its routed inputs. If a selected path would require separating a combined plugin print, rendering stops with `E_IN_USE`.
+
+A reused selection folder must contain only the expected files. Unexpected entries stop export with `E_IN_USE` and replay with `E_VERIFY`. Existing files outside the delivery are left alone. For selected exports, `stem_sum_max_error` compares the sum of all delivered non-dry stems with the master. Selecting a bus together with its inputs can produce a nonzero difference. Full exports retain the leaf-track comparison.
+
+CLI MIDI export covers the whole project and rejects `--tracks` and `--range` before writing.
+
 ## Partial renders
 
 The default range render starts at the beginning and trims the exact result. For a faster preview use `alujo render DIR --range 7.1.0:8.1.0 --quick` or call `engine::render_quick(project, root, stems, [start_tick, end_tick])`. The end is exclusive. The CLI and MCP report `approximate: true`. A verified export refuses quick mode.

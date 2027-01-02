@@ -229,8 +229,11 @@ impl Index {
                     for region in &device.regions {
                         if c.notes.values().any(|n| {
                             !n.mute
-                                && (i32::from(region.lo)..=i32::from(region.hi))
-                                    .contains(&(i32::from(n.key).saturating_add(clip.transpose)))
+                                && (i32::from(region.lo)..=i32::from(region.hi)).contains(
+                                    &i32::from(n.key)
+                                        .saturating_add(clip.transpose)
+                                        .clamp(0, 127),
+                                )
                         }) {
                             set.extend(
                                 out.assets.get(&region.asset).into_iter().flatten().cloned(),
@@ -296,7 +299,44 @@ impl Index {
             .collect()
     }
     pub fn disclosure(&self, p: &Project, target: &str, range: Option<[i64; 2]>) -> Value {
-        let clips = self.inputs(p, target, range);
+        self.describe(p, target, range, self.inputs(p, target, range))
+    }
+    /// The renderer supplies source tracks and whether each path can have a
+    /// tail. Keep the actual export interval in the signed disclosure.
+    pub fn routed_disclosure(
+        &self,
+        p: &Project,
+        target: &str,
+        range: Option<[i64; 2]>,
+        sources: &Map<bool>,
+    ) -> Value {
+        let clips = p
+            .clips
+            .iter()
+            .filter(|(_, c)| {
+                !c.mute
+                    && sources.get(&c.track).is_some_and(|history| {
+                        range.is_none_or(|[start, end]| {
+                            // Note voices can release into the dry tap or a
+                            // separate sampler bus before any insert runs.
+                            c.at < end
+                                && (*history
+                                    || !p.contents[&c.content].notes.is_empty()
+                                    || c.at.saturating_add(c.length) > start)
+                        })
+                    })
+            })
+            .map(|(id, _)| (id.clone(), self.clips[id].clone()))
+            .collect();
+        self.describe(p, target, range, clips)
+    }
+    fn describe(
+        &self,
+        p: &Project,
+        target: &str,
+        range: Option<[i64; 2]>,
+        clips: Map<Ids>,
+    ) -> Value {
         let ids = self.ancestors(clips.values().flatten().cloned().collect());
         let mut generated = Ids::new();
         let mut original = Ids::new();

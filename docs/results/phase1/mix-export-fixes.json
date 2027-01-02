@@ -1,0 +1,76 @@
+{
+  "base": "4291656",
+  "build": "local export fixes",
+  "identical_runs": 2,
+  "observations": {
+    "freeze": {
+      "full_matches": true,
+      "inseparable_refused": true,
+      "muted_sibling_matches": true,
+      "selected_matches": true,
+      "stale_refused": true,
+      "through_master_matches": true
+    },
+    "return": {
+      "post": [
+        0.125,
+        0.0
+      ],
+      "selected": [
+        0.125,
+        0.0
+      ],
+      "solo": [
+        0.125,
+        0.0
+      ],
+      "through_master": [
+        0.125,
+        0.0
+      ]
+    },
+    "return_residual": 0.0,
+    "sampler_release": {
+      "trk_a": 0.09414432942867279,
+      "trk_b": 0.09414432942867279
+    },
+    "selected": {
+      "excluded_files": 0,
+      "files": 3,
+      "residual": 0.0,
+      "stray_file_refused": true,
+      "verified": true
+    },
+    "send": {
+      "post_fader": 0.031398579478263855,
+      "pre_fader": 0.06264840066432953,
+      "pre_fx": 0.125
+    },
+    "sidechain": {
+      "post": [
+        0.02646564692258835,
+        0.0
+      ],
+      "selected": [
+        0.02646564692258835,
+        0.0
+      ],
+      "solo": [
+        0.02646564692258835,
+        0.0
+      ],
+      "through_master": [
+        0.02646564692258835,
+        0.0
+      ]
+    },
+    "tail": {
+      "frames": 4500,
+      "originals": [
+        "clp_a"
+      ],
+      "peak": 0.03125,
+      "verified": true
+    }
+  }
+}

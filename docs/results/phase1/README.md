@@ -1,5 +1,7 @@
 # Phase 1 headless studio results
 
+**2 January 2027.** [Mix and export fixes](mix-export-fixes.md) cover all five [audit findings](mix-export-audit.md). Selected exports now have separate delivery folders. Older export folders may still contain excluded recordings. Check the returned file list before sharing.
+
 **1 January 2027.** [Recovery fixes and verification](../phase1/recovery-fixes.md) cover the five faults in the [original audit](../phase1/recovery-audit.md). Preserve an untouched copy before investigating a suspect project.
 
 30 December 2026 · [Specification](../../spec/phase-01.md) · [Implementation](https://github.com/oludotun/alujo/commit/a9aaa2b) · [Four-platform CI](https://github.com/oludotun/alujo/actions/runs/52730688781)

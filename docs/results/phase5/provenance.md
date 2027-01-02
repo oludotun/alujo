@@ -18,6 +18,8 @@ Optional `--parents` takes comma-separated source IDs from the graph. Optional `
 
 **Export song** writes a readable `.provenance.json` file beside each audio output. The CLI also supports RF64. For a signed delivery, enable **Sign detached C2PA credential** after configuring a signer. Keep all three files together, for example `master.wav`, `master.wav.provenance.json` and `master.wav.c2pa`. Each stem gets its own files. The project has no audio watermarking. Sending the audio alone leaves the origin information behind.
 
+For a selected delivery, share only files listed by the export, including their matching sidecars. Earlier exports can still be present in the parent folder. [Export routing](../phase1/mix-export-fixes.md) follows the actual dry, post-fader or through-master path. Sidechain sources can be listed even when their direct audio is absent. Range metadata conservatively includes earlier clips where an active processor may carry history into the range. Earlier notes may also sustain into the range on a dry tap or a sampler region bus. A listed contributor does not prove its audio is audible.
+
 Review disclosures before sharing. They include source and project identifiers, hashes, clip relationships, model and licence declarations, and optional seed and prompt digest. Alujo omits the input file paths and prompt text. The project receipt and project directory are separate and may contain private information.
 
 ```powershell
@@ -26,7 +28,7 @@ alujo verify-c2pa SONG/exports/master.wav --json
 alujo verify SONG/receipt.json --json
 ```
 
-Omit `--c2pa` for unsigned exports. Use a new name or sign again when a credential already exists. The first verification checks the audio, the signed assertions and the adjacent disclosure. The second also replays the verified project and compares the outputs. Older version 1 receipts still replay. MIDI files are outside this audio workflow.
+Omit `--c2pa` for unsigned exports. Use a new name or sign again when a credential already exists. The first verification checks the audio, the signed assertions and the adjacent disclosure. The second also replays the verified project and compares the outputs. Keep the original engine and files for older receipts whose routing, file paths or disclosures have changed. MIDI files are outside this audio workflow.
 
 ## Configure optional signing
 

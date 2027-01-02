@@ -80,18 +80,22 @@ impl Matrix {
     }
 }
 
+#[derive(Clone)]
 pub(super) struct Listen {
     audible: BTreeSet<String>,
     buses: BTreeSet<String>,
 }
 impl Listen {
     pub fn new(p: &Project) -> Self {
-        let mut inputs: BTreeSet<String> = p
+        let inputs: BTreeSet<String> = p
             .tracks
             .iter()
             .filter(|(_, t)| t.solo)
             .map(|(id, _)| id.clone())
             .collect();
+        Self::from_tracks(p, inputs, true)
+    }
+    fn from_tracks(p: &Project, mut inputs: BTreeSet<String>, monitor: bool) -> Self {
         if inputs.is_empty() {
             return Self {
                 audible: p.tracks.keys().cloned().chain(["master".into()]).collect(),
@@ -113,10 +117,24 @@ impl Listen {
         }
         let mut audible = inputs.clone();
         audible.insert("master".into());
+        if !monitor {
+            // Sampler regions routed to another strip bypass the ordinary
+            // track output, so they need their own path to the master.
+            for id in &inputs {
+                for device in p.tracks[id]
+                    .chain
+                    .iter()
+                    .filter_map(|k| p.devices.get(k))
+                    .filter(|d| !d.bypass)
+                {
+                    audible.extend(device.regions.iter().filter_map(|r| r.bus.clone()));
+                }
+            }
+        }
         audible.extend(
             p.tracks
                 .iter()
-                .filter(|(_, t)| t.solo_safe)
+                .filter(|(_, t)| monitor && t.solo_safe)
                 .map(|(k, _)| k.clone()),
         );
         loop {
@@ -150,6 +168,138 @@ impl Listen {
             || self.heard(&edge.from)
             || matches!(edge.kind, Route::Side(_))
             || (self.buses.contains(dst) && matches!(edge.kind, Route::Send(_)))
+    }
+}
+
+/// A selection constrains the existing listen path without editing the
+/// project (in particular mute, solo, and the identity of frozen prints).
+#[derive(Clone)]
+pub struct ExportRouting<'a> {
+    project: &'a Project,
+    monitor: Listen,
+    masks: Vec<Listen>,
+    requested: BTreeSet<String>,
+}
+impl<'a> ExportRouting<'a> {
+    pub fn new(project: &'a Project, tracks: &[String]) -> Result<Self> {
+        project.validate()?;
+        for id in tracks {
+            if !project.tracks.contains_key(id) {
+                return Err(Error::new("E_UNKNOWN_ID", "tracks", id));
+            }
+        }
+        let requested: BTreeSet<_> = tracks.iter().cloned().collect();
+        let mut masks = Vec::new();
+        if !tracks.is_empty() {
+            masks.push(Listen::from_tracks(project, requested.clone(), false));
+        }
+        Ok(Self {
+            project,
+            monitor: Listen::new(project),
+            requested,
+            masks,
+        })
+    }
+    pub(super) fn requested(&self, id: &str) -> bool {
+        self.requested.is_empty() || self.requested.contains(id)
+    }
+    pub fn stem_count(&self) -> usize {
+        if self.requested.is_empty() {
+            self.project.tracks.len()
+        } else {
+            self.requested.len()
+        }
+    }
+    /// Intersect a through-master stem with the original selection.
+    pub fn stem(&self, id: &str) -> Result<Self> {
+        if !self.requested(id) || !self.project.tracks.contains_key(id) {
+            return Err(Error::new("E_UNKNOWN_ID", "tracks", id));
+        }
+        let mut path = self.clone();
+        path.requested = BTreeSet::from([id.to_owned()]);
+        path.masks.push(Listen::from_tracks(
+            self.project,
+            path.requested.clone(),
+            false,
+        ));
+        Ok(path)
+    }
+    pub fn render(&self, root: &Path, stems: bool, quick: Option<[i64; 2]>) -> Result<Render> {
+        Graph::compile_routed(
+            self.project,
+            root,
+            stems,
+            quick,
+            CompileMode {
+                selection: Some(self),
+                ..Default::default()
+            },
+        )?
+        .finish()
+    }
+    pub fn heard(&self, id: &str) -> bool {
+        self.monitor.heard(id) && self.masks.iter().all(|m| m.heard(id))
+    }
+    /// Trace the same edges as rendering. Each source records whether
+    /// processing downstream can carry earlier audio into a range. The dry
+    /// tap bypasses its own strip mute and inserts, but not upstream mutes.
+    pub fn contributors(&self, target: &str, dry: bool) -> Map<bool> {
+        let mut sources = Map::new();
+        if !dry && !self.heard(target) {
+            return sources;
+        }
+        let p = self.project;
+        let graph = routes(p);
+        let mut seen = BTreeSet::new();
+        let mut pending = vec![(target.to_owned(), dry, false)];
+        while let Some((dst, pre_fx, history)) = pending.pop() {
+            if !seen.insert((dst.clone(), pre_fx, history)) {
+                continue;
+            }
+            let track = p.tracks.get(&dst);
+            if track.is_some_and(|t| t.mute) && !(dry && dst == target) {
+                continue;
+            }
+            let chain = track.map_or(&p.master, |t| &t.chain);
+            // Effect memory and prints have no general finite tail bound.
+            let history = history || (!pre_fx && chain.iter().any(|id| !p.devices[id].bypass));
+            if self.source(&dst, &dst) {
+                *sources.entry(dst.clone()).or_default() |= history;
+            }
+            for edge in graph.get(&dst).into_iter().flatten() {
+                if !self.monitor.carries(&dst, edge)
+                    || !self.carries(&dst, edge)
+                    || (pre_fx && matches!(edge.kind, Route::Side(_)))
+                {
+                    continue;
+                }
+                let before = matches!(&edge.kind, Route::Send(id) if p.sends[id].before_fx);
+                pending.push((edge.from.clone(), before, history));
+            }
+            // Sampler bus sends are scheduled directly at the destination.
+            for (id, t) in &p.tracks {
+                if !t.mute
+                    && self.source(id, &dst)
+                    && t.chain.iter().map(|k| &p.devices[k]).any(|d| {
+                        !d.bypass && d.regions.iter().any(|r| r.bus.as_ref() == Some(&dst))
+                    })
+                {
+                    *sources.entry(id.clone()).or_default() |= history;
+                }
+            }
+        }
+        sources
+    }
+
+    pub(super) fn carries(&self, dst: &str, edge: &Edge) -> bool {
+        self.masks.iter().all(|m| m.carries(dst, edge))
+    }
+    // A downstream bus is a transit path, not a request for its own clips.
+    // Hidden sources must still run when they drive a detector or wet feed.
+    pub(in crate::engine) fn source(&self, from: &str, dst: &str) -> bool {
+        self.masks.iter().all(|m| {
+            !m.heard(dst) || m.buses.contains(from) || (from != dst && m.buses.contains(dst))
+        })
     }
 }
 

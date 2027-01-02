@@ -645,6 +645,7 @@ pub(super) fn compile(
     clock: &graph::control::TempoClock,
     cache: &mut stream::Bank,
     origin: usize,
+    selection: Option<&ExportRouting<'_>>,
 ) -> Result<Map<Source>> {
     let rate = project.sample_rate as f64;
 
@@ -702,6 +703,10 @@ pub(super) fn compile(
                     ));
                 }
             }
+        }
+        let local = selection.is_none_or(|path| path.source(track_id, track_id));
+        if !local && !instrument.regions.iter().any(|r| r.bus.is_some()) {
+            continue;
         }
         let mut notes = Vec::new();
         for (id, clip) in project
@@ -789,7 +794,7 @@ pub(super) fn compile(
                     end.min(base + step)
                 };
                 let begin = base.max(clip.at);
-                if let Some(asset) = &data.asset {
+                if local && let Some(asset) = &data.asset {
                     let pcm = request(cache, root, asset, project)?;
                     let warp = data
                         .warp
@@ -911,6 +916,9 @@ pub(super) fn compile(
             let start = frame(at);
             let off = frame(end).max(start + 1);
             if external {
+                if !local {
+                    continue;
+                }
                 let source = output.entry(track_id.clone()).or_default();
                 if event_budget == 0 {
                     return Err(Error::new("E_RANGE", track_id, "External note limit"));
@@ -927,6 +935,9 @@ pub(super) fn compile(
             }
             let pitch = key as f64 + n.detune_cents / 100.;
             let mut emit = |kind: Kind, target: &String, choke, pan, level| {
+                if !local && target == track_id {
+                    return Ok(());
+                }
                 let e = Event {
                     kind,
                     start,
@@ -961,7 +972,11 @@ pub(super) fn compile(
                 emit(Kind::Drum(drum), track_id, choke, pan, 1.)?;
             } else {
                 for r in regions {
-                    if track.mute && r.bus.is_some() {
+                    if (track.mute && r.bus.is_some())
+                        || selection.is_some_and(|path| {
+                            !path.source(track_id, r.bus.as_ref().unwrap_or(track_id))
+                        })
+                    {
                         continue;
                     }
                     let data = request(cache, root, &r.asset, project)?;
@@ -1113,7 +1128,7 @@ impl ClipReader {
         let clock = graph::control::TempoClock::new(&single, &map);
         let mut bank = stream::Bank::new(false);
         bank.warp_budget = 125_000_000usize.saturating_sub(asset.frames);
-        let source = compile(&single, &map, root, &clock, &mut bank, start)?
+        let source = compile(&single, &map, root, &clock, &mut bank, start, None)?
             .remove(&track)
             .unwrap_or_default();
         Ok(Self {

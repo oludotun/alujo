@@ -427,6 +427,11 @@ pub fn run(args: &[String]) -> Result<Value> {
                 if has("--verified") || has("--c2pa") {
                     return Err(bad("PCM verification requires an audio format"));
                 }
+                if has("--tracks") || has("--range") {
+                    return Err(bad(
+                        "MIDI export writes the whole project. Use an audio format for track or range selection.",
+                    ));
+                }
                 let path = output
                     .map(Path::to_owned)
                     .unwrap_or_else(|| root.join("song.mid"));
@@ -506,4 +511,25 @@ fn worker_check(args: &[String]) -> Result<Value> {
             _ => std::thread::sleep(std::time::Duration::from_millis(10)),
         }
     }
+}
+
+#[test]
+fn rejects_partial_midi_before_writing() {
+    let dir = std::env::temp_dir().join(format!("alujo-partial-midi-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    drop(Store::create(&dir, Project::default()).unwrap());
+    for (flag, value) in [("--tracks", "trk_a"), ("--range", "1:4")] {
+        let args = [
+            "export",
+            dir.to_str().unwrap(),
+            "--format",
+            "midi",
+            flag,
+            value,
+        ]
+        .map(str::to_owned);
+        assert!(run(&args).unwrap_err().message.contains("whole project"));
+        assert!(!dir.join("song.mid").exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

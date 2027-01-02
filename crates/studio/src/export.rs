@@ -90,43 +90,9 @@ fn hash(rate: u32, x: &[Stereo]) -> String {
 fn mix(s: &Store, opt: &Settings) -> Result<engine::Render> {
     render_selection(&s.root, &s.project, opt)
 }
-fn selection(project: &Project, opt: &Settings) -> Result<Project> {
-    let mut p = project.clone();
-    if !opt.tracks.is_empty() {
-        for id in &opt.tracks {
-            if !p.tracks.contains_key(id) {
-                return Err(Error::new("E_UNKNOWN_ID", "tracks", id));
-            }
-        }
-        let mut selected: std::collections::BTreeSet<_> = opt.tracks.iter().cloned().collect();
-        // Include the feeds to a requested bus, without bringing in siblings
-        // merely because the selected tracks share an output.
-        loop {
-            let count = selected.len();
-            for (id, t) in &p.tracks {
-                if selected.contains(&t.output) {
-                    selected.insert(id.clone());
-                }
-            }
-            for send in p.sends.values() {
-                if selected.contains(&send.to) {
-                    selected.insert(send.from.clone());
-                }
-            }
-            if selected.len() == count {
-                break;
-            }
-        }
-        for (id, t) in &mut p.tracks {
-            if !matches!(t.kind.as_str(), "return" | "group") && !selected.contains(id) {
-                t.mute = true;
-            }
-        }
-    }
-    Ok(p)
-}
 pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Result<engine::Render> {
-    let p = selection(project, opt)?;
+    let p = project;
+    let routing = engine::ExportRouting::new(project, &opt.tracks)?;
     if opt.verified && opt.quick {
         return Err(Error::new(
             "E_SCHEMA",
@@ -160,7 +126,7 @@ pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Resul
         timeline.frame_at(Tick(p.end_tick())).0
     };
     let buffers = if opt.stems || opt.dry {
-        2 * p.tracks.len() + 2
+        2 * routing.stem_count() + 2
     } else {
         2
     };
@@ -171,25 +137,14 @@ pub fn render_selection(root: &Path, project: &Project, opt: &Settings) -> Resul
             "Empty project or output exceeds the in-memory render budget",
         ));
     }
-    let mut mix = if opt.quick {
-        engine::render_quick(&p, root, opt.stems || opt.dry, range)?
-    } else {
-        engine::render(&p, root, opt.stems || opt.dry)?
-    };
+    let quick = opt.quick.then_some(range);
+    let mut mix = routing.render(root, opt.stems || opt.dry, quick)?;
     if opt.through_master && opt.stems {
         for (id, pcm) in &mut mix.stems {
-            if p.tracks.get(id).is_some_and(|t| t.mute) {
+            if !routing.heard(id) || p.tracks.get(id).is_some_and(|t| t.mute) {
                 continue;
             }
-            let solo = Settings {
-                tracks: vec![id.to_owned()],
-                quick: opt.quick,
-                range: opt.range.filter(|_| opt.quick),
-                ..Default::default()
-            };
-            // Solo from the already filtered project so excluded tracks
-            // cannot reappear in a bus stem.
-            *pcm = render_selection(root, &p, &solo)?.master;
+            *pcm = routing.stem(id)?.render(root, false, quick)?.master;
         }
     }
     if let Some([a, b]) = opt.range.filter(|_| !opt.quick) {
@@ -228,15 +183,17 @@ pub fn analyze(s: &Store) -> Result<Value> {
     Ok(data)
 }
 pub struct Disclosures<'a> {
-    selected: Project,
+    project: &'a Project,
+    routing: engine::ExportRouting<'a>,
     index: Index,
     opt: &'a Settings,
     project_hash: String,
 }
 impl<'a> Disclosures<'a> {
-    pub fn new(project: &Project, opt: &'a Settings) -> Result<Self> {
+    pub fn new(project: &'a Project, opt: &'a Settings) -> Result<Self> {
         Ok(Self {
-            selected: selection(project, opt)?,
+            project,
+            routing: engine::ExportRouting::new(project, &opt.tracks)?,
             index: Index::new(project)?,
             opt,
             project_hash: project.hash(),
@@ -244,13 +201,27 @@ impl<'a> Disclosures<'a> {
     }
     pub fn output(&self, name: &str, pcm_hash: &str) -> Value {
         let target = name.strip_prefix("dry_").unwrap_or(name);
+        let dry = name.starts_with("dry_");
+        let sources = if !dry
+            && self.opt.through_master
+            && self.opt.stems
+            && self.routing.heard(target)
+            && self.project.tracks.get(target).is_some_and(|t| !t.mute)
+        {
+            self.routing
+                .stem(target)
+                .map(|path| path.contributors("master", false))
+                .unwrap_or_default()
+        } else {
+            self.routing.contributors(target, dry)
+        };
         let mut data = self
             .index
-            .disclosure(&self.selected, target, self.opt.range);
+            .routed_disclosure(self.project, target, self.opt.range, &sources);
         data["output"] = json!(name);
         data["project_hash"] = json!(self.project_hash);
         data["pcm_hash"] = json!(pcm_hash);
-        data["sample_rate"] = json!(self.selected.sample_rate);
+        data["sample_rate"] = json!(self.project.sample_rate);
         data["format"] = json!(self.opt.format);
         data["bits"] = json!(self.opt.bits);
         data["quick"] = json!(self.opt.quick);
@@ -293,15 +264,66 @@ fn run(
     let mut original = Map::new();
     let mut models = std::collections::BTreeSet::new();
     let mut outputs = vec![];
-    let outdir = s.root.join("exports");
-    if output.is_none() && !verify {
-        fs::create_dir_all(&outdir)?;
-        if outdir.is_symlink() || !outdir.canonicalize()?.starts_with(s.root.canonicalize()?) {
-            return Err(Error::new(
-                "E_PERMISSION",
-                "exports",
-                "Expected a local output directory",
-            ));
+    // A previous full export can contain private stems. Never mix a
+    // selection into that directory or remove files from earlier deliveries.
+    let mut folder = String::from("exports");
+    let mut outdir = s.root.join(&folder);
+    if output.is_none() {
+        let root = s.root.canonicalize()?;
+        let ensure_dir = |path: &Path, relative: &str| -> Result<()> {
+            if !verify && !path.exists() {
+                fs::create_dir(path)?;
+            }
+            if path.is_symlink() || !path.is_dir() || path.canonicalize()? != root.join(relative) {
+                return Err(Error::new(
+                    "E_PERMISSION",
+                    "exports",
+                    "Expected a local output directory",
+                ));
+            }
+            Ok(())
+        };
+        ensure_dir(&outdir, &folder)?;
+        if !opt.tracks.is_empty() {
+            let key = crate::rules::digest(json!([s.project.hash(), opt]));
+            folder.push_str(&format!("/selection-{key}"));
+            outdir = s.root.join(&folder);
+            ensure_dir(&outdir, &folder)?;
+            // A repeated selection reuses this directory. Refuse stray
+            // files on both write and replay rather than shipping or deleting them.
+            let mut allowed = std::collections::BTreeSet::new();
+            let mut include = |name: &str| {
+                let file = format!("{name}.{}", opt.format);
+                allowed.insert(format!("{file}.provenance.json"));
+                if opt.c2pa {
+                    allowed.insert(format!("{file}.c2pa"));
+                }
+                allowed.insert(file);
+            };
+            include("master");
+            for id in &opt.tracks {
+                if opt.stems {
+                    include(id);
+                }
+                if opt.dry {
+                    include(&format!("dry_{id}"));
+                }
+            }
+            for entry in fs::read_dir(&outdir)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_file()
+                    || !entry
+                        .file_name()
+                        .to_str()
+                        .is_some_and(|name| allowed.contains(name))
+                {
+                    return Err(Error::new(
+                        if verify { "E_VERIFY" } else { "E_IN_USE" },
+                        "exports",
+                        "Unexpected file in selected delivery. Preserve it separately before exporting again.",
+                    ));
+                }
+            }
         }
     }
     let mut sum = if opt.stems {
@@ -359,7 +381,7 @@ fn run(
                 }
             }
         }
-        let mut entry = json!({"name":name,"file":if output.is_some(){path.to_string_lossy().into_owned()}else{format!("exports/{filename}")},"frames":pcm.len(),"pcm_hash":expected});
+        let mut entry = json!({"name":name,"file":if output.is_some(){path.to_string_lossy().into_owned()}else{format!("{folder}/{filename}")},"frames":pcm.len(),"pcm_hash":expected});
         if !legacy {
             let file = entry["file"].as_str().unwrap().to_owned();
             metadata["file"] = json!(format!("{file}.provenance.json"));
@@ -382,7 +404,9 @@ fn run(
                 .tracks
                 .get(id)
                 .is_some_and(|t| !matches!(t.kind.as_str(), "group" | "return"));
-            save(id, pcm, leaf)?;
+            // Full exports include overlapping buses and their children.
+            // For a selection, measure the actual delivered set instead.
+            save(id, pcm, leaf || !opt.tracks.is_empty())?;
         }
     }
     if opt.dry {

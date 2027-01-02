@@ -10,6 +10,7 @@ const WINDOW: usize = 64;
 pub(super) use alujo_devices::control::{self, Curve, lanes};
 mod live;
 mod mix;
+pub use mix::ExportRouting;
 mod workers;
 use control::TempoClock;
 pub use live::{Live, Monitor};
@@ -574,6 +575,13 @@ fn offline_pool(workers: usize) -> Result<&'static rayon::ThreadPool> {
         .map_err(|e| Error::new("E_BUSY", "workers", e))
 }
 
+#[derive(Default)]
+struct CompileMode<'a> {
+    live: bool,
+    direct: Option<usize>,
+    printing: bool,
+    selection: Option<&'a ExportRouting<'a>>,
+}
 impl Graph {
     pub fn compile(p: &Project, root: &Path, stems: bool) -> Result<Self> {
         Self::compile_window(p, root, stems, None)
@@ -597,6 +605,32 @@ impl Graph {
         direct: Option<usize>,
         printing: bool,
     ) -> Result<Self> {
+        Self::compile_routed(
+            p,
+            root,
+            stems,
+            quick,
+            CompileMode {
+                live,
+                direct,
+                printing,
+                selection: None,
+            },
+        )
+    }
+    fn compile_routed(
+        p: &Project,
+        root: &Path,
+        stems: bool,
+        quick: Option<[i64; 2]>,
+        mode: CompileMode<'_>,
+    ) -> Result<Self> {
+        let CompileMode {
+            live,
+            direct,
+            printing,
+            selection,
+        } = mode;
         let _fp = AudioFp::enter();
         p.validate()?;
         let freeze_key = p
@@ -621,7 +655,11 @@ impl Graph {
         let write_start = direct.unwrap_or_else(|| frame(lo));
         let end = frame(hi);
         let frames = end.saturating_sub(write_start);
-        let copies = if stems { 1 + 2 * p.tracks.len() } else { 1 };
+        let copies = if stems {
+            1 + 2 * selection.map_or(p.tracks.len(), ExportRouting::stem_count)
+        } else {
+            1
+        };
         if frames == 0 || end - origin > 500_000_000 || frames.saturating_mul(copies) > 500_000_000
         {
             return Err(Error::new(
@@ -674,7 +712,7 @@ impl Graph {
         let mut bank = stream::Bank::new(live);
         bank.warp_budget = sample_budget;
         let disk = bank.misses.clone();
-        let mut sources = events::compile(p, &map, root, &clock, &mut bank, origin)?;
+        let mut sources = events::compile(p, &map, root, &clock, &mut bank, origin, selection)?;
         bank.start()?;
         let listen = mix::Listen::new(p);
         let routes = routes(p);
@@ -705,6 +743,32 @@ impl Graph {
         let mut locations: Map<(usize, usize)> = Map::new();
         let backend = alujo_dsp::simd::Backend::native();
         let mut nodes = vec![];
+        let mut changed = BTreeSet::new();
+        if let Some(path) = selection.filter(|_| freeze_key.is_some()) {
+            let active: BTreeSet<_> = p
+                .clips
+                .values()
+                .filter(|c| !c.mute)
+                .map(|c| &c.track)
+                .collect();
+            for track in active {
+                if !path.source(track, track) {
+                    changed.insert(track.clone());
+                }
+                for d in p.tracks[track]
+                    .chain
+                    .iter()
+                    .map(|k| &p.devices[k])
+                    .filter(|d| !d.bypass)
+                {
+                    for dest in d.regions.iter().filter_map(|r| r.bus.as_ref()) {
+                        if !path.source(track, dest) {
+                            changed.insert(dest.clone());
+                        }
+                    }
+                }
+            }
+        }
         for (i, id) in order.into_iter().enumerate() {
             let slot = occupied
                 .iter()
@@ -720,6 +784,20 @@ impl Graph {
             let mut sides = Map::new();
             for edge in deps {
                 if !listen.carries(&id, edge) {
+                    continue;
+                }
+                // A frozen prefix is valid only while its original input
+                // paths are intact. Propagate cuts through the ordered graph.
+                let cut = selection.is_some_and(|path| !path.carries(&id, edge));
+                // All output taps, including pre-FX sends and detectors,
+                // already carry silence from a muted upstream strip.
+                if freeze_key.is_some()
+                    && !p.tracks[&edge.from].mute
+                    && (cut || changed.contains(&edge.from))
+                {
+                    changed.insert(id.clone());
+                }
+                if cut {
                     continue;
                 }
                 let (slot, mut time) = locations[&edge.from];
@@ -757,12 +835,13 @@ impl Graph {
             let pairs = track.map_or(1, |t| t.channels as usize / 2);
             let mut chain = Vec::new();
             let mut output_delay = input_delay;
+            let freeze_key = freeze_key.as_ref().filter(|_| !changed.contains(&id));
             let last = ids.iter().rposition(|id| {
                 let d = &p.devices[id];
                 !d.bypass
                     && d.frozen
                         .as_ref()
-                        .is_some_and(|f| Some(&f.key) == freeze_key.as_ref())
+                        .is_some_and(|f| Some(&f.key) == freeze_key)
             });
             for (pos, key) in ids.iter().enumerate().skip(if pairs == 1 {
                 last.unwrap_or_default()
@@ -805,7 +884,7 @@ impl Graph {
                     || (pairs > 1
                         && d.frozen
                             .as_ref()
-                            .is_some_and(|f| Some(&f.key) == freeze_key.as_ref()))
+                            .is_some_and(|f| Some(&f.key) == freeze_key))
                 {
                     let f = d.frozen.as_ref().unwrap();
                     let length = frame(p.end_tick());
@@ -876,14 +955,14 @@ impl Graph {
                 source.chase(origin, rate);
             }
             let mute = track.is_some_and(|t| t.mute);
-            let heard = listen.heard(&id);
+            let heard = selection.map_or_else(|| listen.heard(&id), |path| path.heard(&id));
             let automation = lanes(p, &map, &id);
-            let dry = if stems && track.is_some() {
-                allocate()?
-            } else {
-                vec![]
-            };
-            let output = if !live && (stems || track.is_none()) {
+            // Hidden inputs can feed a detector or return but must never
+            // acquire deliverable buffers, including the pre-mute dry tap.
+            let capture =
+                stems && track.is_some() && selection.is_none_or(|path| path.requested(&id));
+            let dry = if capture { allocate()? } else { vec![] };
+            let output = if !live && (capture || track.is_none()) {
                 allocate()?
             } else {
                 vec![]

@@ -1,0 +1,65 @@
+{
+  "base": "4291656",
+  "identical_runs": 2,
+  "observations": {
+    "freeze": {
+      "full_matches": true,
+      "selected": "E_IN_USE",
+      "through_master": "E_IN_USE"
+    },
+    "return": {
+      "post": [
+        0.125,
+        0.0
+      ],
+      "selected": [
+        0.25,
+        0.0
+      ],
+      "solo": [
+        0.125,
+        0.0
+      ],
+      "through_master": [
+        0.25,
+        0.0
+      ]
+    },
+    "selected": {
+      "excluded_dry_peak": 0.5,
+      "files": 5,
+      "originals": [],
+      "residual": 0.0,
+      "verified": true
+    },
+    "send": {
+      "post_fader": 0.031398579478263855,
+      "pre_fader": 0.06264840066432953,
+      "pre_fx": 0.125
+    },
+    "sidechain": {
+      "post": [
+        0.02646564692258835,
+        0.0
+      ],
+      "selected": [
+        0.125,
+        0.0
+      ],
+      "solo": [
+        0.02646564692258835,
+        0.0
+      ],
+      "through_master": [
+        0.125,
+        0.0
+      ]
+    },
+    "tail": {
+      "frames": 4500,
+      "originals": [],
+      "peak": 0.03125,
+      "verified": true
+    }
+  }
+}

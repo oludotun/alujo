@@ -39,7 +39,7 @@ pub use synth::synth_defaults;
 pub use alujo_devices::control::{Curve as AutomationCurve, lanes as device_lanes};
 mod graph;
 
-pub use graph::{ExternalInsert, Graph, Live, Monitor, read_freeze};
+pub use graph::{ExportRouting, ExternalInsert, Graph, Live, Monitor, read_freeze};
 
 #[cfg(test)]
 mod tests;
